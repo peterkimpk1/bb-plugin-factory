@@ -12,7 +12,8 @@ Factory is a read-only BB plugin. It adds a **Factory** panel with three pages:
   pull request. Filters: Mine, Waiting on you, Running, Blocked, Failed,
   Complete. A standing coordinator (below) is a group: its row heads its
   work items.
-- **Run page**: BB's own thread view on the left. On the right are four tabs:
+- **Run page**: the selected agent, with **Open thread**, which opens its
+  conversation in BB's own thread view beside the panel. Below are four tabs:
   - Timeline: columns Lead, Build, Review, Qualify and merge.
   - Agents.
   - Artifacts: pull requests, verification receipts and task screenshots.
