@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "./icon";
 import { cn } from "@/lib/utils";
 import sampleDocument from "../fixtures/metrics-v1.json";
-import { parseMetrics, type CycleStat, type Metrics } from "../metrics";
+import { bbActivitySource, METRICS_COMMAND_EXAMPLE, parseMetrics, type BbActivitySource, type CycleStat, type HostReport, type Metrics } from "../metrics";
 import type { CommandState, DashboardView } from "../contract";
 import { LineChart, Legend, SeriesTable, StackedBars, type Series } from "./charts";
 import { ago, compactDuration, dateTime, plural, shortDay } from "./format";
@@ -118,6 +118,15 @@ export function DashboardPage({ projectId }: { projectId: string | null }) {
 
 function Productivity({ data, state, view }: { data: DashboardView; state: CommandState | null; view: View }) {
   const parsed = useMemo(() => (state?.output == null ? null : parseMetrics(state.output)), [state?.output]);
+  // Every machine's last good report, so BB activity can come from the one host that reports it.
+  const reports = useMemo(
+    () =>
+      data.hosts.flatMap((entry): HostReport[] => {
+        const report = entry.output === null ? null : parseMetrics(entry.output);
+        return report !== null && report.ok ? [{ hostId: entry.hostId, hostLabel: entry.hostLabel, metrics: report.metrics }] : [];
+      }),
+    [data.hosts],
+  );
   const project = data.projects.find((entry) => entry.id === data.projectId);
   if (data.command === null) {
     return (
@@ -128,11 +137,11 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
             <p className="font-medium">Sample data, not {project?.name ?? "this project"}</p>
             <p className="text-muted-foreground">
               These numbers are the metrics contract&apos;s example document. Live numbers replace them once the project has a metrics command (FV-7). Set it under Settings, Factory, Project commands, for example{" "}
-              <code className="break-all font-mono text-xs">{`{"project": "${data.projectId ?? "proj_…"}", "metrics": "npm run metrics:factory -- --since 7d --json"}`}</code>.
+              <code className="break-all font-mono text-xs">{`{"project": "${data.projectId ?? "proj_…"}", "metrics": "${METRICS_COMMAND_EXAMPLE}"}`}</code>.
             </p>
           </div>
         </div>
-        {SAMPLE.ok ? <MetricsView metrics={SAMPLE.metrics} view={view} error={null} command={null} /> : null}
+        {SAMPLE.ok ? <MetricsView metrics={SAMPLE.metrics} activity={{ kind: "own" }} view={view} error={null} command={null} /> : null}
       </div>
     );
   }
@@ -144,15 +153,23 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
       </EmptyState>
     );
   }
-  return <MetricsView metrics={parsed.metrics} view={view} error={state?.error ?? null} command={data.command} />;
+  const activity = bbActivitySource({ hostId: state?.hostId ?? "", hostLabel: state?.hostLabel ?? "", metrics: parsed.metrics }, reports);
+  return <MetricsView metrics={parsed.metrics} activity={activity} view={view} error={state?.error ?? null} command={data.command} />;
 }
 
 /** The contract's example document, shown (and labelled) until a project has a metrics command. */
 const SAMPLE = parseMetrics(JSON.stringify(sampleDocument));
 
-function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view: View; error: string | null; command: string | null }) {
+const NO_STAT: CycleStat = { medianMs: null, p75Ms: null, n: null };
+
+function MetricsView({ metrics, activity, view, error, command }: { metrics: Metrics; activity: BbActivitySource; view: View; error: string | null; command: string | null }) {
   const { days } = metrics.series;
-  const runsStarted = metrics.series.runsStarted.reduce((sum, value) => sum + value, 0);
+  // BB activity comes whole from one report: this one, or the BB server host's. Never zeros from a partial report.
+  const bb = activity.kind === "own" ? metrics : activity.kind === "host" ? activity.metrics : null;
+  const reportedBy = activity.kind === "host" ? `Reported by ${activity.hostLabel}` : null;
+  const bbDays = bb?.series.days ?? [];
+  const bbWindow = bbDays.length === 0 ? "" : `${shortDay(bbDays[0]!)} – ${shortDay(bbDays.at(-1)!)}`;
+  const runsStarted = bb === null ? null : bb.series.runsStarted.reduce((sum, value) => sum + value, 0);
   const prs: Series[] = [
     { key: "opened", label: "Opened", color: "var(--s1)", values: metrics.series.prsOpened },
     { key: "merged", label: "Merged", color: "var(--s2)", values: metrics.series.prsMerged },
@@ -161,13 +178,13 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
     key: kind,
     label: kind === "start" ? "Starts" : kind === "steer" ? "Steers" : kind === "recover" ? "Recoveries" : "Reviews",
     color: `var(--s${index + 1})`,
-    values: metrics.series.humanTurns.map((day) => day[kind]),
+    values: (bb?.series.humanTurns ?? []).map((day) => day[kind]),
   }));
   const verification: Series[] = [
     { key: "passed", label: "Passed", color: "var(--good)", values: metrics.series.verification.map((day) => day.passed) },
     { key: "failed", label: "Failed", color: "var(--critical)", values: metrics.series.verification.map((day) => day.failed) },
   ];
-  const runs: Series[] = [{ key: "runs", label: "Runs started", color: "var(--s1)", values: metrics.series.runsStarted }];
+  const runs: Series[] = [{ key: "runs", label: "Runs started", color: "var(--s1)", values: bb?.series.runsStarted ?? [] }];
   const windowText = days.length === 0 ? "" : `${shortDay(days[0]!)} – ${shortDay(days.at(-1)!)}`;
 
   return (
@@ -178,27 +195,40 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
           The last run failed ({error}). Showing the last good result.
         </p>
       )}
+      {activity.kind === "unavailable" ? (
+        <p className="flex items-start gap-2 text-xs text-muted-foreground">
+          <Icon name="CloudOff" className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span>
+            BB activity is unavailable: no machine reported it in full.
+            {activity.notes.length === 0 ? "" : ` ${activity.notes.join(" ")}`}
+          </span>
+        </p>
+      ) : null}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="PRs opened" value={String(metrics.totals.prsOpened)} note={windowText} />
         <Stat label="PRs merged" value={String(metrics.totals.prsMerged)} note={windowText} />
-        <Stat label="Your turns per merged PR" value={metrics.totals.humanTurnsPerMergedPr === null ? "–" : metrics.totals.humanTurnsPerMergedPr.toFixed(1)} note="Starts, steers, recoveries and reviews" />
-        <Stat label="Runs started" value={String(runsStarted)} note={windowText} />
+        <Stat
+          label="Your turns per merged PR"
+          value={bb?.totals.humanTurnsPerMergedPr == null ? "–" : bb.totals.humanTurnsPerMergedPr.toFixed(1)}
+          note={bb === null ? "Unavailable" : (reportedBy ?? "Starts, steers, recoveries and reviews")}
+        />
+        <Stat label="Runs started" value={runsStarted === null ? "–" : String(runsStarted)} note={bb === null ? "Unavailable" : (reportedBy ?? bbWindow)} />
       </div>
 
       <Card title="Median cycle time">
         <div className="grid grid-cols-2 divide-border lg:grid-cols-4 lg:divide-x">
-          <Cycle label="Kickoff to PR" stat={metrics.cycleTime.kickoffToPr} />
-          <Cycle label="PR to ready" stat={metrics.cycleTime.prToReady} />
-          <Cycle label="Ready to merge" stat={metrics.cycleTime.readyToMerge} />
-          <Cycle label="Kickoff to merge" stat={metrics.cycleTime.kickoffToMerge} />
+          <Cycle label="Kickoff to PR" stat={bb?.cycleTime.kickoffToPr ?? NO_STAT} note={bb === null ? "Unavailable" : reportedBy} />
+          <Cycle label="PR to ready" stat={metrics.cycleTime.prToReady} note={null} />
+          <Cycle label="Ready to merge" stat={metrics.cycleTime.readyToMerge} note={null} />
+          <Cycle label="Kickoff to merge" stat={bb?.cycleTime.kickoffToMerge ?? NO_STAT} note={bb === null ? "Unavailable" : reportedBy} />
         </div>
       </Card>
 
       <div className="grid gap-3 lg:grid-cols-2">
         <ChartCard title="Pull requests" series={prs} days={days} view={view} kind="line" />
-        <ChartCard title="Your turns by kind" series={turns} days={days} view={view} kind="bars" />
+        <ChartCard title="Your turns by kind" series={turns} days={bbDays} view={view} kind="bars" source={bb === null ? null : reportedBy} unavailable={bb === null} />
         <ChartCard title="Verification commands" series={verification} days={days} view={view} kind="bars" />
-        <ChartCard title="Runs started" series={runs} days={days} view={view} kind="bars" />
+        <ChartCard title="Runs started" series={runs} days={bbDays} view={view} kind="bars" source={bb === null ? null : reportedBy} unavailable={bb === null} />
       </div>
 
       <div className="grid gap-3 lg:grid-cols-2">
@@ -229,7 +259,10 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
             </tbody>
           </table>
         </Card>
-        <Card title="Runs by seat">
+        <Card title="Runs by seat" subtitle={reportedBy}>
+          {bb === null ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Unavailable</p>
+          ) : (
           <table className="w-full text-sm">
             <thead>
               <tr className="text-xs text-muted-foreground">
@@ -239,7 +272,7 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
               </tr>
             </thead>
             <tbody>
-              {metrics.runsBySeat.map((row) => (
+              {bb.runsBySeat.map((row) => (
                 <tr key={`${row.seat}-${row.model}`} className="border-t border-border">
                   <td className="py-1.5">{row.seat}</td>
                   <td className="px-2 font-mono text-xs">{row.model}</td>
@@ -248,6 +281,7 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
               ))}
             </tbody>
           </table>
+          )}
         </Card>
       </div>
 
@@ -260,11 +294,14 @@ function MetricsView({ metrics, view, error, command }: { metrics: Metrics; view
   );
 }
 
-function Card({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
+function Card({ title, subtitle = null, children, actions }: { title: string; subtitle?: string | null; children: ReactNode; actions?: ReactNode }) {
   return (
     <section className="rounded-lg border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">{title}</h2>
+        <h2 className="flex items-baseline gap-2 text-sm font-medium">
+          {title}
+          {subtitle === null ? null : <span className="text-xs font-normal text-muted-foreground">{subtitle}</span>}
+        </h2>
         {actions}
       </div>
       {children}
@@ -282,23 +319,45 @@ function Stat({ label, value, note }: { label: string; value: string; note: stri
   );
 }
 
-function Cycle({ label, stat }: { label: string; stat: CycleStat }) {
+function Cycle({ label, stat, note }: { label: string; stat: CycleStat; note: string | null }) {
+  const detail = [stat.p75Ms === null ? null : `p75 ${compactDuration(stat.p75Ms)}`, stat.n === null ? null : plural(stat.n, "PR"), note].filter(Boolean).join(" · ");
   return (
     <div className="px-3 py-2 first:pl-0">
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="mt-1 font-mono text-2xl">{compactDuration(stat.medianMs)}</div>
-      <div className="mt-1 text-xs text-muted-foreground">
-        {stat.p75Ms === null ? "" : `p75 ${compactDuration(stat.p75Ms)}`}
-        {stat.n === null ? "" : `${stat.p75Ms === null ? "" : " · "}${plural(stat.n, "PR")}`}
-      </div>
+      <div className="mt-1 text-xs text-muted-foreground">{detail}</div>
     </div>
   );
 }
 
-function ChartCard({ title, series, days, view, kind }: { title: string; series: Series[]; days: string[]; view: View; kind: "line" | "bars" }) {
+function ChartCard({
+  title,
+  series,
+  days,
+  view,
+  kind,
+  source = null,
+  unavailable = false,
+}: {
+  title: string;
+  series: Series[];
+  days: string[];
+  view: View;
+  kind: "line" | "bars";
+  /** "Reported by <host>" when the numbers come from another machine's report. */
+  source?: string | null;
+  unavailable?: boolean;
+}) {
   const total = series.map((entry) => `${entry.label} ${entry.values.reduce((sum, value) => sum + value, 0)}`).join(", ");
+  if (unavailable) {
+    return (
+      <Card title={title}>
+        <p className="py-10 text-center text-sm text-muted-foreground">Unavailable</p>
+      </Card>
+    );
+  }
   return (
-    <Card title={title} actions={view === "charts" ? <Legend series={series} /> : null}>
+    <Card title={title} subtitle={source} actions={view === "charts" ? <Legend series={series} /> : null}>
       {view === "tables" ? (
         <SeriesTable days={days} series={series} />
       ) : kind === "line" ? (
