@@ -435,7 +435,7 @@ test("RPC handlers only read what the service stored; a run page's tasks are rea
   await harness.dispose();
 });
 
-test("a Trail batch that fails is halved to the thread it fails on, not read one thread at a time", async () => {
+test("a Trail batch that fails is halved to the thread it fails on, which later passes skip", async () => {
   const trailCalls = [];
   const world = {
     threads: THREADS,
@@ -452,6 +452,22 @@ test("a Trail batch that fails is halved to the thread it fails on, not read one
   await indexOnce(harness);
   assert.deepEqual(trailCalls, [6, 3, 2, 1, 3]);
   assert.ok(!(await harness.callRpc("runs_list", null)).sources.unavailable.includes("Trail"));
+  await indexOnce(harness);
+  assert.deepEqual(trailCalls.slice(5), [5], "the next pass skips the thread that failed");
+
+  // Two bad threads in one batch still stay within the batch's failure budget.
+  trailCalls.length = 0;
+  const twoBad = await start({}, {}, { ...world, pluginRpc: (input) => {
+    if (input.pluginId === "trail") {
+      trailCalls.push(input.input.keys.length);
+      if (input.input.keys.includes("thr_review0001") || input.input.keys.includes("thr_deskrun001")) throw new Error("trail_view: output failed validation");
+    }
+    return pluginRpc(input);
+  } });
+  await indexOnce(twoBad.harness);
+  assert.ok(!(await twoBad.harness.callRpc("runs_list", null)).sources.unavailable.includes("Trail"));
+  assert.ok(trailCalls.length <= 12, `${trailCalls.length} Trail calls for two bad threads`);
+  await twoBad.harness.dispose();
   await harness.dispose();
 });
 
