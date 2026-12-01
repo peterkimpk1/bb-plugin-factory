@@ -1,15 +1,17 @@
 // Factory views: a read-only index of BB runs, for the Runs list, the run page
 // and the dashboard.
 //
-// A background pass lists threads, appends each thread's new events past its
-// sequence cursor, and gathers the facts that explain waits (desks, Trail
-// gates, decision tasks, pull requests). Per-project commands, set in the
-// plugin settings, supply verification rows and the metrics document. The
-// plugin spawns no thread, sends no message, posts no review and merges
-// nothing: every SDK and RPC call here reads.
+// One background service does all the work. Its pass lists threads, appends
+// each thread's new events past its sequence cursor, gathers the facts that
+// explain waits (desks, Trail gates, decision tasks, pull requests), and
+// rebuilds the index from the store. RPC handlers only read what it built, so
+// they answer in milliseconds whatever the size of a run. Per-project
+// commands, set in the plugin settings, supply verification rows and the
+// metrics document. The plugin spawns no thread, sends no message, posts no
+// review and merges nothing: every SDK and RPC call here reads.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { CHANGED_CHANNEL, rpcContract, type CommandState, type DashboardView, type PrRef } from "./src/contract";
+import { CHANGED_CHANNEL, rpcContract, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
 import { INDEXED_EVENT_TYPES, deriveActivity, slimEvent, type RawEvent } from "./src/events";
 import { hostContract } from "./src/host-contract";
 import { parseMetrics } from "./src/metrics";
@@ -17,7 +19,7 @@ import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
-import { buildIndex, listRuns, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
+import { buildIndex, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
 import type { DecisionTask, TrailStep } from "./src/waits";
 
 export { rpcContract };
@@ -42,6 +44,27 @@ const LABEL_TTL_MS = 10 * 60_000;
 const COMMAND_TIMEOUT_MS = 5 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const RASTER = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** Pages refetch on the change signal at most this often. */
+const PUBLISH_GAP_MS = 2_000;
+/** Threads derived per step of a rebuild; handlers answer between steps. */
+const REBUILD_CHUNK = 20;
+/** While a thread works, the index is rebuilt this often so open turns' clocks move. */
+const TICK_MS = 15_000;
+/** A Trail batch may fail this many times while it is halved to find the thread it fails on. */
+const TRAIL_FAILURES = 8;
+const TASK_TTL_MS = 60_000;
+/** A run page's extras (older Trail views, decisions, screenshots) are reread after this long. */
+const PAGE_EXTRAS_TTL_MS = 2 * 60_000;
+const PAGE_EXTRAS_MAX = 40;
+const PAGE_QUEUE_MAX = 8;
+const PAGE_IDLE_MS = 60_000;
+/** A run page reads Trail views for at most this many of its threads, and decisions and screenshots for this many task keys. */
+const PAGE_TRAIL_THREADS = 40;
+const PAGE_TASK_KEYS = 6;
+const PAGE_MAX_SCREENSHOTS = 24;
+/** Handlers this slow are logged. */
+const SLOW_HANDLER_MS = 250;
+type Screenshot = RunDetail["artifacts"]["screenshots"][number];
 
 /**
  * How hard the indexer may lean on the BB server. Event reads are serial and
@@ -58,15 +81,34 @@ export type Tuning = {
 };
 export const DEFAULT_TUNING: Tuning = { eventPagesPerPass: 120, requestGapMs: 250, minPassGapMs: 20_000, passIntervalMs: 60_000 };
 
-/** Spaces calls at least `gapMs` apart, across every caller that shares it. */
-export function createPacer(gapMs: number, sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))): () => Promise<void> {
+/**
+ * Spaces calls at least `gapMs` apart, across every caller that shares it.
+ * A wait ends at once, rejecting with the signal's reason, when the signal
+ * aborts, so a stopping service never sits out its queue.
+ */
+export function createPacer(gapMs: number): (signal: AbortSignal) => Promise<void> {
   let next = 0;
-  return async () => {
+  return async (signal) => {
+    signal.throwIfAborted();
     const now = Date.now();
     const at = Math.max(now, next);
     next = at + gapMs;
-    if (at > now) await sleep(at - now);
+    if (at > now) await abortableSleep(at - now, signal);
   };
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 // ---------- wire shapes of the plugins this one reads ----------
@@ -162,11 +204,13 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   const store = createStore(db);
   const host = bb.hosts.experimental_client({ contract: hostContract });
 
-  // ---------- what the last pass learned ----------
+  // ---------- what the background service has learned ----------
 
   const facts = {
     desks: new Map<string, Desk>(),
     trail: new Map<string, TrailFacts>(),
+    /** Trail views read for an open run page's older threads; kept a few minutes. */
+    pageTrail: new Map<string, { at: number; trail: TrailFacts }>(),
     openDecisions: [] as OpenDecision[],
     blockedKeys: new Set<string>(),
     prs: new Map<string, PrRef>(),
@@ -179,27 +223,46 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     /** The thread ids the last pass listed; a deleted thread drops out before the store prunes it. */
     listed: null as Set<string> | null,
   };
+
+  // Open pages refetch on this signal. It is sent at most once every
+  // PUBLISH_GAP_MS, so a backfill cannot set every open page refetching.
+  let disposed = false;
   let version = 0;
-  const changed = () => {
-    version += 1;
-    bb.realtime.publish(CHANGED_CHANNEL, { version });
-  };
-  async function source(name: string, work: () => Promise<void>): Promise<void> {
+  let lastPublish = 0;
+  let publishTimer: ReturnType<typeof setTimeout> | null = null;
+  function changed(): void {
+    if (disposed || publishTimer !== null) return;
+    publishTimer = setTimeout(() => {
+      publishTimer = null;
+      if (disposed) return;
+      lastPublish = Date.now();
+      version += 1;
+      bb.realtime.publish(CHANGED_CHANNEL, { version });
+    }, Math.max(0, lastPublish + PUBLISH_GAP_MS - Date.now()));
+  }
+  bb.onDispose(() => {
+    disposed = true;
+    if (publishTimer !== null) clearTimeout(publishTimer);
+  });
+
+  /** Runs one source's read; a failure marks the source unavailable, but a stop is passed on. */
+  async function source(name: string, signal: AbortSignal, work: () => Promise<void>): Promise<void> {
     try {
       await work();
       facts.unavailable.delete(name);
     } catch (error) {
+      if (signal.aborted) throw error;
       facts.unavailable.set(name, String(error).slice(0, 300));
       bb.log.warn(`${name} unavailable: ${String(error)}`);
     }
   }
 
-  // ---------- reads from BB and other plugins ----------
+  // ---------- reads from BB and other plugins; only the background service makes them ----------
 
   const pace = createPacer(tuning.requestGapMs);
-  const callPlugin = async <T>(pluginId: string, method: string, input: unknown, outputSchema: z.ZodType<T>) => {
-    await pace();
-    return bb.sdk.plugins.callRpc({ pluginId, method, input: input as never, outputSchema });
+  const callPlugin = async <T>(signal: AbortSignal, pluginId: string, method: string, input: unknown, outputSchema: z.ZodType<T>) => {
+    await pace(signal);
+    return bb.sdk.plugins.callRpc({ pluginId, method, input: input as never, outputSchema, signal });
   };
 
   function toFacts(thread: Awaited<ReturnType<typeof bb.sdk.threads.list>>[number]): ThreadFacts {
@@ -220,11 +283,11 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       hasPendingInteraction: thread.hasPendingInteraction,
     };
   }
-  async function listThreads(archived: boolean): Promise<ThreadFacts[]> {
+  async function listThreads(archived: boolean, signal: AbortSignal): Promise<ThreadFacts[]> {
     const all: ThreadFacts[] = [];
     for (let page = 0; page < (archived ? ARCHIVED_PAGES : Number.POSITIVE_INFINITY); page += 1) {
-      await pace();
-      const rows = await bb.sdk.threads.list({ archived, limit: 200, offset: page * 200 });
+      await pace(signal);
+      const rows = await bb.sdk.threads.list({ archived, limit: 200, offset: page * 200, signal });
       all.push(...rows.map(toFacts));
       if (rows.length < 200) break;
     }
@@ -232,22 +295,23 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   }
   /**
    * Reads one thread's new events, one page at a time, while `budget` allows.
-   * Each page is saved with the cursor, so a thread cut off by the budget
-   * resumes from there on the next pass. Returns the pages used and whether
-   * the thread is caught up.
+   * Each page is saved with the cursor, so a thread cut off by the budget or a
+   * stop resumes from there on the next pass. Returns the pages used and
+   * whether the thread is caught up.
    */
-  async function readEvents(thread: ThreadFacts, budget: number): Promise<{ pages: number; caughtUp: boolean }> {
+  async function readEvents(thread: ThreadFacts, budget: number, signal: AbortSignal): Promise<{ pages: number; caughtUp: boolean }> {
     const cursor = store.cursor(thread.id);
     let lastSeq = cursor.lastSeq;
     let pages = 0;
     while (pages < budget) {
-      await pace();
+      await pace(signal);
       const page = (await bb.sdk.threads.events.list({
         threadId: thread.id,
         afterSeq: String(lastSeq),
         types: INDEXED_EVENT_TYPES,
         order: "asc",
         limit: String(EVENT_PAGE),
+        signal,
       })) as RawEvent[];
       pages += 1;
       const slim = [];
@@ -262,15 +326,16 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     }
     return { pages, caughtUp: false };
   }
-  const needsRead = (thread: ThreadFacts) => isWorking(thread) || store.cursor(thread.id).readUpdatedAt < thread.updatedAt;
+  const needsRead = (thread: ThreadFacts, cursors: Map<string, { readUpdatedAt: number }>) =>
+    isWorking(thread) || (cursors.get(thread.id)?.readUpdatedAt ?? 0) < thread.updatedAt;
 
   async function readNames(): Promise<void> {
     const [projects, hosts] = await Promise.all([bb.sdk.projects.list(), bb.sdk.hosts.list()]);
     facts.projectNames = new Map(projects.map((project) => [project.id, project.name]));
     facts.hostNames = new Map(hosts.map((entry) => [entry.id, (entry as { name?: string }).name ?? entry.id]));
   }
-  async function readDesks(): Promise<void> {
-    const { bots } = await callPlugin("bots-sidebar", "bots_list", null, botsSchema);
+  async function readDesks(signal: AbortSignal): Promise<void> {
+    const { bots } = await callPlugin(signal, "bots-sidebar", "bots_list", null, botsSchema);
     facts.desks = new Map(
       bots.filter((bot) => typeof bot.mainThreadId === "string").map((bot) => [bot.mainThreadId!, { threadId: bot.mainThreadId!, botName: bot.name }]),
     );
@@ -280,33 +345,37 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const steps: TrailStep[] = view.steps.map((step) => ({ title: step.title, gate: step.gate, startedAt: step.startedAt, endedAt: step.endedAt, request: step.request }));
     return { needsYou: view.needsYou, gateSummary: gate?.request?.summary ?? null, steps };
   }
-  /** Trail views in batches of 20; a batch the Trail plugin cannot serve is read one thread at a time. */
-  async function readTrail(threadIds: readonly string[]): Promise<Map<string, TrailFacts>> {
+  /**
+   * Trail views in batches of 20. A batch the Trail plugin cannot serve is
+   * halved until the thread it fails on stands alone, so one bad thread costs
+   * a few extra calls; past TRAIL_FAILURES failed calls in a batch the plugin
+   * itself is taken to be down and the read stops.
+   */
+  async function readTrail(threadIds: readonly string[], signal: AbortSignal): Promise<Map<string, TrailFacts>> {
     const result = new Map<string, TrailFacts>();
-    const take = (views: z.infer<typeof trailViewSchema>) => {
-      for (const [id, view] of Object.entries(views)) if (view !== null) result.set(id, trailFacts(view));
-    };
     for (let start = 0; start < threadIds.length; start += 20) {
-      const keys = threadIds.slice(start, start + 20);
-      try {
-        take(await callPlugin("trail", "trail_view", { keys }, trailViewSchema));
-      } catch {
-        for (const key of keys) {
-          try {
-            take(await callPlugin("trail", "trail_view", { keys: [key] }, trailViewSchema));
-          } catch {
-            // One thread's trail failed to serialize in the Trail plugin; its gates stay unknown.
-          }
+      let failures = 0;
+      const read = async (keys: readonly string[]): Promise<void> => {
+        try {
+          const views = await callPlugin(signal, "trail", "trail_view", { keys }, trailViewSchema);
+          for (const [id, view] of Object.entries(views)) if (view !== null) result.set(id, trailFacts(view));
+        } catch (error) {
+          if (signal.aborted || (failures += 1) > TRAIL_FAILURES) throw error;
+          if (keys.length === 1) return; // This thread's view fails in the Trail plugin; its gates stay unknown.
+          const half = Math.ceil(keys.length / 2);
+          await read(keys.slice(0, half));
+          await read(keys.slice(half));
         }
-      }
+      };
+      await read(threadIds.slice(start, start + 20));
     }
     return result;
   }
-  async function readPrs(environmentIds: readonly string[]): Promise<void> {
+  async function readPrs(environmentIds: readonly string[], signal: AbortSignal): Promise<void> {
     const next = new Map<string, PrRef>();
     for (let start = 0; start < environmentIds.length; start += 200) {
       const keys = environmentIds.slice(start, start + 200);
-      const result = await callPlugin("bb--github-pr-status", "pullRequests", { keys }, prResultSchema);
+      const result = await callPlugin(signal, "bb--github-pr-status", "pullRequests", { keys }, prResultSchema);
       for (const [environmentId, entry] of Object.entries(result)) {
         if (!("pullRequest" in entry)) continue;
         const pr = entry.pullRequest as { number: number; title: string; url: string; state: PrRef["state"]; inMergeQueue?: boolean | null };
@@ -317,26 +386,26 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   }
 
   // Tasks: projects and labels change rarely, so they are cached for a few minutes.
-  const tasksCall = <T>(method: string, input: unknown, schema: z.ZodType<T>) => callPlugin("tasks", method, input, schema);
+  const tasksCall = <T>(signal: AbortSignal, method: string, input: unknown, schema: z.ZodType<T>) => callPlugin(signal, "tasks", method, input, schema);
   let trackerCache: { at: number; projects: { id: string; prefix: string; labels: Map<string, string> }[] } | null = null;
-  async function trackers() {
+  async function trackers(signal: AbortSignal) {
     if (trackerCache !== null && Date.now() - trackerCache.at < LABEL_TTL_MS) return trackerCache.projects;
-    const { projects } = await tasksCall("listProjects", {}, z.object({ projects: z.array(tasksProjectSchema) }));
-    const withLabels = await Promise.all(
-      projects.map(async (project) => {
-        const { labels } = await tasksCall("listLabels", { projectId: project.id }, z.object({ labels: z.array(z.object({ id: z.string(), name: z.string() })) }));
-        return { ...project, labels: new Map(labels.map((label) => [label.id, label.name.toLowerCase()])) };
-      }),
-    );
+    const { projects } = await tasksCall(signal, "listProjects", {}, z.object({ projects: z.array(tasksProjectSchema) }));
+    const withLabels = [];
+    for (const project of projects) {
+      const { labels } = await tasksCall(signal, "listLabels", { projectId: project.id }, z.object({ labels: z.array(z.object({ id: z.string(), name: z.string() })) }));
+      withLabels.push({ ...project, labels: new Map(labels.map((label) => [label.id, label.name.toLowerCase()])) });
+    }
     trackerCache = { at: Date.now(), projects: withLabels };
     return withLabels;
   }
   const labelId = (labels: Map<string, string>, name: string) => [...labels.entries()].find(([, label]) => label === name)?.[0];
-  async function listTasks(input: Record<string, unknown>): Promise<Task[]> {
+  async function listTasks(signal: AbortSignal, input: Record<string, unknown>): Promise<Task[]> {
     const tasks: Task[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < 10; page += 1) {
       const result: { tasks: Task[]; nextCursor: string | null } = await tasksCall(
+        signal,
         "listTasks",
         { ...input, limit: 500, ...(cursor === null ? {} : { cursor }) },
         z.object({ tasks: z.array(taskSchema), nextCursor: z.string().nullable().catch(null) }),
@@ -347,28 +416,36 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     }
     return tasks;
   }
-  const taskById = new Map<string, { key: string; at: number }>();
-  async function keyOfTask(taskId: string): Promise<string | null> {
+  const taskById = new Map<string, string>();
+  async function keyOfTask(signal: AbortSignal, taskId: string): Promise<string | null> {
     const cached = taskById.get(taskId);
-    if (cached !== undefined) return cached.key;
-    const { task } = await tasksCall("getTask", { taskId }, z.object({ task: taskSchema.nullable() }));
-    if (task !== null) taskById.set(taskId, { key: task.key, at: Date.now() });
+    if (cached !== undefined) return cached;
+    const { task } = await tasksCall(signal, "getTask", { taskId }, z.object({ task: taskSchema.nullable() }));
+    if (task !== null) taskById.set(taskId, task.key);
     return task?.key ?? null;
   }
-  async function readTaskFacts(hotKeys: readonly string[]): Promise<void> {
-    const projects = await trackers();
+  const taskByKeyCache = new Map<string, { at: number; task: Task | null }>();
+  async function taskByKey(signal: AbortSignal, key: string): Promise<Task | null> {
+    const cached = taskByKeyCache.get(key);
+    if (cached !== undefined && Date.now() - cached.at < TASK_TTL_MS) return cached.task;
+    const { task } = await tasksCall(signal, "getTaskByKey", { taskKey: key }, z.object({ task: taskSchema.nullable() }));
+    taskByKeyCache.set(key, { at: Date.now(), task });
+    return task;
+  }
+  async function readTaskFacts(signal: AbortSignal, hotKeys: readonly string[]): Promise<void> {
+    const projects = await trackers(signal);
     const decisions: OpenDecision[] = [];
     const blocked = new Set<string>();
     for (const project of projects) {
       const decisionLabel = labelId(project.labels, "decision");
       const blockedLabel = labelId(project.labels, "blocked");
       if (decisionLabel !== undefined) {
-        for (const task of await listTasks({ projectId: project.id, labelIds: [decisionLabel], statuses: OPEN_STATUSES })) {
-          decisions.push({ key: task.key, title: task.title, parentKey: task.parentTaskId === null ? null : await keyOfTask(task.parentTaskId) });
+        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [decisionLabel], statuses: OPEN_STATUSES })) {
+          decisions.push({ key: task.key, title: task.title, parentKey: task.parentTaskId === null ? null : await keyOfTask(signal, task.parentTaskId) });
         }
       }
       if (blockedLabel !== undefined) {
-        for (const task of await listTasks({ projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) blocked.add(task.key);
+        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) blocked.add(task.key);
       }
     }
     facts.openDecisions = decisions;
@@ -377,14 +454,87 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     for (const key of hotKeys) {
       const cached = facts.taskLabels.get(key);
       if (cached !== undefined && now - cached.at < LABEL_TTL_MS) continue;
-      const task = await taskByKey(key);
+      const task = await taskByKey(signal, key);
       const project = projects.find((entry) => key.startsWith(`${entry.prefix}-`));
       facts.taskLabels.set(key, { labels: task === null || project === undefined ? [] : task.labelIds.map((id) => project.labels.get(id) ?? "").filter(Boolean), at: now });
     }
   }
-  async function taskByKey(key: string): Promise<Task | null> {
-    const { task } = await tasksCall("getTaskByKey", { taskKey: key }, z.object({ task: taskSchema.nullable() }));
-    return task;
+
+  // ---------- the index: built only in the background service ----------
+
+  /** The last index the service built, with its run list; handlers only read this. */
+  let built: { index: Index; runs: RunSummary[] } | null = null;
+  /** Each thread's activity and what it was derived from, so a rebuild re-reads only threads with new events. */
+  const activities = new Map<string, { stamp: string; activity: ThreadActivity }>();
+  let rebuilding: Promise<void> | null = null;
+  let rebuildAgain = false;
+
+  /** Rebuilds the index from the store; concurrent requests share one rebuild and one rerun. */
+  function rebuild(signal: AbortSignal): Promise<void> {
+    if (rebuilding !== null) {
+      rebuildAgain = true;
+      return rebuilding;
+    }
+    rebuilding = (async () => {
+      do {
+        rebuildAgain = false;
+        await rebuildOnce(signal);
+      } while (rebuildAgain);
+    })().finally(() => {
+      rebuilding = null;
+    });
+    return rebuilding;
+  }
+  async function rebuildOnce(signal: AbortSignal): Promise<void> {
+    const startedAt = Date.now();
+    const listed = facts.listed;
+    const threads = store.threads().filter((thread) => listed === null || listed.has(thread.id));
+    const cursors = store.cursors();
+    const stamps = new Map<string, string>();
+    const stale: ThreadFacts[] = [];
+    for (const thread of threads) {
+      const stamp = `${cursors.get(thread.id)?.lastSeq ?? 0}:${isWorking(thread) ? "open" : "settled"}`;
+      stamps.set(thread.id, stamp);
+      if (activities.get(thread.id)?.stamp !== stamp) stale.push(thread);
+    }
+    for (const id of activities.keys()) if (!stamps.has(id)) activities.delete(id);
+    // Derived in small chunks with a yield between them, so handlers answer during a large rebuild.
+    for (let start = 0; start < stale.length; start += REBUILD_CHUNK) {
+      signal.throwIfAborted();
+      const chunk = stale.slice(start, start + REBUILD_CHUNK);
+      const events = store.events(chunk.map((thread) => thread.id));
+      for (const thread of chunk) {
+        activities.set(thread.id, { stamp: stamps.get(thread.id)!, activity: deriveActivity(thread.id, events.get(thread.id) ?? [], !isWorking(thread)) });
+      }
+      await yieldToHandlers();
+    }
+    signal.throwIfAborted();
+    const derivedAt = Date.now();
+    const now = Date.now();
+    const trail = new Map(facts.trail);
+    for (const [id, entry] of facts.pageTrail) {
+      if (now - entry.at > PAGE_EXTRAS_TTL_MS * 3) facts.pageTrail.delete(id);
+      else trail.set(id, entry.trail);
+    }
+    const index = buildIndex({
+      now,
+      threads,
+      activities: new Map([...activities].map(([id, entry]) => [id, entry.activity])),
+      desks: facts.desks,
+      projectNames: facts.projectNames,
+      hostNames: facts.hostNames,
+      trail,
+      openDecisions: facts.openDecisions,
+      blockedKeys: facts.blockedKeys,
+      prs: facts.prs,
+      taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
+    });
+    built = { index, runs: listRuns(index) };
+    const tookMs = Date.now() - startedAt;
+    if (stale.length > 0 || tookMs > 250) {
+      bb.log.info(`index rebuilt: ${threads.length} threads, ${stale.length} re-derived in ${derivedAt - startedAt} ms, ${built.runs.length} runs, ${tookMs} ms in all`);
+    }
+    changed();
   }
 
   // ---------- the pass ----------
@@ -393,37 +543,43 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   async function pass(signal: AbortSignal): Promise<number> {
     const now = Date.now();
     const cutoff = now - (await settings.get()).windowDays * DAY_MS;
-    await source("Thread and machine names", readNames);
+    await source("Thread and machine names", signal, readNames);
     let threads: ThreadFacts[] = [];
-    await source("BB threads", async () => {
-      threads = [...(await listThreads(false)), ...(await listThreads(true))].filter((thread) => thread.updatedAt >= cutoff || thread.archivedAt === null);
+    await source("BB threads", signal, async () => {
+      threads = [...(await listThreads(false, signal)), ...(await listThreads(true, signal))].filter((thread) => thread.updatedAt >= cutoff || thread.archivedAt === null);
       store.upsertThreads(threads);
       facts.listed = new Set(threads.map((thread) => thread.id));
     });
     if (threads.length === 0) return 0;
-    await source("Bots (desks)", readDesks);
+    await source("Bots (desks)", signal, () => readDesks(signal));
 
     // Newest first, so the runs at the top of the list fill in first.
-    const toRead = threads.filter(needsRead).sort((left, right) => right.updatedAt - left.updatedAt);
+    const cursors = store.cursors();
+    const toRead = threads.filter((thread) => needsRead(thread, cursors)).sort((left, right) => right.updatedAt - left.updatedAt);
     let backlog = toRead.length;
     facts.pendingThreads = backlog;
-    changed();
     let budget = tuning.eventPagesPerPass;
+    let sinceRebuild = 0;
     const failures: string[] = [];
     for (const thread of toRead) {
-      if (budget <= 0 || signal.aborted) break;
+      if (budget <= 0) break;
+      signal.throwIfAborted();
       try {
-        const read = await readEvents(thread, budget);
+        const read = await readEvents(thread, budget, signal);
         budget -= read.pages;
         if (read.caughtUp) backlog -= 1;
       } catch (error) {
+        if (signal.aborted) throw error;
         // Retried next pass from the same cursor; it does not hold the backlog open.
         budget -= 1;
         backlog -= 1;
         failures.push(`${thread.id}: ${String(error)}`);
       }
       facts.pendingThreads = backlog;
-      if (backlog % 25 === 0) changed();
+      if ((sinceRebuild += 1) >= 25) {
+        sinceRebuild = 0;
+        await rebuild(signal);
+      }
     }
     if (failures.length > 0) {
       facts.unavailable.set("Thread events", `${failures.length} threads could not be read; first: ${failures[0]}`);
@@ -431,86 +587,159 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     } else facts.unavailable.delete("Thread events");
 
     const hot = threads.filter((thread) => now - thread.updatedAt < HOT_MS);
-    await source("Trail", async () => {
-      facts.trail = await readTrail(hot.map((thread) => thread.id));
+    await source("Trail", signal, async () => {
+      facts.trail = await readTrail(hot.map((thread) => thread.id), signal);
     });
-    await source("Pull requests", () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))]));
-    await source("Tasks", () => readTaskFacts([...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
-    facts.indexedAt = Date.now();
+    await source("Pull requests", signal, () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))], signal));
+    await source("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
     facts.pendingThreads = backlog;
+    await rebuild(signal);
+    facts.indexedAt = Date.now();
     changed();
     return backlog;
   }
 
-  let wake: (() => void) | null = null;
+  // ---------- run page extras: read in the service for the pages people open ----------
+
+  type PageExtras = { at: number; decisions: DecisionTask[]; screenshots: Screenshot[]; unavailable: string[] };
+  const pageExtras = new Map<string, PageExtras>();
+  const wantedPages = new Set<string>();
+  const pageWake = wakeable();
+  /** A handler asks for a run page's extras; the service reads them and signals the page. */
+  function wantPage(rootId: string): void {
+    wantedPages.delete(rootId);
+    wantedPages.add(rootId);
+    while (wantedPages.size > PAGE_QUEUE_MAX) wantedPages.delete(wantedPages.values().next().value!);
+    pageWake.wake();
+  }
+  async function decisionHistory(signal: AbortSignal, keys: readonly string[]): Promise<DecisionTask[]> {
+    const projects = await trackers(signal);
+    const result: DecisionTask[] = [];
+    for (const key of keys) {
+      const parent = await taskByKey(signal, key);
+      const project = projects.find((entry) => key.startsWith(`${entry.prefix}-`));
+      const decisionLabel = project === undefined ? undefined : labelId(project.labels, "decision");
+      if (parent === null || project === undefined || decisionLabel === undefined) continue;
+      for (const task of await listTasks(signal, { projectId: project.id, parentTaskId: parent.id, labelIds: [decisionLabel] })) {
+        const closed = task.status === "done" || task.status === "canceled";
+        result.push({ key: task.key, title: task.title, createdAt: Date.parse(task.createdAt), closedAt: closed ? Date.parse(task.updatedAt) : null });
+      }
+    }
+    return result;
+  }
+  async function screenshots(signal: AbortSignal, keys: readonly string[]): Promise<Screenshot[]> {
+    const shots: Screenshot[] = [];
+    for (const key of keys) {
+      const task = await taskByKey(signal, key);
+      if (task === null) continue;
+      for (const filter of [{ taskId: task.id }, { commentsOfTaskId: task.id }]) {
+        const { attachments } = await tasksCall(signal, "listAttachments", filter, z.object({ attachments: z.array(attachmentSchema) }));
+        for (const attachment of attachments) {
+          if (!attachment.isImage || !RASTER.has(attachment.mime.toLowerCase())) continue;
+          shots.push({
+            id: attachment.id,
+            fileName: attachment.fileName,
+            url: `/api/v1/plugins/tasks/http/attachments/download?attachmentId=${encodeURIComponent(attachment.id)}`,
+            taskKey: key,
+            createdAt: Date.parse(attachment.createdAt),
+          });
+        }
+      }
+    }
+    return shots.sort((left, right) => right.createdAt - left.createdAt).slice(0, PAGE_MAX_SCREENSHOTS);
+  }
+  async function readPage(rootId: string, signal: AbortSignal): Promise<void> {
+    const scope = built === null ? null : pageScope(built.index, rootId, { threads: PAGE_TRAIL_THREADS, keys: PAGE_TASK_KEYS });
+    if (scope === null) return;
+    const unavailable: string[] = [];
+    const guard = async <T>(name: string | null, work: () => Promise<T>, fallback: T): Promise<T> => {
+      try {
+        return await work();
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (name !== null) unavailable.push(name);
+        return fallback;
+      }
+    };
+    const trail = await guard("Trail", () => readTrail(scope.threadIds, signal), new Map<string, TrailFacts>());
+    const at = Date.now();
+    for (const [id, view] of trail) facts.pageTrail.set(id, { at, trail: view });
+    const decisions = await guard("Tasks", () => decisionHistory(signal, scope.keys), []);
+    const shots = await guard(null, () => screenshots(signal, scope.keys), []);
+    pageExtras.delete(rootId);
+    pageExtras.set(rootId, { at: Date.now(), decisions, screenshots: shots, unavailable });
+    while (pageExtras.size > PAGE_EXTRAS_MAX) pageExtras.delete(pageExtras.keys().next().value!);
+    await rebuild(signal);
+  }
+  async function pageLoop(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      const next = wantedPages.values().next();
+      if (next.done) {
+        await pageWake.wait(PAGE_IDLE_MS, signal);
+        continue;
+      }
+      wantedPages.delete(next.value);
+      try {
+        await readPage(next.value, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        bb.log.warn(`run page extras for ${next.value} failed: ${String(error)}`);
+      }
+    }
+  }
+
+  // ---------- the background service: every read and every rebuild happens here ----------
+
+  const indexWake = wakeable();
   let soon = false;
   const requestPass = () => {
     soon = true;
-    wake?.();
+    indexWake.wake();
   };
+  async function indexLoop(signal: AbortSignal): Promise<void> {
+    // The store already holds what earlier runs read, so pages fill in before the first pass.
+    try {
+      await rebuild(signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      bb.log.warn(`index rebuild failed: ${String(error)}`);
+    }
+    while (!signal.aborted) {
+      soon = false;
+      let backlog = 0;
+      try {
+        backlog = await pass(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        bb.log.warn(`index pass failed: ${String(error)}`);
+      }
+      const endedAt = Date.now();
+      // A backlog, or a thread event during the pass, brings the next pass
+      // forward; passes still start at least minPassGapMs apart. While a
+      // thread works, the index is rebuilt every TICK_MS so its clocks move.
+      let due = endedAt + (backlog > 0 || soon ? tuning.minPassGapMs : tuning.passIntervalMs);
+      while (!signal.aborted && Date.now() < due) {
+        await indexWake.wait(Math.min(due - Date.now(), TICK_MS), signal);
+        if (signal.aborted) return;
+        if (soon) due = Math.min(due, Math.max(endedAt + tuning.minPassGapMs, Date.now() + 5_000));
+        else if (built?.index.snapshot.threads.some(isWorking)) {
+          try {
+            await rebuild(signal);
+          } catch (error) {
+            if (signal.aborted) return;
+            bb.log.warn(`index rebuild failed: ${String(error)}`);
+          }
+        }
+      }
+    }
+  }
   bb.background.service("indexer", {
     async start(signal) {
-      while (!signal.aborted) {
-        soon = false;
-        const backlog = await pass(signal).catch((error: unknown) => {
-          bb.log.warn(`index pass failed: ${String(error)}`);
-          return 0;
-        });
-        if (signal.aborted) break;
-        const endedAt = Date.now();
-        // A backlog, or a thread event during the pass, brings the next pass
-        // forward; passes still start at least minPassGapMs apart.
-        const delay = backlog > 0 || soon ? tuning.minPassGapMs : tuning.passIntervalMs;
-        await new Promise<void>((resolve) => {
-          let timer = setTimeout(resolve, delay);
-          wake = () => {
-            wake = null;
-            clearTimeout(timer);
-            timer = setTimeout(resolve, Math.max(tuning.minPassGapMs - (Date.now() - endedAt), 5_000));
-          };
-          signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              resolve();
-            },
-            { once: true },
-          );
-        });
-        wake = null;
-      }
+      await Promise.all([indexLoop(signal), pageLoop(signal)]);
     },
   });
   for (const event of ["thread.created", "thread.idle", "thread.active", "thread.failed", "thread.archived"] as const) {
     bb.events.on(event, () => requestPass());
-  }
-
-  // ---------- the index, rebuilt when the store changes ----------
-
-  let built: { version: number; at: number; index: Index } | null = null;
-  function index(): Index {
-    const now = Date.now();
-    if (built !== null && built.version === version && now - built.at < 15_000) return built.index;
-    const listed = facts.listed;
-    const threads = store.threads().filter((thread) => listed === null || listed.has(thread.id));
-    const events = store.events(threads.map((thread) => thread.id));
-    const activities = new Map<string, ThreadActivity>();
-    for (const thread of threads) activities.set(thread.id, deriveActivity(thread.id, events.get(thread.id) ?? [], !isWorking(thread)));
-    const result = buildIndex({
-      now,
-      threads,
-      activities,
-      desks: facts.desks,
-      projectNames: facts.projectNames,
-      hostNames: facts.hostNames,
-      trail: facts.trail,
-      openDecisions: facts.openDecisions,
-      blockedKeys: facts.blockedKeys,
-      prs: facts.prs,
-      taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
-    });
-    built = { version, at: now, index: result };
-    return result;
   }
 
   // ---------- per-project commands ----------
@@ -523,13 +752,13 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       .map((entry) => ({ hostId: entry.hostId, path: entry.path.trim() }));
   }
   async function runCommand(projectId: string, kind: CommandKind): Promise<void> {
-    const entry = (await projectCommands()).find((candidate) => candidate.project === projectId);
-    const command = entry?.[kind]?.trim();
-    if (command === undefined || command === "") return;
     const key = `${projectId}:${kind}`;
     if (running.has(key)) return;
     running.add(key);
     try {
+      const entry = (await projectCommands()).find((candidate) => candidate.project === projectId);
+      const command = entry?.[kind]?.trim();
+      if (command === undefined || command === "") return;
       for (const { hostId, path } of await projectSources(projectId)) {
         const ranAt = Date.now();
         try {
@@ -541,6 +770,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
               : result.code !== 0
                 ? `The command exited with ${result.code}: ${result.stderr.trim().split("\n").at(-1)?.slice(0, 300) ?? ""}`
                 : null;
+          if (disposed) return;
           if (kind === "verification") {
             if (failure === null) store.putVerificationRows(projectId, parseVerificationRows(result.stdout).rows);
             store.putCommandResult({ projectId, kind, hostId, ranAt, ok: failure === null, durationMs: result.durationMs, error: failure, output: null });
@@ -550,6 +780,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
             store.putCommandResult({ projectId, kind, hostId, ranAt, ok: error === null, durationMs: result.durationMs, error, output: error === null ? result.stdout : null });
           }
         } catch (error) {
+          if (disposed) return;
           store.putCommandResult({ projectId, kind, hostId, ranAt, ok: false, durationMs: Date.now() - ranAt, error: String(error).slice(0, 300), output: null });
         }
       }
@@ -565,7 +796,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   bb.background.schedule("metrics", "0 * * * *", () => runAll("metrics"));
   bb.background.schedule("prune", "30 4 * * *", async () => {
     store.prune(Date.now() - ((await settings.get()).windowDays + 1) * DAY_MS);
-    changed();
+    requestPass();
   });
 
   async function dashboard(requested: string | null): Promise<DashboardView> {
@@ -595,84 +826,83 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     return { projects, projectId, command, hosts, refreshing: running.has(`${projectId}:metrics`) };
   }
 
-  // ---------- run page extras: decisions history and screenshots ----------
+  // ---------- RPC: every handler reads what the service stored and returns ----------
 
-  async function decisionHistory(keys: readonly string[]): Promise<DecisionTask[]> {
-    const projects = await trackers();
-    const result: DecisionTask[] = [];
-    for (const key of keys) {
-      const parent = await taskByKey(key);
-      const project = projects.find((entry) => key.startsWith(`${entry.prefix}-`));
-      const decisionLabel = project === undefined ? undefined : labelId(project.labels, "decision");
-      if (parent === null || project === undefined || decisionLabel === undefined) continue;
-      for (const task of await listTasks({ projectId: project.id, parentTaskId: parent.id, labelIds: [decisionLabel] })) {
-        const closed = task.status === "done" || task.status === "canceled";
-        result.push({ key: task.key, title: task.title, createdAt: Date.parse(task.createdAt), closedAt: closed ? Date.parse(task.updatedAt) : null });
-      }
+  /** Times a handler; slow ones, and every run page, go to the plugin log. */
+  async function timed<T>(name: string, label: string, work: () => T | Promise<T>): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      return await work();
+    } finally {
+      const ms = Math.round(performance.now() - startedAt);
+      if (ms >= SLOW_HANDLER_MS || name === "run_detail") bb.log.info(`rpc ${name}${label === "" ? "" : ` ${label}`}: ${ms} ms`);
     }
-    return result;
-  }
-  async function screenshots(keys: readonly string[]) {
-    const shots = [];
-    for (const key of keys) {
-      const task = await taskByKey(key);
-      if (task === null) continue;
-      const lists = await Promise.all([
-        tasksCall("listAttachments", { taskId: task.id }, z.object({ attachments: z.array(attachmentSchema) })),
-        tasksCall("listAttachments", { commentsOfTaskId: task.id }, z.object({ attachments: z.array(attachmentSchema) })),
-      ]);
-      for (const attachment of lists.flatMap((list) => list.attachments)) {
-        if (!attachment.isImage || !RASTER.has(attachment.mime.toLowerCase())) continue;
-        shots.push({
-          id: attachment.id,
-          fileName: attachment.fileName,
-          url: `/api/v1/plugins/tasks/http/attachments/download?attachmentId=${encodeURIComponent(attachment.id)}`,
-          taskKey: key,
-          createdAt: Date.parse(attachment.createdAt),
-        });
-      }
-    }
-    return shots.sort((left, right) => right.createdAt - left.createdAt);
   }
 
   bb.rpc.register(rpcContract, {
-    runs_list: () => {
-      const current = index();
-      return {
-        now: current.snapshot.now,
-        runs: listRuns(current),
+    runs_list: () =>
+      timed("runs_list", "", () => ({
+        now: built?.index.snapshot.now ?? Date.now(),
+        runs: built?.runs ?? [],
         sources: {
           indexedAt: facts.indexedAt,
-          threads: current.snapshot.threads.length,
+          threads: built?.index.snapshot.threads.length ?? 0,
           pendingThreads: facts.pendingThreads,
           unavailable: [...facts.unavailable.keys()],
         },
-      };
-    },
-    run_detail: async ({ rootId }) => {
-      const current = index();
-      const members = current.membership.members.get(rootId);
-      if (members === undefined) return null;
-      const keys = [...new Set(members.map((id) => taskKeyIn(current.byId.get(id)?.title ?? "")).filter((key): key is string => key !== null))];
-      const unavailable = [...facts.unavailable.keys()];
-      const [trail, decisions, shots] = await Promise.all([
-        readTrail(members).catch(() => {
-          unavailable.push("Trail");
-          return new Map<string, TrailFacts>();
-        }),
-        decisionHistory(keys).catch(() => {
-          unavailable.push("Tasks");
-          return [] as DecisionTask[];
-        }),
-        screenshots(keys).catch(() => []),
-      ]);
-      const fresh = buildIndex({ ...current.snapshot, trail: new Map([...current.snapshot.trail, ...trail]) });
-      return runDetail(fresh, rootId, { verification: store.verificationRows(members), decisions, screenshots: shots, unavailable: [...new Set(unavailable)] });
-    },
-    dashboard_get: ({ projectId }) => dashboard(projectId),
-    dashboard_refresh: async ({ projectId }) => {
-      await runCommand(projectId, "metrics");
-      return dashboard(projectId);
-    },
+      })),
+    run_detail: ({ rootId, until, threadId }) =>
+      timed("run_detail", rootId, () => {
+        if (built === null) throw new Error("Factory is still loading its index. This page fills in when it is ready.");
+        const { index } = built;
+        const members = index.membership.members.get(rootId) ?? index.itemMembers.get(rootId);
+        if (members === undefined) return null;
+        const extras = pageExtras.get(rootId);
+        if (extras === undefined || Date.now() - extras.at > PAGE_EXTRAS_TTL_MS) wantPage(rootId);
+        return runDetail(
+          index,
+          rootId,
+          {
+            verification: store.verificationRows(members),
+            decisions: extras?.decisions ?? [],
+            screenshots: extras?.screenshots ?? [],
+            unavailable: [...new Set([...facts.unavailable.keys(), ...(extras?.unavailable ?? [])])],
+            tasksPending: extras === undefined,
+          },
+          { until: until ?? null, threadId: threadId ?? null },
+        );
+      }),
+    dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => dashboard(projectId)),
+    // Starts the metrics command and returns at once; the page refetches when it lands.
+    dashboard_refresh: ({ projectId }) =>
+      timed("dashboard_refresh", "", () => {
+        runCommand(projectId, "metrics").catch((error: unknown) => {
+          if (!disposed) bb.log.warn(`metrics command for ${projectId} failed: ${String(error)}`);
+        });
+        return dashboard(projectId);
+      }),
   });
 }
+
+/** A sleep that `wake` cuts short; an abort ends it too. It never rejects. */
+function wakeable() {
+  let wakeCurrent: (() => void) | null = null;
+  return {
+    wake: () => wakeCurrent?.(),
+    wait(ms: number, signal: AbortSignal): Promise<void> {
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          wakeCurrent = null;
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        signal.addEventListener("abort", done, { once: true });
+        wakeCurrent = done;
+      });
+    },
+  };
+}
+
+const yieldToHandlers = () => new Promise<void>((resolve) => setImmediate(resolve));

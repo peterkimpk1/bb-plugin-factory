@@ -30,7 +30,7 @@ function FactoryPanel({ subPath }: { subPath: string }) {
   const host = useMemo<FactoryHost>(
     () => ({
       runsList: () => rpcRef.current.call("runs_list", null),
-      runDetail: (rootId) => rpcRef.current.call("run_detail", { rootId }),
+      runDetail: (rootId, view) => rpcRef.current.call("run_detail", { rootId, until: view.until, threadId: view.threadId }),
       dashboardGet: (projectId) => rpcRef.current.call("dashboard_get", { projectId }),
       dashboardRefresh: (projectId) => rpcRef.current.call("dashboard_refresh", { projectId }),
       useChanged,

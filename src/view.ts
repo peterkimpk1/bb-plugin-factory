@@ -2,7 +2,7 @@
 // server gathered (desks, Trail, Tasks, pull requests). Pure: the server
 // passes everything in, so tests can build any run from fixtures.
 import { columnFor } from "./columns";
-import { COLUMN_LABELS, type Column, type ThreadActivity, type ThreadFacts, type VerificationRow } from "./model";
+import { COLUMN_LABELS, type Column, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
 import { groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
 import { idleGaps, stepAt, turnBlock, verificationBlock, type Block } from "./timeline";
 import { receiptSessions } from "./verification";
@@ -28,14 +28,64 @@ export type Snapshot = {
   taskLabels: ReadonlyMap<string, readonly string[]>;
 };
 
-export type Index = { snapshot: Snapshot; membership: RunMembership; byId: Map<string, ThreadFacts> };
+export type Index = {
+  snapshot: Snapshot;
+  membership: RunMembership;
+  byId: Map<string, ThreadFacts>;
+  /** Standing coordinator → its direct children, the work items, oldest first. */
+  standing: Map<string, string[]>;
+  /** Work item → its coordinator. */
+  coordinatorOf: Map<string, string>;
+  /** Work item → its threads: the child first, then its descendants by creation time. */
+  itemMembers: Map<string, string[]>;
+};
+
+/**
+ * A run root is a standing coordinator when it keeps starting work as children
+ * over days, like the merge queue thread: at least this many children...
+ */
+const STANDING_MIN_ITEMS = 8;
+/** ...created over at least this long. */
+const STANDING_MIN_SPREAD_MS = 2 * 24 * 60 * 60_000;
 
 export function buildIndex(snapshot: Snapshot): Index {
-  return {
-    snapshot,
-    membership: groupRuns(snapshot.threads, snapshot.desks),
-    byId: new Map(snapshot.threads.map((thread) => [thread.id, thread])),
-  };
+  const membership = groupRuns(snapshot.threads, snapshot.desks);
+  const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+  // Member lists are in creation order, so each child list is too.
+  const childrenOf = new Map<string, string[]>();
+  for (const [root, members] of membership.members) {
+    for (const id of members) {
+      const parentId = byId.get(id)?.parentId;
+      if (id === root || parentId === null || parentId === undefined) continue;
+      const list = childrenOf.get(parentId) ?? [];
+      list.push(id);
+      childrenOf.set(parentId, list);
+    }
+  }
+  const standing = new Map<string, string[]>();
+  const coordinatorOf = new Map<string, string>();
+  const itemMembers = new Map<string, string[]>();
+  for (const root of membership.roots) {
+    const children = childrenOf.get(root) ?? [];
+    if (children.length < STANDING_MIN_ITEMS) continue;
+    const first = byId.get(children[0]!)!.createdAt;
+    const last = byId.get(children.at(-1)!)!.createdAt;
+    if (last - first < STANDING_MIN_SPREAD_MS) continue;
+    standing.set(root, children);
+    for (const child of children) {
+      coordinatorOf.set(child, root);
+      const subtree: string[] = [];
+      const stack = [child];
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        subtree.push(id);
+        stack.push(...(childrenOf.get(id) ?? []));
+      }
+      const [head, ...rest] = subtree;
+      itemMembers.set(child, [head!, ...rest.sort((left, right) => byId.get(left)!.createdAt - byId.get(right)!.createdAt)]);
+    }
+  }
+  return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
 const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null };
@@ -44,8 +94,9 @@ const QUIET_GAP_MS = 15 * 60_000;
 function activityOf(index: Index, threadId: string): ThreadActivity {
   return index.snapshot.activities.get(threadId) ?? EMPTY_ACTIVITY;
 }
+/** A run's threads, or a work item's: the item and its descendants. */
 function membersOf(index: Index, rootId: string): ThreadFacts[] {
-  return (index.membership.members.get(rootId) ?? []).map((id) => index.byId.get(id)).filter((thread): thread is ThreadFacts => thread !== undefined);
+  return (index.membership.members.get(rootId) ?? index.itemMembers.get(rootId) ?? []).map((id) => index.byId.get(id)).filter((thread): thread is ThreadFacts => thread !== undefined);
 }
 function seatOf(index: Index, thread: ThreadFacts) {
   const key = taskKeyIn(thread.title);
@@ -120,12 +171,15 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const stage = latestTurnColumn(index, members);
   const waiting = peterWait(index, members);
   const working = members.some(isWorking);
-  const pr = pickPr(prsOf(index, members));
+  // A coordinator has no pull request of its own; its work items carry theirs.
+  const pr = index.standing.has(rootId) ? null : pickPr(prsOf(index, members));
   // A pull request in GitHub's merge queue keeps the run in flight after its agents go idle.
   const queued = pr !== null && pr.inMergeQueue && pr.state !== "merged" && pr.state !== "closed";
   const rootFailed = root.status === "error" || rootActivity.turns.at(-1)?.outcome === "failed";
   const taskKey = taskKeyIn(root.title) ?? runKeys(members)[0] ?? null;
   const blocked = taskKey !== null && index.snapshot.blockedKeys.has(taskKey);
+  const coordinatorId = index.coordinatorOf.get(rootId);
+  const coordinator = coordinatorId === undefined ? undefined : index.byId.get(coordinatorId);
   const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked });
   const reason: Record<typeof status, string | null> = {
     waiting,
@@ -143,17 +197,21 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
     lastActiveAt: lastActiveAt(index, members),
-    starter: starterOf(root, rootActivity.firstRequest, index.snapshot.desks),
+    starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
     threadCount: members.length,
     stage,
     pr,
+    workItems: index.standing.get(rootId)?.length ?? null,
+    partOf: coordinator === undefined ? null : { rootId: coordinator.id, title: coordinator.title },
   };
 }
 
+/** Every run, and each standing coordinator's work items after it. */
 export function listRuns(index: Index): RunSummary[] {
-  return index.membership.roots.map((root) => summarize(index, root)).filter((run): run is RunSummary => run !== null);
+  const ids = index.membership.roots.flatMap((root) => [root, ...(index.standing.get(root) ?? [])]);
+  return ids.map((id) => summarize(index, id)).filter((run): run is RunSummary => run !== null);
 }
 
 export type DetailExtras = {
@@ -161,28 +219,87 @@ export type DetailExtras = {
   decisions: readonly DecisionTask[];
   screenshots: RunDetail["artifacts"]["screenshots"];
   unavailable: readonly string[];
+  tasksPending: boolean;
 };
 
-export function runDetail(index: Index, rootId: string, extras: DetailExtras): RunDetail | null {
+/** Which span of a run the page shows: the latest by default, or the one ending at `until`. */
+export type PageView = { until: number | null; threadId: string | null };
+
+/** A run page shows at most one day of a run... */
+export const PAGE_SPAN_MS = 24 * 60 * 60_000;
+/** ...and at most this many blocks, the newest, whatever the size of the run. */
+export const PAGE_MAX_BLOCKS = 300;
+const PAGE_MAX_PRS = 30;
+const PAGE_MAX_RECEIPTS = 20;
+
+/**
+ * A run page, bounded by design: one span of at most a day and
+ * PAGE_MAX_BLOCKS blocks, the agents active in it, and the run's latest pull
+ * requests and receipts. A standing coordinator with weeks of children costs
+ * the same as a small run; `window.earlier` pages back.
+ */
+export function runDetail(index: Index, rootId: string, extras: DetailExtras, view: PageView = { until: null, threadId: null }): RunDetail | null {
   const summary = summarize(index, rootId);
   if (summary === null) return null;
   const members = membersOf(index, rootId);
   const now = index.snapshot.now;
-  const blocks: Block[] = [];
+  const memberIds = new Set(members.map((thread) => thread.id));
+  const rows = extras.verification.filter((row) => row.threadId !== null && memberIds.has(row.threadId));
+  const endOf = (turn: Turn) => turn.endedAt ?? now;
+
+  // The span ends now, or at `until` when paging back. When nothing happened
+  // in the day before that, it moves back to the last activity, so a run that
+  // finished last week opens on its last day rather than an empty one.
+  let end = Math.min(view.until ?? now, now);
+  let lastBefore = Number.NEGATIVE_INFINITY;
+  for (const thread of members) {
+    for (const turn of activityOf(index, thread.id).turns) if (turn.startedAt < end) lastBefore = Math.max(lastBefore, Math.min(endOf(turn), end));
+  }
+  for (const row of rows) if (row.startedAt < end) lastBefore = Math.max(lastBefore, Math.min(row.finishedAt ?? now, end));
+  if (lastBefore !== Number.NEGATIVE_INFINITY && lastBefore < end - PAGE_SPAN_MS) end = lastBefore;
+  const dayStart = end - PAGE_SPAN_MS;
+
+  // Candidates in the span, newest first; only the kept ones become blocks.
+  const candidates: { start: number; make: () => Block }[] = [];
+  let earlierExists = false;
+  for (const thread of members) {
+    const seat = seatOf(index, thread);
+    const steps = stepsOf(index, thread.id);
+    for (const turn of activityOf(index, thread.id).turns) {
+      if (turn.startedAt >= end) continue;
+      if (endOf(turn) <= dayStart) earlierExists = true;
+      else candidates.push({ start: turn.startedAt, make: () => turnBlock(turn, seat, steps) });
+    }
+  }
+  for (const row of rows) {
+    if (row.startedAt >= end) continue;
+    if ((row.finishedAt ?? now) <= dayStart) earlierExists = true;
+    else candidates.push({ start: row.startedAt, make: () => verificationBlock(row, row.threadId!) });
+  }
+  candidates.sort((left, right) => right.start - left.start);
+  const kept = candidates.slice(0, PAGE_MAX_BLOCKS);
+  const clipped = candidates.length - kept.length;
+  const since = clipped > 0 ? kept.at(-1)!.start : dayStart;
+  const blocks = kept.map((candidate) => candidate.make()).sort((left, right) => left.start - right.start);
+
+  // Agents: the root, whoever had a turn in the span, and whoever works or waits now.
+  const activeIn = new Map<string, Map<Column, number>>();
+  for (const block of blocks) {
+    if (block.kind !== "turn") continue;
+    const worked = activeIn.get(block.threadId) ?? new Map<Column, number>();
+    worked.set(block.column, (worked.get(block.column) ?? 0) + ((block.end ?? now) - block.start));
+    activeIn.set(block.threadId, worked);
+  }
   const agents: AgentRow[] = [];
   for (const thread of members) {
     const activity = activityOf(index, thread.id);
-    const seat = seatOf(index, thread);
-    const steps = stepsOf(index, thread.id);
-    const worked = new Map<Column, number>();
-    for (const turn of activity.turns) {
-      const block = turnBlock(turn, seat, steps);
-      blocks.push(block);
-      worked.set(block.column, (worked.get(block.column) ?? 0) + ((block.end ?? now) - block.start));
-    }
-    const dominant = [...worked.entries()].sort((left, right) => right[1] - left[1])[0]?.[0] ?? columnFor({ ...seat, trailStep: null });
     const openQuestion = activity.questions.find((entry) => entry.end === null);
     const trail = index.snapshot.trail.get(thread.id);
+    const waiting = thread.hasPendingInteraction || openQuestion !== undefined ? "A question" : trail?.needsYou ? "A Trail gate" : null;
+    const worked = activeIn.get(thread.id);
+    if (thread.id !== rootId && worked === undefined && waiting === null && !isWorking(thread) && thread.id !== view.threadId) continue;
+    const seat = seatOf(index, thread);
+    const dominant = [...(worked ?? new Map<Column, number>()).entries()].sort((left, right) => right[1] - left[1])[0]?.[0] ?? columnFor({ ...seat, trailStep: null });
     agents.push({
       threadId: thread.id,
       parentId: thread.parentId,
@@ -194,37 +311,34 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras): R
       reasoning: activity.reasoning,
       status: thread.status,
       turns: activity.turns.length,
-      workedMs: [...worked.values()].reduce((sum, value) => sum + value, 0),
+      workedMs: activity.turns.reduce((sum, turn) => sum + (endOf(turn) - turn.startedAt), 0),
       startedAt: thread.createdAt,
       lastActiveAt: activity.turns.at(-1)?.endedAt ?? (activity.turns.length > 0 ? now : thread.createdAt),
-      waiting: thread.hasPendingInteraction || openQuestion !== undefined ? "A question" : trail?.needsYou ? "A Trail gate" : null,
+      waiting,
     });
   }
-  const memberIds = new Set(members.map((thread) => thread.id));
-  const rows = extras.verification.filter((row) => row.threadId !== null && memberIds.has(row.threadId));
-  for (const row of rows) blocks.push(verificationBlock(row, row.threadId!));
-  blocks.sort((left, right) => left.start - right.start);
 
-  const prs = prsOf(index, members);
+  const prs = prsOf(index, members).sort((left, right) => right.number - left.number);
   const signals = waitSignals({
     activities: members.map((thread) => activityOf(index, thread.id)),
     trailSteps: members.flatMap((thread) => stepsOf(index, thread.id)),
     decisions: extras.decisions,
     verification: rows,
     inMergeQueueSince: prs.some((pr) => pr.inMergeQueue) ? summary.lastActiveAt : null,
-  });
+  }).filter((signal) => (signal.end ?? now) > since && signal.start < end);
   const settled = summary.status === "complete" || summary.status === "failed";
-  const gaps = idleGaps(blocks, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled });
+  const gaps = idleGaps(blocks, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled && view.until === null && end === now });
 
   const root = index.byId.get(rootId)!;
-  const models = [...new Set(agents.map((agent) => agent.model).filter((model): model is string => model !== null))];
+  const models = [...new Set(members.map((thread) => activityOf(index, thread.id).model).filter((model): model is string => model !== null))];
   const metadata: RunDetail["metadata"] = [
-    { label: "Root thread", value: rootId, mono: true },
+    { label: summary.partOf === null ? "Root thread" : "Work item thread", value: rootId, mono: true },
+    ...(summary.partOf === null ? [] : [{ label: "Part of", value: summary.partOf.title, mono: false }]),
     { label: "Started by", value: summary.starter.label, mono: false },
     { label: "Project", value: summary.projectName ?? root.projectId, mono: false },
     { label: "Machine", value: summary.hostLabel ?? "Unknown", mono: false },
     { label: "Branch", value: root.branch ?? "None", mono: true },
-    { label: "Task", value: runKeys(members).join(", ") || "None", mono: true },
+    { label: "Task", value: runKeys(members).slice(0, 12).join(", ") || "None", mono: true },
     { label: "Threads", value: String(members.length), mono: true },
     { label: "Models", value: models.join(", ") || "Unknown", mono: true },
     { label: "Created", value: new Date(root.createdAt).toISOString(), mono: true },
@@ -235,8 +349,26 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras): R
     agents,
     blocks,
     gaps,
-    artifacts: { prs, receipts: receiptSessions(rows), screenshots: extras.screenshots },
+    artifacts: { prs: prs.slice(0, PAGE_MAX_PRS), receipts: receiptSessions(rows).slice(0, PAGE_MAX_RECEIPTS), screenshots: extras.screenshots },
     metadata,
     unavailable: [...extras.unavailable],
+    window: {
+      since,
+      until: end,
+      latest: view.until === null,
+      earlier: earlierExists || clipped > 0 ? since : null,
+      clipped,
+      quietAgents: members.length - agents.length,
+    },
+    tasksPending: extras.tasksPending,
   };
+}
+
+/** The threads and task keys a run page's extras are read for: the root and the agents of its latest span. */
+export function pageScope(index: Index, rootId: string, limits: { threads: number; keys: number }): { threadIds: string[]; keys: string[] } | null {
+  const detail = runDetail(index, rootId, { verification: [], decisions: [], screenshots: [], unavailable: [], tasksPending: false });
+  if (detail === null) return null;
+  const agents = [...detail.agents].sort((left, right) => (left.threadId === rootId ? -1 : right.threadId === rootId ? 1 : right.lastActiveAt - left.lastActiveAt));
+  const keys = [...new Set([detail.summary.taskKey, ...agents.map((agent) => taskKeyIn(agent.title))].filter((key): key is string => key !== null))];
+  return { threadIds: agents.slice(0, limits.threads).map((agent) => agent.threadId), keys: keys.slice(0, limits.keys) };
 }

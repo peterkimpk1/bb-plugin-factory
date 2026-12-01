@@ -1,6 +1,9 @@
 // The real server.ts on the SDK's fake plugin host: an index pass, the four
-// RPC methods, the incremental event cursor, the metrics command, and the
-// read-only guarantee (every SDK and plugin call it makes is a read).
+// RPC methods, the incremental event cursor, the metrics command, the
+// read-only guarantee (every SDK and plugin call it makes is a read), and the
+// limits that keep it safe on a live server: handlers only read what the
+// service stored, a stop or reload ends the service within a second, and a
+// standing coordinator's run page stays bounded.
 import "./resolve.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,6 +11,7 @@ import { test } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
 const { createFactoryPlugin, createPacer, DEFAULT_TUNING } = await import("../server.ts");
+const { PAGE_MAX_BLOCKS, PAGE_SPAN_MS } = await import("../src/view.ts");
 const FAST = { requestGapMs: 0, minPassGapMs: 60_000, passIntervalMs: 60_000 };
 
 const HOUR = 60 * 60_000;
@@ -124,7 +128,7 @@ async function start(settings = {}, tuning = {}, world = { threads: THREADS, eve
     settings,
     sdk: {
       threads: {
-        list: async ({ archived }) => (archived ? [] : world.threads),
+        list: async ({ archived, limit, offset }) => (archived ? [] : world.threads.slice(offset ?? 0, (offset ?? 0) + (limit ?? 200))),
         events: { list: async ({ threadId, afterSeq, limit }) => world.events(threadId, afterSeq, limit) },
       },
       projects: {
@@ -132,7 +136,7 @@ async function start(settings = {}, tuning = {}, world = { threads: THREADS, eve
         get: async () => ({ id: "proj_npi", name: "npi-manager", sources: [{ hostId: "host_mbp", path: "/work/npi-manager" }] }),
       },
       hosts: { list: async () => [{ id: "host_mbp", name: "MacBook Pro" }] },
-      plugins: { callRpc: async (input) => pluginRpc(input) },
+      plugins: { callRpc: async (input) => (world.pluginRpc ?? pluginRpc)(input) },
     },
     experimental_callHostRpc: async (call) => {
       hostCalls.push(call);
@@ -141,6 +145,16 @@ async function start(settings = {}, tuning = {}, world = { threads: THREADS, eve
   });
   await createFactoryPlugin({ ...FAST, ...tuning })(fake.bb);
   return { ...fake, hostCalls };
+}
+
+/** Polls `probe` until it returns something other than null or undefined. */
+async function eventually(probe, { tries = 500, gapMs = 10 } = {}) {
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    const value = await probe();
+    if (value !== null && value !== undefined && value !== false) return value;
+    await new Promise((resolve) => setTimeout(resolve, gapMs));
+  }
+  throw new Error("timed out waiting");
 }
 
 /** One indexer pass: start the service, wait for the pass to land, stop it. */
@@ -244,8 +258,13 @@ test("the dashboard runs only the configured metrics command and keeps its JSON"
 
   const command = "node scripts/metrics.mjs --since 7d --json";
   const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: command }]) });
-  const view = await harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
-  assert.equal(view.command, command);
+  const started = await harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
+  assert.equal(started.command, command);
+  assert.equal(started.refreshing, true, "Refresh returns at once; the command runs on in the background");
+  const view = await eventually(async () => {
+    const current = await harness.callRpc("dashboard_get", { projectId: "proj_npi" });
+    return current.refreshing ? null : current;
+  });
   assert.equal(hostCalls.length, 1);
   assert.equal(hostCalls[0].hostId, "host_mbp");
   assert.equal(hostCalls[0].input.cwd, "/work/npi-manager");
@@ -311,12 +330,222 @@ test("a thread cut off mid-way resumes from its saved cursor", async () => {
   await harness.dispose();
 });
 
-test("requests are paced; the defaults keep a backfill to a few requests a second", async () => {
+test("requests are paced, a stop ends a wait at once, and the defaults keep a backfill to a few requests a second", async () => {
+  const controller = new AbortController();
   const pace = createPacer(25);
   const started = Date.now();
-  for (let index = 0; index < 5; index += 1) await pace();
+  for (let index = 0; index < 5; index += 1) await pace(controller.signal);
   assert.ok(Date.now() - started >= 95, "five calls take at least four gaps");
+
+  const slow = createPacer(60_000);
+  await slow(controller.signal);
+  const waiting = slow(controller.signal);
+  const abortedAt = Date.now();
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(waiting);
+  assert.ok(Date.now() - abortedAt < 500, "the minute-long wait ended with the stop");
+  await assert.rejects(slow(controller.signal), "a stopped pacer starts no new wait");
   assert.ok(1000 / DEFAULT_TUNING.requestGapMs <= 4);
   assert.ok(DEFAULT_TUNING.eventPagesPerPass * DEFAULT_TUNING.requestGapMs <= 60_000, "a pass's event reads finish within a minute");
   assert.ok(DEFAULT_TUNING.minPassGapMs >= 20_000);
+});
+
+/** 40 idle threads with one page of events each; `reads` records every event read. */
+function bulkWorld(reads, delayMs = 0) {
+  const threads = Array.from({ length: 40 }, (_, index) => bbThread(`thr_bulk${String(index).padStart(6, "0")}`, { updatedAt: now - (index + 1) * MIN, title: `Bulk ${index}` }));
+  return {
+    threads,
+    events: async (threadId, afterSeq) => {
+      reads.push(`${threadId}@${afterSeq}`);
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return afterSeq === "0" ? [request(2 * HOUR), started(2 * HOUR - MIN), completed(HOUR)] : [];
+    },
+  };
+}
+
+test("the indexer stops within a second when it is stopped mid-pass or between passes", async () => {
+  const reads = [];
+  const { harness } = await start({}, { requestGapMs: 100, eventPagesPerPass: 1000 }, bulkWorld(reads, 30));
+  const mid = harness.runService("indexer");
+  await eventually(() => reads.length >= 3);
+  const stoppedAt = Date.now();
+  mid.controller.abort();
+  await mid.done;
+  assert.ok(Date.now() - stoppedAt < 1000, `stopped mid-pass in ${Date.now() - stoppedAt} ms`);
+  const afterStop = reads.length;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(reads.length, afterStop, "no read after the stop");
+
+  // Between passes: the service waits for its next pass and the stop ends the wait.
+  const between = harness.runService("indexer");
+  await eventually(async () => (await harness.callRpc("runs_list", null)).sources.indexedAt !== null, { tries: 1000 });
+  const idleStop = Date.now();
+  between.controller.abort();
+  await between.done;
+  assert.ok(Date.now() - idleStop < 1000, `stopped between passes in ${Date.now() - idleStop} ms`);
+  await harness.dispose();
+});
+
+test("a reload during a backfill stops the old indexer, and the new one resumes from the saved cursors", async () => {
+  const reads = [];
+  const world = bulkWorld(reads);
+  const first = await start({}, { requestGapMs: 40, eventPagesPerPass: 1000 }, world);
+  const old = first.harness.runService("indexer");
+  await eventually(() => reads.length >= 10);
+
+  const reloadAt = Date.now();
+  const next = await first.harness.lifecycle.reload(createFactoryPlugin({ ...FAST }));
+  await old.done;
+  assert.ok(Date.now() - reloadAt < 1000, `the old service stopped ${Date.now() - reloadAt} ms after the reload`);
+  const readByOld = reads.length;
+  assert.ok(readByOld < 40, "the reload came mid-backfill");
+
+  await indexOnce(next.harness);
+  const { runs, sources } = await next.harness.callRpc("runs_list", null);
+  assert.equal(sources.pendingThreads, 0);
+  assert.equal(runs.length, 40);
+  assert.equal(new Set(reads).size, reads.length, "no thread was read twice from the same cursor");
+  await next.harness.dispose();
+});
+
+test("RPC handlers only read what the service stored; a run page's tasks are read in the background", async () => {
+  const { harness } = await start();
+  const before = await harness.callRpc("runs_list", null);
+  assert.deepEqual(before.runs, [], "before the first build there is nothing to show, and nothing is read");
+  await assert.rejects(harness.callRpc("run_detail", { rootId: "thr_root000001" }), /still loading/);
+  assert.equal(harness.sdk.calls.length, 0, "the handlers read nothing");
+
+  await indexOnce(harness);
+  const callsBefore = harness.sdk.calls.length;
+  const first = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
+  await harness.callRpc("runs_list", null);
+  assert.equal(harness.sdk.calls.length, callsBefore, "neither handler made a call");
+  assert.equal(first.tasksPending, true);
+
+  // The service picks up the request, reads the run's tasks, and the page sees them on its next read.
+  const { controller, done } = harness.runService("indexer");
+  const filled = await eventually(async () => {
+    const detail = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
+    return detail.tasksPending ? null : detail;
+  });
+  assert.equal(filled.tasksPending, false);
+  assert.ok(harness.sdk.callsTo("plugins.callRpc").some(([input]) => input.method === "listAttachments"));
+  controller.abort();
+  await done;
+  await harness.dispose();
+});
+
+test("a Trail batch that fails is halved to the thread it fails on, not read one thread at a time", async () => {
+  const trailCalls = [];
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit) => eventsAfter(threadId, afterSeq, limit),
+    pluginRpc: (input) => {
+      if (input.pluginId === "trail") {
+        trailCalls.push(input.input.keys.length);
+        if (input.input.keys.includes("thr_review0001")) throw new Error("trail_view: output failed validation");
+      }
+      return pluginRpc(input);
+    },
+  };
+  const { harness } = await start({}, {}, world);
+  await indexOnce(harness);
+  assert.deepEqual(trailCalls, [6, 3, 2, 1, 3]);
+  assert.ok(!(await harness.callRpc("runs_list", null)).sources.unavailable.includes("Trail"));
+  await harness.dispose();
+});
+
+// ---------- a standing coordinator: the merge queue thread with weeks of children ----------
+
+const DAY = 24 * HOUR;
+/** The coordinator, a child of the Chief desk, and 160 work items over four weeks, some with a reviewer below. */
+function coordinatorWorld() {
+  const coordinator = bbThread("thr_coordinat0r", { parentThreadId: "thr_desk000001", title: "Coordinate the merge queue (NM-1788)", status: "active", createdAt: now - 28 * DAY, updatedAt: now - MIN });
+  const threads = [bbThread("thr_desk000001", { title: "Chief" }), coordinator];
+  const events = new Map();
+  let counter = 0;
+  const turnEvents = (startAt, minutes, initiator) => [
+    { seq: String(++counter), type: "client/turn/requested", createdAt: startAt, data: { initiator, source: "tell", input: [{ type: "text", text: "go" }], execution: { model: "claude-opus-5-5", reasoningLevel: "high" } } },
+    { seq: String(++counter), type: "turn/started", createdAt: startAt + 1000, data: {} },
+    { seq: String(++counter), type: "turn/completed", createdAt: startAt + minutes * MIN, data: { status: "completed" } },
+  ];
+  // The coordinator works every two hours for four weeks, then every three
+  // minutes on its last, busy day: more turns in one day than a page draws.
+  const steady = Array.from({ length: 27 * 12 }, (_, index) => turnEvents(now - 28 * DAY + index * 2 * HOUR, 20, "agent"));
+  const busy = Array.from({ length: 400 }, (_, index) => turnEvents(now - DAY + index * 3 * MIN, 2, "agent"));
+  events.set(coordinator.id, [...steady, ...busy].flat());
+  for (let item = 0; item < 160; item += 1) {
+    const createdAt = now - 28 * DAY + Math.round(item * ((27.5 * DAY) / 160));
+    const id = `thr_item${String(item).padStart(6, "0")}`;
+    threads.push(bbThread(id, { parentThreadId: coordinator.id, title: `Qualify PR ${3600 + item} for NM-${2000 + item}`, createdAt, updatedAt: createdAt + 3 * HOUR, environmentId: `env_${id}` }));
+    events.set(id, [0, 1, 2].flatMap((turn) => turnEvents(createdAt + turn * HOUR, 25, "agent")));
+    if (item % 4 === 0) {
+      const reviewer = `thr_rev${String(item).padStart(7, "0")}`;
+      threads.push(bbThread(reviewer, { parentThreadId: id, title: `Review PR ${3600 + item}`, createdAt: createdAt + 2 * HOUR, updatedAt: createdAt + 3 * HOUR }));
+      events.set(reviewer, turnEvents(createdAt + 2 * HOUR, 30, "agent"));
+    }
+  }
+  return {
+    threads,
+    events: (threadId, afterSeq, limit) => (events.get(threadId) ?? []).filter((event) => Number(event.seq) > Number(afterSeq)).slice(0, Number(limit)),
+  };
+}
+
+test("a standing coordinator lists its children as work items, and its run page is bounded and served from the index", async (t) => {
+  const world = coordinatorWorld();
+  const { harness } = await start({}, { eventPagesPerPass: 10_000 }, world);
+  await indexOnce(harness);
+
+  const { runs } = await harness.callRpc("runs_list", null);
+  const coordinator = runs.find((run) => run.rootId === "thr_coordinat0r");
+  assert.equal(coordinator.workItems, 160);
+  assert.equal(coordinator.threadCount, 201);
+  const items = runs.filter((run) => run.partOf?.rootId === "thr_coordinat0r");
+  assert.equal(items.length, 160);
+  const reviewed = items.find((run) => run.rootId === "thr_item000000");
+  assert.equal(reviewed.threadCount, 2, "a work item is its child and that child's own descendants");
+  assert.equal(reviewed.starter.kind, "thread");
+  assert.equal(reviewed.starter.label, "Coordinate the merge queue (NM-1788)");
+
+  // The run page: no reads in the handler, a fixed time budget, and at most a day and PAGE_MAX_BLOCKS blocks.
+  const callsBefore = harness.sdk.calls.length;
+  let slowest = 0;
+  let detail = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const startedAt = performance.now();
+    detail = await harness.callRpc("run_detail", { rootId: "thr_coordinat0r" });
+    slowest = Math.max(slowest, performance.now() - startedAt);
+  }
+  assert.equal(harness.sdk.calls.length, callsBefore, "the run page made no call: no event read, no plugin call");
+  assert.ok(slowest < 250, `run_detail took ${slowest.toFixed(1)} ms; the budget is 250 ms`);
+  t.diagnostic(`run_detail for 201 threads: slowest of 5 calls ${slowest.toFixed(1)} ms, ${detail.blocks.length} blocks, ${detail.agents.length} agents`);
+  assert.equal(detail.blocks.length, PAGE_MAX_BLOCKS, "the busy day is capped");
+  assert.ok(detail.window.clipped > 0);
+  assert.equal(detail.window.earlier, detail.window.since, "Earlier continues where the cap cut off");
+  assert.ok(detail.window.until - detail.window.since <= PAGE_SPAN_MS);
+  assert.ok(detail.blocks.every((block) => (block.end ?? detail.now) > detail.window.since && block.start < detail.window.until));
+  assert.ok(detail.agents.length > 1 && detail.agents.length < 20, `${detail.agents.length} agents listed for one span`);
+  assert.equal(detail.agents[0].threadId, "thr_coordinat0r");
+  assert.equal(detail.window.quietAgents, 201 - detail.agents.length);
+  assert.ok(detail.artifacts.prs.length <= 30);
+  assert.notEqual(detail.window.earlier, null);
+
+  // Earlier pages back a day at a time, down to the first day.
+  let page = detail;
+  let pages = 1;
+  while (page.window.earlier !== null && pages < 40) {
+    const earlier = await harness.callRpc("run_detail", { rootId: "thr_coordinat0r", until: page.window.earlier });
+    assert.ok(earlier.window.until <= page.window.since + 1);
+    assert.equal(earlier.window.latest, false);
+    page = earlier;
+    pages += 1;
+  }
+  assert.ok(pages >= 28 && pages < 40, `${pages} spans cover four weeks`);
+  assert.equal(page.window.earlier, null);
+
+  // A work item opens as its own run, inside the coordinator.
+  const item = await harness.callRpc("run_detail", { rootId: "thr_item000000" });
+  assert.equal(item.summary.partOf.rootId, "thr_coordinat0r");
+  assert.deepEqual(item.agents.map((agent) => agent.threadId), ["thr_item000000", "thr_rev0000000"]);
+  await harness.dispose();
 });

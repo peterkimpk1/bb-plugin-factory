@@ -10,12 +10,17 @@ Factory is a read-only BB plugin. It adds a **Factory** panel with three pages:
 - **Runs**: one row per run. A run is a root thread plus all its descendants.
   Each row shows who started it, when, where it runs, its status and its
   pull request. Filters: Mine, Waiting on you, Running, Blocked, Failed,
-  Complete.
+  Complete. A standing coordinator (below) is a group: its row heads its
+  work items.
 - **Run page**: BB's own thread view on the left. On the right are four tabs:
   - Timeline: columns Lead, Build, Review, Qualify and merge.
   - Agents.
   - Artifacts: pull requests, verification receipts and task screenshots.
   - Metadata.
+
+  The page shows one span at a time: the latest day of the run, at most 300
+  blocks, and the agents with a turn in it. **Earlier** pages back a span at
+  a time and **Latest** returns. A run of any size opens at the same cost.
 - **Dashboard**: renders the JSON printed by the project's metrics command.
   It computes no metric itself.
 
@@ -39,6 +44,14 @@ Status checks run in this order; the first match wins:
 
 A thread that is a bot desk's main thread is not a run. Each child of a desk
 starts its own run, and its starter shows as "<Bot> desk".
+
+A **standing coordinator** is a run root with at least 8 children created
+over at least 2 days, such as the merge queue thread. Its children are its
+work items. Each one appears on the Runs page under the coordinator, with its
+own status and pull request, and opens as its own run page: the child and its
+descendants. The status filters and counts see the work items, not the
+coordinator, which is always running. The coordinator's own run page covers
+all its threads, one span at a time.
 
 On the timeline, idle gaps over 15 minutes collapse into one band. The band
 names the reason when one signal covers at least half the gap: a question, a
@@ -73,12 +86,29 @@ example document under a "Sample data" banner.
 
 ## Load on the BB server
 
+One background service does all the work: it reads, and it rebuilds the
+index. RPC handlers only return what it last built, so a page answers in
+milliseconds and never reads events or calls another plugin. A run page's
+older Trail views, decision tasks and screenshots are read by the service
+after the page asks for them; the page fills them in on its next refresh.
+Pages refresh on a change signal sent at most every 2 seconds.
+
 The indexer reads thread events one request at a time, at most four a
 second, newest threads first. One pass reads at most 120 event pages and
 saves its place after every page. Passes start at least 20 seconds apart, or
 60 seconds apart once caught up. A first backfill of a few hundred threads
 therefore takes several passes. While it runs, the Runs footer says
 "Reading N threads".
+
+A stop, reload or disable ends the service at once. Waits between requests
+end on the stop signal, and the signal cancels a request in flight. Every
+page of events is saved with its cursor, so the next start resumes where
+the last one stopped. After a reload the index is rebuilt from the store
+before the first read, so the pages fill in within seconds.
+
+The plugin log (`bb plugin logs factory-views`) records each run page with
+its handler time, any handler over 250 ms, and each index rebuild that
+derived threads, with its duration.
 
 ## When something looks wrong
 

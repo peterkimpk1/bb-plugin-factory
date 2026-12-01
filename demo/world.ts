@@ -1,4 +1,5 @@
-// A synthetic BB for the demo: thirteen runs on two machines, written as the
+// A synthetic BB for the demo: thirteen runs and a standing merge queue
+// coordinator with three weeks of work items, on two machines, written as the
 // raw thread events BB records. They go through the plugin's own slimEvent,
 // deriveActivity, buildIndex, listRuns and runDetail, so the demo shows what
 // the plugin computes, not hand-made view data. Every name, key and number
@@ -8,7 +9,7 @@ import type { DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import type { ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
 import type { Desk } from "../src/runs";
-import { buildIndex, listRuns, runDetail, type OpenDecision, type TrailFacts } from "../src/view";
+import { buildIndex, listRuns, runDetail, type OpenDecision, type PageView, type TrailFacts } from "../src/view";
 import type { DecisionTask } from "../src/waits";
 
 const MIN = 60_000;
@@ -185,6 +186,29 @@ turn(L, "agent", 60 * 30, 60 * 29 - 15, "Backfill supplier ratings from the 2025
 const M = thread("thr_m0000sent0", { title: "Triage Sentry spikes from the weekend", createdAt: ago(60 * 28), hostId: "host_mbp" });
 turn(M, "peter", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.", "Two spikes, both from one bad deploy; already fixed by NM-3366.");
 
+// ---------- N: a standing coordinator with three weeks of work items ----------
+
+const N = thread("thr_n1788coord", { parentId: "thr_chiefdesk0", title: "Coordinate the merge queue (NM-1788)", createdAt: ago(60 * 24 * 21), status: "active" });
+for (let hour = 21 * 24; hour >= 3; hour -= 3) turn(N, "agent", hour * 60, hour * 60 - 12, "Check the queue and start the next qualification.", "");
+turn(N, "agent", 20, null, "Check the queue and start the next qualification.", "");
+/** Work item starts, minutes ago: the newest four by hand, the rest spread over three weeks. */
+const itemStarts = [35, 150, 420, 900, ...Array.from({ length: 20 }, (_, index) => 60 * 20 + index * 60 * 24)];
+const workItems = itemStarts.map((start, index) => {
+  const key = `NM-${3340 - index}`;
+  const id = thread(`thr_nitem${String(index).padStart(3, "0")}`, { parentId: N, title: `Qualify PR #${2900 - index} for ${key}`, createdAt: ago(start), status: index === 0 ? "active" : index === 3 ? "error" : "idle" }, index % 3 === 0 ? SOL : OPUS);
+  if (index === 0) turn(id, "agent", start - 1, null, `Qualify PR #${2900 - index} for ${key}.`, "");
+  else if (index === 3) turn(id, "agent", start - 1, start - 30, `Qualify PR #${2900 - index} for ${key}.`, "The receipt failed: two RLS tests regressed.", "failed");
+  else {
+    turn(id, "agent", start - 1, start - 28, `Qualify PR #${2900 - index} for ${key}.`, "Receipt passed; queued for merge.");
+    if (index === 1) question(id, start - 30, null, `Approve production migration 0151 for ${key}?`);
+  }
+  if (index % 5 === 4) {
+    const reviewer = thread(`thr_nrev${String(index).padStart(3, "0")}`, { parentId: id, title: `Review PR #${2900 - index}`, createdAt: ago(start - 10) }, SONNET);
+    turn(reviewer, "agent", start - 10, start - 24, `Review PR #${2900 - index}.`, "No blocking findings.");
+  }
+  return id;
+});
+
 // ---------- facts from other plugins ----------
 
 const prs = new Map<string, PrRef>([
@@ -193,6 +217,16 @@ const prs = new Map<string, PrRef>([
   [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false }],
   [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true }],
 ]);
+workItems.forEach((id, index) => {
+  if (index === 3) return;
+  prs.set(`env_${id}`, {
+    number: 2900 - index,
+    title: `Qualified change ${3340 - index}`,
+    url: `https://github.com/example/npi-manager/pull/${2900 - index}`,
+    state: index <= 2 ? "open" : "merged",
+    inMergeQueue: index === 2,
+  });
+});
 const trail = new Map<string, TrailFacts>([
   [
     C,
@@ -290,13 +324,19 @@ const index = buildIndex({
 export function demoRunsList(): { now: number; runs: RunSummary[]; sources: SourceHealth } {
   return { now: NOW, runs: listRuns(index), sources: { indexedAt: NOW - 40_000, threads: threads.length, pendingThreads: 0, unavailable: [] } };
 }
-export function demoRunDetail(rootId: string): RunDetail | null {
-  return runDetail(index, rootId, {
-    verification,
-    decisions: decisionsByRoot.get(rootId) ?? [],
-    screenshots: screenshotsByRoot.get(rootId) ?? [],
-    unavailable: [],
-  });
+export function demoRunDetail(rootId: string, view: PageView): RunDetail | null {
+  return runDetail(
+    index,
+    rootId,
+    {
+      verification,
+      decisions: decisionsByRoot.get(rootId) ?? [],
+      screenshots: screenshotsByRoot.get(rootId) ?? [],
+      unavailable: [],
+      tasksPending: false,
+    },
+    view,
+  );
 }
 export const FEATURED_RUN = A;
 

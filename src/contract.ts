@@ -40,6 +40,14 @@ export const runSummarySchema = z.object({
   /** The column of the latest turn. */
   stage: columnSchema.nullable(),
   pr: prRefSchema.nullable(),
+  /**
+   * A standing coordinator, such as the merge queue thread, starts work as its
+   * children for weeks. Its children are listed as work items, each with its
+   * own status and pull request; this is how many it has.
+   */
+  workItems: z.number().nullable(),
+  /** For a work item: the standing coordinator it belongs to. */
+  partOf: z.object({ rootId: z.string(), title: z.string() }).nullable(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 
@@ -122,6 +130,25 @@ export const runDetailSchema = z.object({
   }),
   metadata: z.array(z.object({ label: z.string(), value: z.string(), mono: z.boolean() })),
   unavailable: z.array(z.string()),
+  /**
+   * The span the page shows. A run page draws at most one day and a fixed
+   * number of blocks at a time, whatever the size of the run; `earlier` pages
+   * back. Agents with no turn in the span are left out of the list.
+   */
+  window: z.object({
+    since: z.number(),
+    until: z.number(),
+    /** True for the latest span; false while paging back. */
+    latest: z.boolean(),
+    /** Pass as `until` to show the span before this one; null when nothing is earlier. */
+    earlier: z.number().nullable(),
+    /** Turns in this day left out to stay within the block cap; `earlier` shows them. */
+    clipped: z.number(),
+    /** Agents of the run with no turn in the span, not listed. */
+    quietAgents: z.number(),
+  }),
+  /** The run's task decisions and screenshots are still being read; the page refetches when they land. */
+  tasksPending: z.boolean(),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
@@ -152,7 +179,13 @@ export const rpcContract = defineRpcContract({
     output: z.object({ now: z.number(), runs: z.array(runSummarySchema), sources: sourcesSchema }),
   },
   run_detail: {
-    input: z.object({ rootId: z.string().regex(/^thr_[a-z0-9]+$/) }),
+    input: z.object({
+      rootId: z.string().regex(/^thr_[a-z0-9]+$/),
+      /** The end of the span to show; omitted or null for the latest. */
+      until: z.number().int().nonnegative().nullable().optional(),
+      /** An agent to list even when it had no turn in the span. */
+      threadId: z.string().regex(/^thr_[a-z0-9]+$/).nullable().optional(),
+    }),
     output: runDetailSchema.nullable(),
   },
   dashboard_get: {

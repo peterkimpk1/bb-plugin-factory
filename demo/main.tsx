@@ -64,15 +64,17 @@ function Demo() {
   const host = useMemo<FactoryHost>(
     () => ({
       runsList: () => wait(demoRunsList()),
-      runDetail: (rootId) => wait(demoRunDetail(rootId)),
+      runDetail: (rootId, view) => wait(demoRunDetail(rootId, view)),
       dashboardGet: (projectId) => wait(demoDashboard(projectId, refreshing.current)),
-      dashboardRefresh: async (projectId) => {
+      // Like the plugin: Refresh returns at once and the page refetches when the command lands.
+      dashboardRefresh: (projectId) => {
         refreshing.current = true;
-        await wait(null, 1400);
-        markRefreshed();
-        refreshing.current = false;
-        emitChanged();
-        return demoDashboard(projectId);
+        setTimeout(() => {
+          markRefreshed();
+          refreshing.current = false;
+          emitChanged();
+        }, 1400);
+        return wait(demoDashboard(projectId, true));
       },
       useChanged,
       ThreadView: ThreadStandIn,

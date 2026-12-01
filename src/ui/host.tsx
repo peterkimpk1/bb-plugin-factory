@@ -8,7 +8,8 @@ export type Route = { page: "runs" } | { page: "run"; rootId: string; threadId: 
 
 export type FactoryHost = {
   runsList(): Promise<{ now: number; runs: RunSummary[]; sources: SourceHealth }>;
-  runDetail(rootId: string): Promise<RunDetail | null>;
+  /** One span of a run: the latest when `until` is null. `threadId` is listed even when quiet in the span. */
+  runDetail(rootId: string, view: { until: number | null; threadId: string | null }): Promise<RunDetail | null>;
   dashboardGet(projectId: string | null): Promise<DashboardView>;
   dashboardRefresh(projectId: string): Promise<DashboardView>;
   /** Calls `handler` whenever the index or a command result changes. */
