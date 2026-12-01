@@ -1,0 +1,162 @@
+// The run index's SQLite store, in the plugin's own database.
+//
+// Threads are upserted from `threads.list`. Each thread's slim events are
+// appended past a per-thread sequence cursor, so a pass reads only what is new.
+// Verification rows and the last result of each per-project command are kept
+// here too. Everything is derived from BB or a command, so it can be rebuilt.
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { SlimEvent, ThreadFacts, VerificationRow } from "./model";
+
+type Database = ReturnType<BbPluginApi["storage"]["database"]>;
+
+export const STORE_MIGRATIONS = [
+  `CREATE TABLE threads (
+     id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+   CREATE TABLE thread_events (
+     thread_id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+     PRIMARY KEY (thread_id, seq));
+   CREATE TABLE thread_cursors (
+     thread_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, read_updated_at INTEGER NOT NULL);
+   CREATE TABLE verification_rows (
+     session_id TEXT NOT NULL, command_id TEXT NOT NULL, project_id TEXT NOT NULL,
+     thread_id TEXT, started_at INTEGER NOT NULL, payload TEXT NOT NULL,
+     PRIMARY KEY (session_id, command_id));
+   CREATE INDEX verification_rows_thread ON verification_rows(thread_id);
+   CREATE TABLE command_results (
+     project_id TEXT NOT NULL, kind TEXT NOT NULL, host_id TEXT NOT NULL,
+     ran_at INTEGER NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+     error TEXT, output TEXT,
+     PRIMARY KEY (project_id, kind, host_id));`,
+];
+
+export type CommandKind = "metrics" | "verification";
+export type CommandResult = {
+  projectId: string;
+  kind: CommandKind;
+  hostId: string;
+  ranAt: number;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+  /** The metrics JSON for `metrics`; null for `verification`, whose rows are stored. */
+  output: string | null;
+};
+
+export type ThreadCursor = { lastSeq: number; readUpdatedAt: number };
+
+export function createStore(db: Database) {
+  const upsertThread = db.prepare(
+    `INSERT INTO threads (id, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+  );
+  const insertEvent = db.prepare(`INSERT OR IGNORE INTO thread_events (thread_id, seq, payload) VALUES (?, ?, ?)`);
+  const setCursor = db.prepare(
+    `INSERT INTO thread_cursors (thread_id, last_seq, read_updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(thread_id) DO UPDATE SET last_seq = excluded.last_seq, read_updated_at = excluded.read_updated_at`,
+  );
+  const upsertRow = db.prepare(
+    `INSERT INTO verification_rows (session_id, command_id, project_id, thread_id, started_at, payload) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id, command_id) DO UPDATE SET payload = excluded.payload, thread_id = excluded.thread_id`,
+  );
+  const upsertResult = db.prepare(
+    `INSERT INTO command_results (project_id, kind, host_id, ran_at, ok, duration_ms, error, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(project_id, kind, host_id) DO UPDATE SET ran_at = excluded.ran_at, ok = excluded.ok,
+       duration_ms = excluded.duration_ms, error = excluded.error,
+       output = CASE WHEN excluded.ok = 1 THEN excluded.output ELSE command_results.output END`,
+  );
+  const transaction = <T>(work: () => T): T => db.transaction(work)();
+
+  return {
+    upsertThreads(threads: readonly ThreadFacts[]): void {
+      transaction(() => {
+        for (const thread of threads) upsertThread.run(thread.id, JSON.stringify(thread), thread.createdAt, thread.updatedAt);
+      });
+    },
+    threads(): ThreadFacts[] {
+      return (db.prepare(`SELECT payload FROM threads`).all() as { payload: string }[]).map((row) => JSON.parse(row.payload) as ThreadFacts);
+    },
+    cursor(threadId: string): ThreadCursor {
+      const row = db.prepare(`SELECT last_seq, read_updated_at FROM thread_cursors WHERE thread_id = ?`).get(threadId) as
+        | { last_seq: number; read_updated_at: number }
+        | undefined;
+      return row === undefined ? { lastSeq: 0, readUpdatedAt: 0 } : { lastSeq: row.last_seq, readUpdatedAt: row.read_updated_at };
+    },
+    /** Appends one read's events and moves the cursor in the same transaction. */
+    appendEvents(threadId: string, events: readonly SlimEvent[], cursor: ThreadCursor): void {
+      transaction(() => {
+        for (const event of events) insertEvent.run(threadId, event.seq, JSON.stringify(event));
+        setCursor.run(threadId, cursor.lastSeq, cursor.readUpdatedAt);
+      });
+    },
+    events(threadIds: readonly string[]): Map<string, SlimEvent[]> {
+      const result = new Map<string, SlimEvent[]>(threadIds.map((id) => [id, []]));
+      const select = db.prepare(`SELECT payload FROM thread_events WHERE thread_id = ? ORDER BY seq`);
+      for (const id of threadIds) {
+        result.set(id, (select.all(id) as { payload: string }[]).map((row) => JSON.parse(row.payload) as SlimEvent));
+      }
+      return result;
+    },
+    putVerificationRows(projectId: string, rows: readonly VerificationRow[]): void {
+      transaction(() => {
+        for (const row of rows) upsertRow.run(row.sessionId, row.commandId, projectId, row.threadId, row.startedAt, JSON.stringify(row));
+      });
+    },
+    verificationRows(threadIds: readonly string[]): VerificationRow[] {
+      if (threadIds.length === 0) return [];
+      const select = db.prepare(`SELECT payload FROM verification_rows WHERE thread_id = ? ORDER BY started_at`);
+      return threadIds.flatMap((id) => (select.all(id) as { payload: string }[]).map((row) => JSON.parse(row.payload) as VerificationRow));
+    },
+    putCommandResult(result: CommandResult): void {
+      upsertResult.run(
+        result.projectId,
+        result.kind,
+        result.hostId,
+        result.ranAt,
+        result.ok ? 1 : 0,
+        result.durationMs,
+        result.error,
+        result.output,
+      );
+    },
+    commandResults(projectId: string, kind: CommandKind): CommandResult[] {
+      const rows = db
+        .prepare(`SELECT * FROM command_results WHERE project_id = ? AND kind = ? ORDER BY host_id`)
+        .all(projectId, kind) as {
+        project_id: string;
+        kind: CommandKind;
+        host_id: string;
+        ran_at: number;
+        ok: number;
+        duration_ms: number;
+        error: string | null;
+        output: string | null;
+      }[];
+      return rows.map((row) => ({
+        projectId: row.project_id,
+        kind: row.kind,
+        hostId: row.host_id,
+        ranAt: row.ran_at,
+        ok: row.ok === 1,
+        durationMs: row.duration_ms,
+        error: row.error,
+        output: row.output,
+      }));
+    },
+    /** Drops threads, events and rows older than the window, so the store stays bounded. */
+    prune(cutoff: number): void {
+      transaction(() => {
+        const stale = db.prepare(`SELECT id FROM threads WHERE updated_at < ?`).all(cutoff) as { id: string }[];
+        const dropEvents = db.prepare(`DELETE FROM thread_events WHERE thread_id = ?`);
+        const dropCursor = db.prepare(`DELETE FROM thread_cursors WHERE thread_id = ?`);
+        const dropThread = db.prepare(`DELETE FROM threads WHERE id = ?`);
+        for (const { id } of stale) {
+          dropEvents.run(id);
+          dropCursor.run(id);
+          dropThread.run(id);
+        }
+        db.prepare(`DELETE FROM verification_rows WHERE started_at < ?`).run(cutoff);
+      });
+    },
+  };
+}
+export type Store = ReturnType<typeof createStore>;

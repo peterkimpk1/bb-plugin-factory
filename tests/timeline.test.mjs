@@ -1,0 +1,288 @@
+import "./resolve.mjs";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
+
+const { reasonFor, waitSignals, openSignals } = await import("../src/waits.ts");
+const { autoScale, idleGaps, layoutTimeline, stepAt, turnBlock, verificationBlock } = await import("../src/timeline.ts");
+const { parseVerificationRows, receiptSessions } = await import("../src/verification.ts");
+const { parseMetrics } = await import("../src/metrics.ts");
+const { deriveActivity, slimEvent } = await import("../src/events.ts");
+const { buildIndex, listRuns, runDetail, summarize } = await import("../src/view.ts");
+
+const HOUR = 60 * MIN;
+const signal = (reason, start, end, detail = reason) => ({ reason, start, end, detail });
+const block = (id, column, start, end, overrides = {}) => ({ id, threadId: "thr_a", column, kind: "turn", start, end, tone: end === null ? "running" : "done", title: "Turn", detail: "", leaseWaitMs: null, ...overrides });
+
+// ---------- wait reasons ----------
+
+test("a gap takes the reason of the signal covering most of it", () => {
+  const signals = [signal("usage-limit", T0, T0 + 20 * MIN), signal("question", T0 + 10 * MIN, T0 + 3 * HOUR)];
+  assert.equal(reasonFor(T0, T0 + 3 * HOUR, signals, T0 + 5 * HOUR).reason, "question");
+});
+
+test("a signal covering under half the gap names nothing, rather than guessing", () => {
+  assert.equal(reasonFor(T0, T0 + 3 * HOUR, [signal("question", T0, T0 + HOUR)], T0 + 5 * HOUR), null);
+});
+
+test("an open signal counts up to now, and ties go to Peter's reasons", () => {
+  const now = T0 + 2 * HOUR;
+  assert.equal(reasonFor(T0, now, [signal("lease", T0, null)], now).reason, "lease");
+  const tie = [signal("lease", T0, T0 + HOUR), signal("decision", T0, T0 + HOUR)];
+  assert.equal(reasonFor(T0, T0 + HOUR, tie, now).reason, "decision");
+});
+
+test("signals come from questions, usage limits, Trail gates, decisions, leases and the merge queue", () => {
+  const activity = { turns: [], firstRequest: null, questions: [{ start: T0, end: null, prompt: "Ship?" }], usageLimits: [{ start: T0, end: T0 + MIN, detail: "429" }], model: null, reasoning: null };
+  const signals = waitSignals({
+    activities: [activity],
+    trailSteps: [
+      { title: "Approve", gate: true, startedAt: T0, endedAt: null, request: { summary: "Approve the deploy" } },
+      { title: "Change", gate: false, startedAt: T0, endedAt: null, request: null },
+    ],
+    decisions: [{ key: "NM-1", title: "Publish?", createdAt: T0, closedAt: T0 + HOUR }],
+    verification: [{ requirement: "database", startedAt: T0, leaseWaitMs: 5 * MIN }, { requirement: "build", startedAt: T0, leaseWaitMs: null }],
+    inMergeQueueSince: T0,
+  });
+  assert.deepEqual(signals.map((entry) => entry.reason).sort(), ["decision", "gate", "lease", "merge-queue", "question", "usage-limit"]);
+  assert.equal(signals.find((entry) => entry.reason === "lease").end, T0 + 5 * MIN);
+  assert.deepEqual(openSignals(signals, T0 + 2 * HOUR).map((entry) => entry.reason).sort(), ["gate", "merge-queue", "question"]);
+});
+
+// ---------- idle gaps ----------
+
+test("idle stretches of 15 minutes or more between blocks collapse into gaps with their reason", () => {
+  const blocks = [block("a", "lead", T0, T0 + 10 * MIN), block("b", "build", T0 + 5 * MIN, T0 + 20 * MIN), block("c", "build", T0 + 30 * MIN, T0 + 40 * MIN), block("d", "lead", T0 + 4 * HOUR, T0 + 4 * HOUR + 5 * MIN)];
+  const gaps = idleGaps(blocks, [signal("question", T0 + 40 * MIN, T0 + 4 * HOUR, "Merge #1?")], { minGapMs: 15 * MIN, now: T0 + 5 * HOUR, trailing: false });
+  assert.equal(gaps.length, 1, "the 10-minute pause stays inline");
+  assert.deepEqual(gaps[0], { start: T0 + 40 * MIN, end: T0 + 4 * HOUR, open: false, reason: "question", detail: "Merge #1?" });
+});
+
+test("a run still waiting gets an open trailing gap up to now", () => {
+  const gaps = idleGaps([block("a", "lead", T0, T0 + 10 * MIN)], [signal("decision", T0 + 10 * MIN, null)], { minGapMs: 15 * MIN, now: T0 + 3 * HOUR, trailing: true });
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0].open, true);
+  assert.equal(gaps[0].reason, "decision");
+  assert.equal(idleGaps([block("a", "lead", T0, T0 + 10 * MIN)], [], { minGapMs: 15 * MIN, now: T0 + 3 * HOUR, trailing: false }).length, 0);
+});
+
+test("a running block keeps the run busy up to now", () => {
+  const gaps = idleGaps([block("a", "build", T0, null), block("b", "lead", T0 + 2 * HOUR, T0 + 2 * HOUR + MIN)], [], { minGapMs: 15 * MIN, now: T0 + 3 * HOUR, trailing: false });
+  assert.equal(gaps.length, 0);
+});
+
+// ---------- turn and verification blocks ----------
+
+test("a turn block takes its column from the Trail step it started in", () => {
+  const turn = { threadId: "thr_a", startSeq: 4, startedAt: T0 + 30 * MIN, endedAt: T0 + 40 * MIN, outcome: "completed", requester: "peter", model: "claude-opus-5-5", reasoning: "xhigh" };
+  const steps = [{ title: "Understand", startedAt: T0 }, { title: "Verify", startedAt: T0 + 20 * MIN }, { title: "Ship", startedAt: null }];
+  assert.equal(stepAt(steps, T0 + 30 * MIN), "Verify");
+  const laid = turnBlock(turn, { depth: 0, title: "Fix ingest", taskLabels: [] }, steps);
+  assert.equal(laid.column, "qualify");
+  assert.equal(laid.title, "Turn from Peter");
+  assert.equal(laid.detail, "claude-opus-5-5 · xhigh");
+  assert.equal(laid.tone, "done");
+});
+
+test("a verification block always goes in Qualify and merge, failed or passed by its status", () => {
+  const row = { commandId: "02-e2e", sessionId: "s1", threadId: "thr_a", worktree: "nm-1-thr_a", requirement: "browser-e2e", script: "e2e:storage", headSha: "abc", hostLabel: null, startedAt: T0, finishedAt: T0 + HOUR, status: "failed", leaseWaitMs: 15 * MIN, sessionStatus: "unsealed", superseded: false };
+  const laid = verificationBlock(row, "thr_a");
+  assert.equal(laid.column, "qualify");
+  assert.equal(laid.tone, "failed");
+  assert.equal(laid.leaseWaitMs, 15 * MIN);
+  assert.equal(verificationBlock({ ...row, finishedAt: null }, "thr_a").tone, "running");
+});
+
+// ---------- layout ----------
+
+const layoutOptions = { now: T0 + 10 * HOUR, pxPerMinute: 2, gapPx: 28, minBlockPx: 6, tickSpacingPx: 48 };
+
+test("active time is scaled, each gap is one fixed band, and blocks after a gap sit below it", () => {
+  const blocks = [block("a", "lead", T0, T0 + 30 * MIN), block("b", "lead", T0 + 5 * HOUR, T0 + 5 * HOUR + 10 * MIN)];
+  const gaps = [{ start: T0 + 30 * MIN, end: T0 + 5 * HOUR, open: false, reason: null, detail: null }];
+  const layout = layoutTimeline(blocks, gaps, layoutOptions);
+  assert.deepEqual(layout.rows.map((row) => [row.kind, row.top, row.height]), [["active", 0, 60], ["gap", 60, 28], ["active", 88, 20]]);
+  assert.deepEqual(layout.blocks.map((laid) => [laid.id, laid.top, laid.height]), [["a", 0, 60], ["b", 88, 20]]);
+  assert.equal(layout.height, 108);
+});
+
+test("overlapping blocks in one column share it in lanes; other columns are unaffected", () => {
+  const blocks = [block("a", "build", T0, T0 + 20 * MIN), block("b", "build", T0 + 10 * MIN, T0 + 30 * MIN), block("c", "build", T0 + 25 * MIN, T0 + 35 * MIN), block("d", "review", T0, T0 + 5 * MIN)];
+  const laid = new Map(layoutTimeline(blocks, [], layoutOptions).blocks.map((entry) => [entry.id, entry]));
+  assert.deepEqual([laid.get("a").lane, laid.get("b").lane, laid.get("c").lane], [0, 1, 0]);
+  assert.equal(laid.get("a").lanes, 2);
+  assert.equal(laid.get("d").lanes, 1);
+});
+
+test("a tiny block still gets a visible height, and ticks keep their spacing", () => {
+  const layout = layoutTimeline([block("a", "lead", T0, T0 + 1000), block("b", "lead", T0, T0 + 2 * HOUR)], [], layoutOptions);
+  assert.equal(layout.blocks.find((entry) => entry.id === "a").height, 6);
+  const tops = layout.ticks.map((tick) => tick.top);
+  for (let index = 1; index < tops.length; index += 1) assert.ok(tops[index] - tops[index - 1] >= 48);
+  assert.equal(tops[0], 0);
+});
+
+test("the scale fits active time into a readable height within bounds", () => {
+  assert.equal(autoScale(60 * MIN), 6);
+  assert.equal(autoScale(3 * HOUR), 4);
+  assert.equal(autoScale(400 * HOUR), 0.25);
+});
+
+test("an empty run lays out to nothing", () => {
+  assert.deepEqual(layoutTimeline([], [], layoutOptions), { height: 0, rows: [], blocks: [], ticks: [] });
+});
+
+// ---------- verification rows ----------
+
+const ROW = { version: 1, sessionId: "b3c7-1", sessionStatus: "unsealed", superseded: false, worktree: "nm-3371-thr_k6a3perpsj", headSha: "b3c75c24", baseSha: "d9e4", host: { bbHostId: "host_mbp", label: "Peters-MacBook-Pro" }, commandId: "02-browser-e2e", requirement: "browser-e2e", script: "e2e:storage", startedAt: "2026-11-30T19:30:40.633Z", finishedAt: "2026-11-30T20:34:36.678Z", elapsedMs: 3836051, exitCode: 1, status: "failed", heavyGateWaitMs: 289, leaseWaitMs: 887393 };
+
+test("verification rows tie to their thread through the worktree name and skip junk lines", () => {
+  const stdout = [JSON.stringify(ROW), "112 command row(s) from 45 session(s)", JSON.stringify({ ...ROW, commandId: "01-build", requirement: "application-build", status: "passed", worktree: "main", startedAt: "2026-11-30T19:28:52.012Z", leaseWaitMs: null }), "{}", ""].join("\n");
+  const { rows, skipped } = parseVerificationRows(stdout);
+  assert.equal(skipped, 2);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].threadId, "thr_k6a3perpsj");
+  assert.equal(rows[0].leaseWaitMs, 887393);
+  assert.equal(rows[0].hostLabel, "Peters-MacBook-Pro");
+  assert.equal(rows[1].threadId, null);
+  const sessions = receiptSessions(rows);
+  assert.equal(sessions.length, 1);
+  assert.deepEqual([sessions[0].passed, sessions[0].failed, sessions[0].requirements], [1, 1, ["browser-e2e", "application-build"]]);
+});
+
+// ---------- the metrics contract ----------
+
+const FIXTURE = readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8");
+
+test("the contract fixture parses as version 1", () => {
+  const parsed = parseMetrics(FIXTURE);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.metrics.series.days.length, 7);
+  assert.equal(parsed.metrics.totals.prsMerged, 53);
+  assert.equal(parsed.metrics.cycleTime.kickoffToMerge.medianMs, 15840000);
+});
+
+test("the draft's empty cycle-time objects and short series are accepted and padded", () => {
+  const draft = JSON.parse(FIXTURE);
+  draft.cycleTime.prToReady = {};
+  draft.series.prsMerged = [1, 2];
+  delete draft.series.runsStarted;
+  draft.extraFieldFromFv7 = { anything: true };
+  const parsed = parseMetrics(JSON.stringify(draft));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.metrics.cycleTime.prToReady.medianMs, null);
+  assert.deepEqual(parsed.metrics.series.prsMerged, [1, 2, 0, 0, 0, 0, 0]);
+  assert.deepEqual(parsed.metrics.series.runsStarted, [0, 0, 0, 0, 0, 0, 0]);
+});
+
+test("a wrong version or non-JSON output is an error the page can show", () => {
+  const wrong = parseMetrics(JSON.stringify({ ...JSON.parse(FIXTURE), version: 2 }));
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /contract version 1 at version/);
+  assert.equal(parseMetrics("npm ERR! missing script: metrics:factory").ok, false);
+});
+
+// ---------- runs, end to end from events ----------
+
+function activityFrom(id, events, settled = true, hasParent = false) {
+  return deriveActivity(id, events.map((event) => slimEvent(event, { hasParent })).filter(Boolean), settled);
+}
+function snapshot(overrides) {
+  return {
+    now: T0 + 10 * HOUR,
+    threads: [],
+    activities: new Map(),
+    desks: new Map([["thr_chief", { threadId: "thr_chief", botName: "Chief" }]]),
+    projectNames: new Map([["proj_npi", "npi-manager"]]),
+    hostNames: new Map([["host_mbp", "MacBook Pro"]]),
+    trail: new Map(),
+    openDecisions: [],
+    blockedKeys: new Set(),
+    prs: new Map(),
+    taskLabels: new Map(),
+    ...overrides,
+  };
+}
+
+test("a run row says who started it, when, where, its status and its pull request", () => {
+  resetSeq();
+  const lead = thread("thr_lead", { parentId: "thr_chief", title: "Ship the ledger (NM-10)" });
+  const build = thread("thr_build", { parentId: "thr_lead", title: "Build ledger slice (NM-11)", createdAt: T0 + MIN, status: "active", environmentId: "env_b" });
+  const activities = new Map([
+    ["thr_lead", activityFrom("thr_lead", [raw.request(T0, { source: "spawn" }), raw.started(T0), raw.completed(T0 + 5 * MIN)], true, true)],
+    ["thr_build", activityFrom("thr_build", [raw.request(T0 + MIN, { source: "spawn" }), raw.started(T0 + MIN)], false, true)],
+  ]);
+  const pr = { number: 3786, url: "https://github.com/o/r/pull/3786", title: "Ledger", state: "draft", inMergeQueue: false };
+  const index = buildIndex(snapshot({ threads: [thread("thr_chief"), lead, build], activities, prs: new Map([["env_b", pr]]) }));
+  const [run] = listRuns(index);
+  assert.equal(run.rootId, "thr_lead");
+  assert.deepEqual(run.starter, { kind: "desk", label: "Chief desk" });
+  assert.equal(run.status, "running");
+  assert.equal(run.statusReason, "Now in Build");
+  assert.equal(run.taskKey, "NM-10");
+  assert.equal(run.projectName, "npi-manager");
+  assert.equal(run.hostLabel, "MacBook Pro");
+  assert.equal(run.pr.number, 3786);
+  assert.equal(run.threadCount, 2);
+});
+
+test("a pending question anywhere in the run makes it wait on Peter", () => {
+  resetSeq();
+  const root = thread("thr_root", { title: "Fix ingest" });
+  const child = thread("thr_child", { parentId: "thr_root", title: "Build the fix", hasPendingInteraction: true, status: "active" });
+  const index = buildIndex(snapshot({ threads: [root, child], activities: new Map() }));
+  const run = summarize(index, "thr_root");
+  assert.equal(run.status, "waiting");
+  assert.equal(run.statusReason, "A question in Build the fix");
+});
+
+test("an open decision under the run's task, a Trail gate, or the blocked label each show in the status", () => {
+  const root = thread("thr_root", { title: "Publish the fork (NM-3430)" });
+  const decided = buildIndex(snapshot({ threads: [root], openDecisions: [{ key: "NM-3500", title: "How to publish", parentKey: "NM-3430" }] }));
+  assert.equal(summarize(decided, "thr_root").statusReason, "Decision NM-3500: How to publish");
+  const gated = buildIndex(snapshot({ threads: [root], trail: new Map([["thr_root", { needsYou: true, gateSummary: "Approve the deploy", steps: [] }]]) }));
+  assert.equal(summarize(gated, "thr_root").statusReason, "Trail gate: Approve the deploy");
+  const blocked = buildIndex(snapshot({ threads: [root], blockedKeys: new Set(["NM-3430"]) }));
+  assert.equal(summarize(blocked, "thr_root").status, "blocked");
+  const failed = buildIndex(snapshot({ threads: [{ ...root, status: "error" }], blockedKeys: new Set(["NM-3430"]) }));
+  assert.equal(summarize(failed, "thr_root").status, "failed");
+});
+
+test("the run page lays turns and verification commands in columns and names the wait", () => {
+  resetSeq();
+  const root = thread("thr_root00001", { title: "Fix ingest (NM-20)" });
+  const child = thread("thr_child0001", { parentId: "thr_root00001", title: "Review the ingest fix", createdAt: T0 + MIN });
+  const activities = new Map([
+    ["thr_root00001", activityFrom("thr_root00001", [raw.request(T0), raw.started(T0), raw.completed(T0 + 10 * MIN), raw.question(T0 + 10 * MIN, "pint_1", "pending", "Merge now?"), raw.question(T0 + 3 * HOUR, "pint_1", "resolved"), raw.request(T0 + 3 * HOUR), raw.started(T0 + 3 * HOUR), raw.completed(T0 + 3 * HOUR + 5 * MIN)])],
+    ["thr_child0001", activityFrom("thr_child0001", [raw.request(T0 + MIN, { source: "spawn" }), raw.started(T0 + MIN), raw.completed(T0 + 8 * MIN)], true, true)],
+  ]);
+  const index = buildIndex(snapshot({ threads: [root, child], activities }));
+  const row = { commandId: "01-build", sessionId: "s1", threadId: "thr_root00001", worktree: "nm-20-thr_root00001", requirement: "application-build", script: "build", headSha: "abc", hostLabel: null, startedAt: T0 + 3 * HOUR + MIN, finishedAt: T0 + 3 * HOUR + 3 * MIN, status: "passed", leaseWaitMs: null, sessionStatus: "sealed", superseded: false };
+  const detail = runDetail(index, "thr_root00001", { verification: [row], decisions: [], screenshots: [], unavailable: [] });
+  assert.deepEqual(detail.blocks.map((entry) => [entry.column, entry.kind]), [["lead", "turn"], ["review", "turn"], ["lead", "turn"], ["qualify", "verification"]]);
+  assert.equal(detail.gaps.length, 1);
+  assert.equal(detail.gaps[0].reason, "question");
+  assert.equal(detail.gaps[0].detail, "Merge now?");
+  assert.deepEqual(detail.agents.map((agent) => [agent.threadId, agent.column, agent.turns]), [["thr_root00001", "lead", 2], ["thr_child0001", "review", 1]]);
+  assert.equal(detail.artifacts.receipts[0].passed, 1);
+  assert.equal(detail.metadata.find((entry) => entry.label === "Task").value, "NM-20");
+});
+
+test("a pull request in the merge queue keeps an idle run in flight and names the trailing wait", () => {
+  resetSeq();
+  const root = thread("thr_root00002", { title: "Merge the ledger (NM-30)" });
+  const activities = new Map([["thr_root00002", activityFrom("thr_root00002", [raw.request(T0), raw.started(T0), raw.completed(T0 + 20 * MIN)])]]);
+  const queued = { number: 3790, url: "https://github.com/o/r/pull/3790", title: "Ledger", state: "open", inMergeQueue: true };
+  const index = buildIndex(snapshot({ threads: [root], activities, prs: new Map([["env_thr_root00002", queued]]) }));
+  const run = summarize(index, "thr_root00002");
+  assert.equal(run.status, "running");
+  assert.equal(run.statusReason, "PR #3790 is queued for merge");
+  const detail = runDetail(index, "thr_root00002", { verification: [], decisions: [], screenshots: [], unavailable: [] });
+  assert.equal(detail.gaps.at(-1).reason, "merge-queue");
+  assert.equal(detail.gaps.at(-1).open, true);
+
+  const merged = buildIndex(snapshot({ threads: [root], activities, prs: new Map([["env_thr_root00002", { ...queued, state: "merged" }]]) }));
+  assert.equal(summarize(merged, "thr_root00002").status, "complete");
+  assert.equal(summarize(merged, "thr_root00002").statusReason, "PR #3790 merged");
+});

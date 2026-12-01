@@ -1,0 +1,169 @@
+// The RPC contract between server.ts and the pages. Every method reads; none
+// writes to BB, GitHub or Tasks. `dashboard_refresh` runs the project's
+// configured metrics command, which Peter sets in the plugin settings.
+import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { COLUMNS, RUN_STATUSES, WAIT_REASONS } from "./model";
+
+// The app bundle cannot import the SDK root, and defineRpcContract is an
+// identity function; keep its typing through a type-only import.
+const defineRpcContract = ((contract: unknown) => contract) as typeof DefineRpcContract;
+
+const columnSchema = z.enum(COLUMNS);
+const starterSchema = z.object({
+  kind: z.enum(["peter", "automation", "desk", "thread", "unknown"]),
+  label: z.string(),
+});
+export const prRefSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  title: z.string(),
+  state: z.enum(["draft", "open", "merged", "closed"]),
+  inMergeQueue: z.boolean(),
+});
+export type PrRef = z.infer<typeof prRefSchema>;
+
+export const runSummarySchema = z.object({
+  rootId: z.string(),
+  title: z.string(),
+  taskKey: z.string().nullable(),
+  projectId: z.string(),
+  projectName: z.string().nullable(),
+  hostLabel: z.string().nullable(),
+  startedAt: z.number(),
+  lastActiveAt: z.number(),
+  starter: starterSchema,
+  status: z.enum(RUN_STATUSES),
+  /** One line on why: "A question in Build the Factory plugin", "Now in Review". */
+  statusReason: z.string().nullable(),
+  threadCount: z.number(),
+  /** The column of the latest turn. */
+  stage: columnSchema.nullable(),
+  pr: prRefSchema.nullable(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+
+/** Which outside sources answered on the last pass; a missing one hides its wait reasons. */
+const sourcesSchema = z.object({
+  indexedAt: z.number().nullable(),
+  threads: z.number(),
+  pendingThreads: z.number(),
+  unavailable: z.array(z.string()),
+});
+export type SourceHealth = z.infer<typeof sourcesSchema>;
+
+const blockSchema = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  column: columnSchema,
+  kind: z.enum(["turn", "verification"]),
+  start: z.number(),
+  end: z.number().nullable(),
+  tone: z.enum(["done", "failed", "interrupted", "running"]),
+  title: z.string(),
+  detail: z.string(),
+  leaseWaitMs: z.number().nullable(),
+});
+const gapSchema = z.object({
+  start: z.number(),
+  end: z.number(),
+  open: z.boolean(),
+  reason: z.enum(WAIT_REASONS).nullable(),
+  detail: z.string().nullable(),
+});
+const agentSchema = z.object({
+  threadId: z.string(),
+  parentId: z.string().nullable(),
+  depth: z.number(),
+  title: z.string(),
+  column: columnSchema,
+  providerId: z.string(),
+  model: z.string().nullable(),
+  reasoning: z.string().nullable(),
+  status: z.string(),
+  turns: z.number(),
+  workedMs: z.number(),
+  startedAt: z.number(),
+  lastActiveAt: z.number(),
+  waiting: z.string().nullable(),
+});
+export type AgentRow = z.infer<typeof agentSchema>;
+
+const receiptSchema = z.object({
+  sessionId: z.string(),
+  headSha: z.string(),
+  sessionStatus: z.string(),
+  superseded: z.boolean(),
+  startedAt: z.number(),
+  passed: z.number(),
+  failed: z.number(),
+  running: z.number(),
+  other: z.number(),
+  requirements: z.array(z.string()),
+});
+const screenshotSchema = z.object({
+  id: z.string(),
+  fileName: z.string(),
+  url: z.string(),
+  taskKey: z.string(),
+  createdAt: z.number(),
+});
+
+export const runDetailSchema = z.object({
+  summary: runSummarySchema,
+  now: z.number(),
+  agents: z.array(agentSchema),
+  blocks: z.array(blockSchema),
+  gaps: z.array(gapSchema),
+  artifacts: z.object({
+    prs: z.array(prRefSchema),
+    receipts: z.array(receiptSchema),
+    screenshots: z.array(screenshotSchema),
+  }),
+  metadata: z.array(z.object({ label: z.string(), value: z.string(), mono: z.boolean() })),
+  unavailable: z.array(z.string()),
+});
+export type RunDetail = z.infer<typeof runDetailSchema>;
+
+const commandStateSchema = z.object({
+  hostId: z.string(),
+  hostLabel: z.string(),
+  ranAt: z.number().nullable(),
+  ok: z.boolean(),
+  durationMs: z.number().nullable(),
+  error: z.string().nullable(),
+  /** The last good metrics document, as the command printed it; the page parses it with the contract. */
+  output: z.string().nullable(),
+});
+export type CommandState = z.infer<typeof commandStateSchema>;
+
+export const dashboardSchema = z.object({
+  projects: z.array(z.object({ id: z.string(), name: z.string(), configured: z.boolean() })),
+  projectId: z.string().nullable(),
+  command: z.string().nullable(),
+  hosts: z.array(commandStateSchema),
+  refreshing: z.boolean(),
+});
+export type DashboardView = z.infer<typeof dashboardSchema>;
+
+export const rpcContract = defineRpcContract({
+  runs_list: {
+    input: z.null(),
+    output: z.object({ now: z.number(), runs: z.array(runSummarySchema), sources: sourcesSchema }),
+  },
+  run_detail: {
+    input: z.object({ rootId: z.string().regex(/^thr_[a-z0-9]+$/) }),
+    output: runDetailSchema.nullable(),
+  },
+  dashboard_get: {
+    input: z.object({ projectId: z.string().nullable() }),
+    output: dashboardSchema,
+  },
+  dashboard_refresh: {
+    input: z.object({ projectId: z.string() }),
+    output: dashboardSchema,
+  },
+});
+
+/** Realtime channel: the index or a command result changed; pages refetch. */
+export const CHANGED_CHANNEL = "factory-changed";

@@ -1,0 +1,328 @@
+// A synthetic BB for the demo: thirteen runs on two machines, written as the
+// raw thread events BB records. They go through the plugin's own slimEvent,
+// deriveActivity, buildIndex, listRuns and runDetail, so the demo shows what
+// the plugin computes, not hand-made view data. Every name, key and number
+// here is made up.
+import metricsFixture from "../src/fixtures/metrics-v1.json";
+import type { DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
+import type { ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
+import type { Desk } from "../src/runs";
+import { buildIndex, listRuns, runDetail, type OpenDecision, type TrailFacts } from "../src/view";
+import type { DecisionTask } from "../src/waits";
+
+const MIN = 60_000;
+export const NOW = Math.floor(Date.now() / MIN) * MIN;
+const ago = (minutes: number) => NOW - minutes * MIN;
+
+type Model = { providerId: string; model: string; reasoning: string };
+const OPUS: Model = { providerId: "claude-code", model: "claude-opus-5-5", reasoning: "xhigh" };
+const SONNET: Model = { providerId: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" };
+const SOL: Model = { providerId: "codex", model: "gpt-6.2-sol", reasoning: "high" };
+
+export type Line = { who: "peter" | "agent" | "bb" | "automation" | "assistant"; at: number; text: string };
+
+const threads: ThreadFacts[] = [];
+const events = new Map<string, RawEvent[]>();
+const models = new Map<string, Model>();
+export const transcripts = new Map<string, Line[]>();
+let seq = 0;
+
+function thread(id: string, facts: Partial<ThreadFacts> & { title: string; createdAt: number }, model: Model = OPUS): string {
+  threads.push({
+    id,
+    parentId: null,
+    projectId: "proj_npi",
+    environmentId: `env_${id}`,
+    providerId: model.providerId,
+    status: "idle",
+    updatedAt: facts.createdAt,
+    archivedAt: null,
+    originPluginId: null,
+    branch: null,
+    hostId: "host_mini",
+    hasPendingInteraction: false,
+    ...facts,
+  });
+  models.set(id, model);
+  events.set(id, []);
+  transcripts.set(id, []);
+  return id;
+}
+
+type From = "peter" | "agent" | "bb" | "automation";
+/** One turn: the request, its start and (unless still running) its end, plus the lines the stand-in thread view shows. */
+function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
+  const model = models.get(id)!;
+  const list = events.get(id)!;
+  const text = from === "automation" ? `[bb automation nightly-deps] ${prompt}` : prompt;
+  list.push({
+    seq: ++seq,
+    type: "client/turn/requested",
+    createdAt: ago(start),
+    data: { initiator: from === "agent" ? "agent" : from === "bb" ? "system" : "user", source: "tell", input: [{ type: "text", text }], execution: { model: model.model, reasoningLevel: model.reasoning } },
+  });
+  list.push({ seq: ++seq, type: "turn/started", createdAt: ago(start) + 5_000, data: {} });
+  if (end !== null) list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
+  const lines = transcripts.get(id)!;
+  lines.push({ who: from, at: ago(start), text: prompt });
+  if (reply !== "") lines.push({ who: "assistant", at: end === null ? ago(start) + MIN : ago(end), text: reply });
+  const facts = threads.find((entry) => entry.id === id)!;
+  facts.updatedAt = Math.max(facts.updatedAt, end === null ? NOW : ago(end));
+}
+function question(id: string, asked: number, answered: number | null, prompt: string) {
+  const list = events.get(id)!;
+  const interaction = (status: string) => ({ id: `int_${id}_${asked}`, status, payload: { kind: "user_question", questions: [{ prompt }] } });
+  list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(asked), data: { interaction: interaction("pending") } });
+  if (answered !== null) list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(answered), data: { interaction: interaction("resolved") } });
+  transcripts.get(id)!.push({ who: "assistant", at: ago(asked), text: `Question for Peter: ${prompt}` });
+}
+function usageLimit(id: string, at: number, until: number) {
+  events.get(id)!.push({
+    seq: ++seq,
+    type: "provider/error",
+    createdAt: ago(at),
+    data: { detail: `Request rejected (429) · No pooled account is eligible. The next one is available at ${new Date(ago(until)).toISOString()}.`, errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
+  });
+  transcripts.get(id)!.push({ who: "bb", at: ago(at), text: "Usage limit reached (429). BB retries when an account frees up." });
+}
+
+// ---------- desks ----------
+
+const desks = new Map<string, Desk>();
+for (const [id, botName] of [
+  ["thr_chiefdesk0", "Chief"],
+  ["thr_mergedesk0", "Merge"],
+] as const) {
+  thread(id, { title: botName, createdAt: ago(60 * 24 * 9) });
+  desks.set(id, { threadId: id, botName });
+}
+
+// ---------- A: the featured run, running in Qualify and merge ----------
+
+const A = thread("thr_a3412lead0", { title: "NM-3412: Unify supplier import errors", createdAt: ago(301), branch: "peter/NM-3412-supplier-import-errors" });
+const Abuild = thread("thr_a3412build", { parentId: A, title: "Build: supplier import error mapping", createdAt: ago(290) }, SOL);
+const Acopy = thread("thr_a3412copy0", { parentId: A, title: "Build: import error toast copy", createdAt: ago(289) }, SONNET);
+const Areview = thread("thr_a3412revw0", { parentId: A, title: "Review the NM-3412 diff", createdAt: ago(166) });
+const Aqual = thread("thr_a3412qual0", { parentId: A, title: "Qualify and merge NM-3412", createdAt: ago(121), status: "active" });
+turn(A, "peter", 300, 291, "Plan NM-3412. Supplier CSV imports fail with four different error shapes; make them one. Dispatch builders.", "Planned three slices. Spawned a builder for the error mapping and one for the toast copy.");
+turn(Abuild, "agent", 289, 247, "Map every supplier import failure to one ImportError shape with a row number and a fix hint.", "Mapped parse, schema, duplicate and permission failures. 14 files changed.");
+turn(Acopy, "agent", 288, 263, "Write the toast and inline copy for the new import errors.", "Wrote copy for four error kinds, with one fix per message.");
+turn(Abuild, "agent", 245, 229, "Cover the duplicate-row path with targeted tests.", "Added 9 targeted tests; all pass.");
+turn(A, "bb", 226, 221, "Both builders finished.", "");
+question(A, 221, 172, "Should a duplicate row (409) warn and skip, or fail the whole import?");
+turn(A, "peter", 172, 166, "Warn and skip, and list the skipped rows in the summary.", "Sent the decision to the builder and spawned a reviewer.");
+turn(Areview, "agent", 165, 141, "Review the NM-3412 diff against the acceptance criteria.", "Two findings: the skipped-row list is unbounded, and one hint names the wrong column.");
+turn(Abuild, "agent", 138, 121, "Fix the two review findings.", "Capped the skipped-row list at 50 with a count, fixed the hint.");
+turn(Aqual, "agent", 120, 64, "Qualify NM-3412: run the verification receipt and open the PR.", "Receipt passed on 9d03e7a after one targeted-test failure. Opened PR #2871.");
+turn(A, "bb", 62, 58, "Qualifier finished; main moved.", "Asked the qualifier to rebase and re-run verification.");
+turn(Aqual, "agent", 57, null, "Rebase onto main and re-run verification.", "");
+
+// ---------- B: waiting on a decision task ----------
+
+const B = thread("thr_b3430lead0", { title: "NM-3430: Factory views for BB", createdAt: ago(560), projectId: "proj_bbf", hostId: "host_mbp", branch: "peter/NM-3430-factory-views" });
+const Bbuild = thread("thr_b3430build", { parentId: B, title: "Build the run index and the three pages", createdAt: ago(540), projectId: "proj_bbf", hostId: "host_mbp" });
+const Breview = thread("thr_b3430revw0", { parentId: B, title: "Review the Factory views diff", createdAt: ago(150), projectId: "proj_bbf", hostId: "host_mbp" });
+turn(B, "peter", 559, 548, "Build FV-1: Runs, the run page and the dashboard, read-only.", "Fit check passed. Spawned a builder.");
+turn(Bbuild, "agent", 540, 372, "Build the run index, its tests and the three pages.", "51 tests pass; typecheck and plugin build pass.");
+turn(Bbuild, "agent", 360, 214, "Build the demo and the dashboard charts.", "Demo attached to the task.");
+turn(Breview, "agent", 149, 118, "Review the Factory views diff.", "No blocking findings.");
+turn(B, "agent", 110, 96, "Open the publishing decision for Peter.", "Opened NM-3456.");
+
+// ---------- C: waiting on a Trail gate, started by the Merge desk ----------
+
+const C = thread("thr_c3398lead0", { parentId: "thr_mergedesk0", title: "NM-3398: Deploy pricing migration 0142", createdAt: ago(205) });
+turn(C, "agent", 204, 151, "Deploy migration 0142 (pricing tiers) through the deploy workflow.", "Classified as additive. Preflight passed.");
+turn(C, "agent", 149, 61, "Run the deploy preflight and the dry run.", "Dry run clean on a production snapshot. Gate opened.");
+
+// ---------- D: running in Build, after a usage limit ----------
+
+const D = thread("thr_d3420lead0", { title: "NM-3420: Vendor scorecard page", createdAt: ago(250), hostId: "host_mbp" });
+const Dtable = thread("thr_d3420table", { parentId: D, title: "Build: scorecard table and filters", createdAt: ago(236), hostId: "host_mbp", status: "active" }, SOL);
+const Dapi = thread("thr_d3420api00", { parentId: D, title: "Build: scorecard API route", createdAt: ago(235), hostId: "host_mbp" });
+turn(D, "peter", 249, 238, "Build the vendor scorecard page from the NM-3420 design.", "Spawned two builders.");
+turn(Dapi, "agent", 235, 183, "Add GET /api/vendors/:id/scorecard.", "Route and tests done.");
+turn(Dtable, "agent", 236, 142, "Build the scorecard table, filters and empty state.", "Table and filters done; empty state next.");
+usageLimit(Dtable, 141, 94);
+turn(Dtable, "bb", 94, null, "Resume after the usage limit.", "");
+
+// ---------- E: an automation, running ----------
+
+const E = thread("thr_e0000auto0", { title: "Nightly dependency audit", createdAt: ago(36), originPluginId: "automations", status: "active" }, SONNET);
+turn(E, "automation", 35, null, "Audit outdated and vulnerable dependencies and open one PR per fix.", "");
+
+// ---------- F: blocked ----------
+
+const F = thread("thr_f3377lead0", { title: "NM-3377: Supplier SSO with Okta", createdAt: ago(60 * 22) });
+const Fbuild = thread("thr_f3377build", { parentId: F, title: "Build: Okta SAML handshake", createdAt: ago(60 * 22 - 8) }, SOL);
+turn(F, "peter", 60 * 22, 60 * 22 - 7, "Start NM-3377.", "Spawned a builder.");
+turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake against the Okta sandbox.", "Blocked: the sandbox tenant needs an admin to approve the app.");
+
+// ---------- G: failed, started by the Chief desk ----------
+
+const G = thread("thr_g0000fail0", { parentId: "thr_chiefdesk0", title: "Rebuild the verification cache", createdAt: ago(470), status: "error" });
+turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed");
+
+// ---------- H–M: complete ----------
+
+const H = thread("thr_h3401lead0", { title: "NM-3401: Fix the login copy", createdAt: ago(60 * 7), hostId: "host_mbp" });
+const Hbuild = thread("thr_h3401build", { parentId: H, title: "Build: login copy", createdAt: ago(60 * 7 - 4), hostId: "host_mbp" }, SONNET);
+turn(H, "peter", 60 * 7, 60 * 7 - 3, "Fix the login copy from the support ticket.", "Spawned a builder.");
+turn(Hbuild, "agent", 60 * 7 - 4, 60 * 7 - 31, "Change the copy and its tests.", "Done; PR #2859.");
+
+const I = thread("thr_i3395lead0", { parentId: "thr_chiefdesk0", title: "NM-3395: Audit RLS policies on supplier tables", createdAt: ago(60 * 9) });
+turn(I, "agent", 60 * 9, 60 * 8 - 10, "Audit row-level security on the supplier tables.", "No gaps; one redundant policy noted on the task.");
+
+const J = thread("thr_j0000deck0", { title: "Weekly PR deck", createdAt: ago(60 * 26), originPluginId: "automations" }, SONNET);
+turn(J, "automation", 60 * 26, 60 * 25 - 20, "Build and email the weekly PR deck.", "Deck sent.");
+
+const K = thread("thr_k3388lead0", { parentId: "thr_mergedesk0", title: "NM-3388: Order history CSV export", createdAt: ago(190) });
+turn(K, "agent", 189, 121, "Qualify NM-3388 and queue PR #2861.", "Receipt passed; PR #2861 is in the merge queue.");
+
+const L = thread("thr_l3360lead0", { parentId: "thr_gone000000", title: "NM-3360: Backfill supplier ratings", createdAt: ago(60 * 30) });
+turn(L, "agent", 60 * 30, 60 * 29 - 15, "Backfill supplier ratings from the 2025 export.", "Backfilled 4,212 ratings.");
+
+const M = thread("thr_m0000sent0", { title: "Triage Sentry spikes from the weekend", createdAt: ago(60 * 28), hostId: "host_mbp" });
+turn(M, "peter", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.", "Two spikes, both from one bad deploy; already fixed by NM-3366.");
+
+// ---------- facts from other plugins ----------
+
+const prs = new Map<string, PrRef>([
+  [`env_${Aqual}`, { number: 2871, title: "Unify supplier import errors", url: "https://github.com/example/npi-manager/pull/2871", state: "open", inMergeQueue: false }],
+  [`env_${Dtable}`, { number: 2866, title: "Vendor scorecard page", url: "https://github.com/example/npi-manager/pull/2866", state: "draft", inMergeQueue: false }],
+  [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false }],
+  [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true }],
+]);
+const trail = new Map<string, TrailFacts>([
+  [
+    C,
+    {
+      needsYou: true,
+      gateSummary: "Approve production migration 0142",
+      steps: [
+        { title: "Change", gate: false, startedAt: ago(204), endedAt: ago(151), request: null },
+        { title: "Verify", gate: false, startedAt: ago(151), endedAt: ago(61), request: null },
+        { title: "Ship", gate: true, startedAt: ago(61), endedAt: null, request: { summary: "Approve production migration 0142" } },
+      ],
+    },
+  ],
+]);
+const openDecisions: OpenDecision[] = [{ key: "NM-3456", title: "Publish Factory views: public fork or private repo?", parentKey: "NM-3430" }];
+const decisionsByRoot = new Map<string, DecisionTask[]>([[B, [{ key: "NM-3456", title: "Publish Factory views: public fork or private repo?", createdAt: ago(96), closedAt: null }]]]);
+
+function row(session: string, sha: string, commandId: string, requirement: string, script: string, start: number, end: number | null, status: string, leaseWaitMs: number | null, superseded = false): VerificationRow {
+  return {
+    commandId,
+    sessionId: session,
+    threadId: Aqual,
+    worktree: `nm-3412-${Aqual}`,
+    requirement,
+    script,
+    headSha: sha,
+    hostLabel: "Mac mini",
+    startedAt: ago(start),
+    finishedAt: end === null ? null : ago(end),
+    status: end === null ? "running" : status,
+    leaseWaitMs,
+    sessionStatus: superseded ? "superseded" : session === "vs_3412_c" ? "open" : "sealed",
+    superseded,
+  };
+}
+const verification: VerificationRow[] = [
+  row("vs_3412_a", "4be1c09", "01-lint", "lint", "npm run verify:lint", 118, 116, "passed", null, true),
+  row("vs_3412_a", "4be1c09", "02-types", "typecheck", "npm run verify:typecheck", 116, 112, "passed", null, true),
+  row("vs_3412_a", "4be1c09", "03-targeted", "targeted-tests", "npm run test:targeted", 112, 104, "failed", null, true),
+  row("vs_3412_b", "9d03e7a", "01-lint", "lint", "npm run verify:lint", 100, 98, "passed", null),
+  row("vs_3412_b", "9d03e7a", "02-types", "typecheck", "npm run verify:typecheck", 98, 95, "passed", null),
+  row("vs_3412_b", "9d03e7a", "03-targeted", "targeted-tests", "npm run test:targeted", 95, 88, "passed", null),
+  row("vs_3412_b", "9d03e7a", "04-db", "database-tests", "npm run test:db", 88, 68, "passed", 12 * MIN),
+  row("vs_3412_b", "9d03e7a", "05-build", "application-build", "npm run build", 68, 65, "passed", null),
+  row("vs_3412_c", "e71f5a2", "01-lint", "lint", "npm run verify:lint", 50, 48, "passed", null),
+  row("vs_3412_c", "e71f5a2", "02-types", "typecheck", "npm run verify:typecheck", 48, 45, "passed", null),
+  row("vs_3412_c", "e71f5a2", "04-db", "database-tests", "npm run test:db", 44, null, "running", null),
+];
+
+/** A flat synthetic screenshot, drawn as SVG so the demo stays one file. */
+function shot(label: string, dark: boolean): string {
+  const bg = dark ? "#17181b" : "#ffffff";
+  const fg = dark ? "#e8e8ea" : "#18181b";
+  const muted = dark ? "#2a2b30" : "#ececf0";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="${bg}"/><rect x="24" y="24" width="592" height="40" rx="6" fill="${muted}"/><rect x="24" y="88" width="380" height="14" rx="4" fill="${muted}"/><rect x="24" y="114" width="300" height="14" rx="4" fill="${muted}"/><rect x="24" y="150" width="592" height="200" rx="8" fill="none" stroke="${muted}" stroke-width="2"/><rect x="360" y="300" width="256" height="76" rx="8" fill="${dark ? "#3b1f20" : "#fdecec"}" stroke="#dc3c3d"/><text x="376" y="330" font-family="system-ui" font-size="14" fill="${fg}">Row 41: duplicate supplier SKU</text><text x="376" y="354" font-family="system-ui" font-size="12" fill="${fg}" opacity="0.7">Skipped. Fix the SKU and import again.</text><text x="36" y="50" font-family="system-ui" font-size="14" fill="${fg}">${label}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+const screenshotsByRoot = new Map([
+  [
+    A,
+    [
+      { id: "att_1", fileName: "import-error-toast-light.png", url: shot("Supplier import · light", false), taskKey: "NM-3412", createdAt: ago(70) },
+      { id: "att_2", fileName: "import-error-toast-dark.png", url: shot("Supplier import · dark", true), taskKey: "NM-3412", createdAt: ago(69) },
+    ],
+  ],
+]);
+
+// ---------- the index, exactly as the server builds it ----------
+
+const activities = new Map<string, ThreadActivity>();
+for (const facts of threads) {
+  const slim = (events.get(facts.id) ?? []).map((raw) => slimEvent(raw, { hasParent: facts.parentId !== null })).filter((entry) => entry !== null);
+  activities.set(facts.id, deriveActivity(facts.id, slim, !["active", "pending", "starting"].includes(facts.status)));
+}
+const index = buildIndex({
+  now: NOW,
+  threads,
+  activities,
+  desks,
+  projectNames: new Map([
+    ["proj_npi", "npi-manager"],
+    ["proj_bbf", "bb-plugin-factory"],
+  ]),
+  hostNames: new Map([
+    ["host_mini", "Mac mini"],
+    ["host_mbp", "MacBook Pro"],
+  ]),
+  trail,
+  openDecisions,
+  blockedKeys: new Set(["NM-3377"]),
+  prs,
+  taskLabels: new Map(),
+});
+
+export function demoRunsList(): { now: number; runs: RunSummary[]; sources: SourceHealth } {
+  return { now: NOW, runs: listRuns(index), sources: { indexedAt: NOW - 40_000, threads: threads.length, pendingThreads: 0, unavailable: [] } };
+}
+export function demoRunDetail(rootId: string): RunDetail | null {
+  return runDetail(index, rootId, {
+    verification,
+    decisions: decisionsByRoot.get(rootId) ?? [],
+    screenshots: screenshotsByRoot.get(rootId) ?? [],
+    unavailable: [],
+  });
+}
+export const FEATURED_RUN = A;
+
+// ---------- the dashboard ----------
+
+const METRICS_COMMAND = "npm run metrics:factory -- --since 7d --json";
+const metricsOutput = JSON.stringify(metricsFixture);
+let lastRun = NOW - 14 * MIN;
+export function demoDashboard(projectId: string | null, refreshing = false): DashboardView {
+  const projects = [
+    { id: "proj_npi", name: "npi-manager", configured: true },
+    { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
+  ];
+  const chosen = projectId ?? "proj_npi";
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false };
+  return {
+    projects,
+    projectId: chosen,
+    command: METRICS_COMMAND,
+    hosts: [
+      { hostId: "host_mini", hostLabel: "Mac mini", ranAt: lastRun, ok: true, durationMs: 8_400, error: null, output: metricsOutput },
+      { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastRun, ok: false, durationMs: 2_100, error: "The command exited with 1: npm error Missing script: \"metrics:factory\"", output: metricsOutput },
+    ],
+    refreshing,
+  };
+}
+export function markRefreshed() {
+  lastRun = Date.now();
+}

@@ -1,21 +1,22 @@
-Software Factory for bb
-Copyright 2026 lpbaril
+Factory views for bb
 
-Licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is a modified copy of Software Factory for bb
+(https://github.com/lpbaril/bb-plugin-factory), Copyright 2026 lpbaril,
+licensed under the Apache License, Version 2.0 (see LICENSE). It is not the
+original and is not endorsed by its author.
 
-This product includes role prompts and team culture adapted from OpenRig
-(https://github.com/mvschwarz/openrig), licensed under the Apache License,
-Version 2.0. The adaptation replaces OpenRig's coordination commands with bb's.
-
-The design review lenses (designReviewPrompt in roles.ts) and the way findings
-are resolved and rounds end are adapted from the Elephant & Goldfish Model
-(https://github.com/google/elephant-goldfish-model), Copyright Google LLC,
-licensed under the Apache License, Version 2.0. The adaptation keeps EGM's
-review mode only and replaces its orchestration with the factory's commands.
+Changes from that work, 2026: the factory's agents, roles, roster, merge
+card, review rounds, CLI and skill were removed. server.ts, host.ts and app.tsx
+were replaced with a read-only run index, run page and dashboard, and src/,
+tests/ and skills/factory-views/ were added. The turn derivation in
+src/events.ts is adapted from the original's turnsFromEvents. The OpenRig role
+prompts and the Elephant & Goldfish Model review lenses of the original are
+not part of this product.
 
 The UI components in components/, hooks/ and lib/ come from the bb plugin
 registry (https://github.com/get-bb/bb), built on shadcn/ui
-(https://ui.shadcn.com), both under the MIT License.
+(https://ui.shadcn.com), both under the MIT License. components/ui/popover.tsx
+is added here in the same style, on Radix UI (MIT).
 
 The factory icon (assets/factory.svg) is from Lucide (https://lucide.dev),
 licensed under the ISC License.

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-01T18:00:00.000Z",
+  "window": { "since": "2026-11-25T00:00:00.000Z", "until": "2026-12-02T00:00:00.000Z", "bucket": "day" },
+  "hosts": [
+    { "bbHostId": "host_mbp", "label": "MacBook Pro", "ok": true },
+    { "bbHostId": "host_mini", "label": "Mac mini", "ok": true }
+  ],
+  "series": {
+    "days": ["2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"],
+    "prsOpened": [14, 9, 3, 6, 11, 17, 12],
+    "prsMerged": [10, 8, 2, 4, 7, 13, 9],
+    "runsStarted": [31, 24, 9, 14, 26, 38, 29],
+    "humanTurns": [
+      { "start": 6, "steer": 9, "recover": 3, "review": 14 },
+      { "start": 4, "steer": 5, "recover": 2, "review": 9 },
+      { "start": 1, "steer": 1, "recover": 0, "review": 3 },
+      { "start": 2, "steer": 3, "recover": 1, "review": 5 },
+      { "start": 5, "steer": 6, "recover": 4, "review": 11 },
+      { "start": 8, "steer": 11, "recover": 5, "review": 17 },
+      { "start": 6, "steer": 8, "recover": 2, "review": 12 }
+    ],
+    "verification": [
+      { "passed": 88, "failed": 11 },
+      { "passed": 61, "failed": 6 },
+      { "passed": 19, "failed": 2 },
+      { "passed": 34, "failed": 5 },
+      { "passed": 72, "failed": 9 },
+      { "passed": 104, "failed": 14 },
+      { "passed": 81, "failed": 7 }
+    ]
+  },
+  "totals": { "prsOpened": 72, "prsMerged": 53, "humanTurnsPerMergedPr": 3.4 },
+  "cycleTime": {
+    "kickoffToPr": { "medianMs": 2640000, "p75Ms": 6300000, "n": 61 },
+    "prToReady": { "medianMs": 5400000, "p75Ms": 14400000, "n": 55 },
+    "readyToMerge": { "medianMs": 1620000, "p75Ms": 4500000, "n": 53 },
+    "kickoffToMerge": { "medianMs": 15840000, "p75Ms": 43200000, "n": 53 }
+  },
+  "verificationByRequirement": [
+    { "requirement": "application-build", "script": "build", "runs": 142, "failed": 6, "medianMs": 104000, "leaseWaitMedianMs": null },
+    { "requirement": "browser-e2e", "script": "e2e:storage", "runs": 96, "failed": 19, "medianMs": 1260000, "leaseWaitMedianMs": 540000 },
+    { "requirement": "common-application", "script": "gate:app", "runs": 88, "failed": 9, "medianMs": 2100000, "leaseWaitMedianMs": 180000 },
+    { "requirement": "database", "script": "test:db", "runs": 71, "failed": 12, "medianMs": 420000, "leaseWaitMedianMs": 300000 },
+    { "requirement": "typecheck", "script": "typecheck", "runs": 162, "failed": 8, "medianMs": 96000, "leaseWaitMedianMs": null }
+  ],
+  "runsBySeat": [
+    { "seat": "Lead", "model": "claude-opus-5-5", "runs": 58 },
+    { "seat": "Build", "model": "gpt-6.2-sol", "runs": 64 },
+    { "seat": "Build", "model": "claude-opus-5-5", "runs": 41 },
+    { "seat": "Review", "model": "gpt-6.2-sol", "runs": 37 },
+    { "seat": "Qualify and merge", "model": "claude-sonnet-5-5", "runs": 31 }
+  ]
+}
