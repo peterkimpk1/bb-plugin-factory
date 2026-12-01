@@ -39,8 +39,15 @@ Status checks run in this order; the first match wins:
    task under the run's task.
 2. **Running**: any thread in the run is working.
 3. **Failed**: the root thread errored or its last turn failed.
-4. **Blocked**: the run's task has the `blocked` label.
+4. **Blocked**: the run's task is open and has the `blocked` label, and the
+   run's own work is unfinished.
 5. **Complete**: none of the above.
+
+A run's own state wins over its task's label. A run whose pull request
+merged is finished. So is a work item whose child's last turn ended normally
+with no pull request still open. A finished run reads complete under a
+`blocked` task, so Blocked counts only unfinished work. A run's lead going
+idle does not finish the run: that is how a blocked run waits.
 
 A thread that is a bot desk's main thread is not a run. Each child of a desk
 starts its own run, and its starter shows as "<Bot> desk".

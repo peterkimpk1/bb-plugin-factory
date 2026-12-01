@@ -166,11 +166,12 @@ test("the starter is the desk, a missing parent, an automation, or Peter", () =>
 });
 
 test("run status puts Peter's attention first, then live work, failure, the blocked label", () => {
-  const base = { waitingOnPeter: false, running: false, rootFailed: false, blocked: false };
+  const base = { waitingOnPeter: false, running: false, rootFailed: false, blocked: false, finished: false };
   assert.equal(runStatus({ ...base, waitingOnPeter: true, running: true, rootFailed: true }), "waiting");
   assert.equal(runStatus({ ...base, running: true, blocked: true }), "running");
   assert.equal(runStatus({ ...base, rootFailed: true, blocked: true }), "failed");
   assert.equal(runStatus({ ...base, blocked: true }), "blocked");
+  assert.equal(runStatus({ ...base, blocked: true, finished: true }), "complete", "finished work wins over the task's label");
   assert.equal(runStatus(base), "complete");
 });
 

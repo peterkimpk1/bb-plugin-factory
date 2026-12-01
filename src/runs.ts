@@ -97,16 +97,25 @@ export type StatusFacts = {
   running: boolean;
   /** The root thread is in error, or its last turn failed. */
   rootFailed: boolean;
-  /** The run's task carries the `blocked` label. */
+  /** The run's task is open and carries the `blocked` label. A done or canceled task never does. */
   blocked: boolean;
+  /**
+   * The run's own work is done: its pull request merged, or it is a work item
+   * whose child ended its last turn with no pull request still open.
+   */
+  finished: boolean;
 };
 
-/** One status per run. Peter's attention comes first, then live work. */
+/**
+ * One status per run. Peter's attention comes first, then live work. A run's
+ * own state wins over its task's label: a finished run reads complete even
+ * under a `blocked` task, so Blocked counts only unfinished work.
+ */
 export function runStatus(facts: StatusFacts): RunStatus {
   if (facts.waitingOnPeter) return "waiting";
   if (facts.running) return "running";
   if (facts.rootFailed) return "failed";
-  if (facts.blocked) return "blocked";
+  if (facts.blocked && !facts.finished) return "blocked";
   return "complete";
 }
 
