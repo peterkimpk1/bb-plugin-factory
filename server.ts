@@ -14,7 +14,7 @@ import { z } from "zod";
 import { CHANGED_CHANNEL, rpcContract, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
 import { INDEXED_EVENT_TYPES, deriveActivity, slimEvent, type RawEvent } from "./src/events";
 import { hostContract } from "./src/host-contract";
-import { parseMetrics } from "./src/metrics";
+import { METRICS_COMMAND_EXAMPLE, parseMetrics } from "./src/metrics";
 import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
@@ -193,7 +193,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         } catch {
           return false;
         }
-      }, 'Use a JSON list such as [{"project": "proj_abc", "metrics": "npm run metrics:factory -- --since 7d --json"}]'),
+      }, `Use a JSON list such as [{"project": "proj_abc", "metrics": "${METRICS_COMMAND_EXAMPLE}"}]`),
       default: "[]",
     },
   });

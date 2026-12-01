@@ -75,7 +75,7 @@ function reads the thread's title words, task labels, Trail step and depth.
   BB project.
 
   ```json
-  [{"project": "proj_abc", "metrics": "npm run metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d"}]
+  [{"project": "proj_abc", "metrics": "npm run --silent metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d"}]
   ```
 
   Each command runs with `/bin/sh -c` in the project checkout, on every
@@ -83,7 +83,16 @@ function reads the thread's title words, task labels, Trail step and depth.
   so set only commands that read.
   - `metrics` runs hourly and when someone presses Refresh. It must print
     one JSON document, version 1 of the metrics contract (see
-    `src/metrics.ts`).
+    `src/metrics.ts`), and nothing else. Run an npm script with
+    `npm run --silent`: without it npm prints its banner first, and the
+    Dashboard says so.
+  - BB activity (runs started, your turns, turns per merged PR, the kickoff
+    cycle times, runs by seat) is reported only by the BB server host and
+    covers every host's threads. A report whose `coverage.bbActivity` is
+    `unavailable` sends zeros there. The Dashboard never draws those zeros
+    or sums BB activity across hosts. It shows the server host's numbers
+    marked "Reported by <host>", or "Unavailable" with the report's note
+    when no host has them. A report without `coverage` is complete.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.

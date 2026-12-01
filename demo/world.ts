@@ -5,6 +5,7 @@
 // the plugin computes, not hand-made view data. Every name, key and number
 // here is made up.
 import metricsFixture from "../src/fixtures/metrics-v1.json";
+import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import type { DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import type { ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
@@ -342,8 +343,24 @@ export const FEATURED_RUN = A;
 
 // ---------- the dashboard ----------
 
-const METRICS_COMMAND = "npm run metrics:factory -- --since 7d --json";
+const METRICS_COMMAND = METRICS_COMMAND_EXAMPLE;
 const metricsOutput = JSON.stringify(metricsFixture);
+// The MacBook Pro is not the BB server host: its report marks BB activity
+// unavailable and holds zeros there, so the Dashboard shows the Mac mini's.
+const NO_CYCLE = { medianMs: null, p75Ms: null, n: null };
+const partialOutput = JSON.stringify({
+  ...metricsFixture,
+  series: {
+    ...metricsFixture.series,
+    runsStarted: metricsFixture.series.days.map(() => 0),
+    humanTurns: metricsFixture.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 })),
+  },
+  totals: { ...metricsFixture.totals, humanTurnsPerMergedPr: null },
+  cycleTime: { ...metricsFixture.cycleTime, kickoffToPr: NO_CYCLE, kickoffToMerge: NO_CYCLE },
+  runsBySeat: [],
+  coverage: { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" },
+  coverageNotes: ["BB activity is reported by the BB server host."],
+});
 let lastRun = NOW - 14 * MIN;
 export function demoDashboard(projectId: string | null, refreshing = false): DashboardView {
   const projects = [
@@ -358,7 +375,7 @@ export function demoDashboard(projectId: string | null, refreshing = false): Das
     command: METRICS_COMMAND,
     hosts: [
       { hostId: "host_mini", hostLabel: "Mac mini", ranAt: lastRun, ok: true, durationMs: 8_400, error: null, output: metricsOutput },
-      { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastRun, ok: false, durationMs: 2_100, error: "The command exited with 1: npm error Missing script: \"metrics:factory\"", output: metricsOutput },
+      { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastRun, ok: false, durationMs: 2_100, error: "The command exited with 1: npm error Missing script: \"metrics:factory\"", output: partialOutput },
     ],
     refreshing,
   };

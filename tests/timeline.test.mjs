@@ -7,7 +7,7 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { reasonFor, waitSignals, openSignals } = await import("../src/waits.ts");
 const { autoScale, idleGaps, layoutTimeline, stepAt, turnBlock, verificationBlock } = await import("../src/timeline.ts");
 const { parseVerificationRows, receiptSessions } = await import("../src/verification.ts");
-const { parseMetrics } = await import("../src/metrics.ts");
+const { METRICS_COMMAND_EXAMPLE, bbActivitySource, parseMetrics } = await import("../src/metrics.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, runDetail, summarize } = await import("../src/view.ts");
 
@@ -181,6 +181,65 @@ test("a wrong version or non-JSON output is an error the page can show", () => {
   assert.equal(wrong.ok, false);
   assert.match(wrong.error, /contract version 1 at version/);
   assert.equal(parseMetrics("npm ERR! missing script: metrics:factory").ok, false);
+});
+
+test("output that starts with npm's banner gets a hint to run it with --silent", () => {
+  const banner = `\n> npi-manager@0.1.0 metrics:factory\n> node scripts/factory-metrics.mjs --since 7d --json\n\n${FIXTURE}`;
+  const parsed = parseMetrics(banner);
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /npm's banner/);
+  assert.ok(parsed.error.includes(METRICS_COMMAND_EXAMPLE));
+  assert.equal(METRICS_COMMAND_EXAMPLE, "npm run --silent metrics:factory -- --since 7d --json");
+  // Other output that is not JSON gets no npm hint.
+  const other = parseMetrics("Error: cannot read the database");
+  assert.equal(other.ok, false);
+  assert.doesNotMatch(other.error, /--silent/);
+});
+
+/** A report as a machine that is not the BB server host sends it: BB activity zeroed and flagged. */
+function partialReport(note = "BB activity is reported by the BB server host.") {
+  const draft = JSON.parse(FIXTURE);
+  draft.series.runsStarted = draft.series.days.map(() => 0);
+  draft.series.humanTurns = draft.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 }));
+  draft.totals.humanTurnsPerMergedPr = null;
+  draft.cycleTime.kickoffToPr = { medianMs: null, p75Ms: null, n: null };
+  draft.cycleTime.kickoffToMerge = { medianMs: null, p75Ms: null, n: null };
+  draft.runsBySeat = [];
+  draft.coverage = { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" };
+  draft.coverageNotes = [note];
+  return parseMetrics(JSON.stringify(draft)).metrics;
+}
+
+test("a partial host's BB activity comes from the host that reports it, never its zeros or a sum", () => {
+  const full = parseMetrics(FIXTURE).metrics;
+  assert.deepEqual(full.coverage, { pullRequests: "complete", bbActivity: "complete", verification: "complete" }, "a document without coverage is complete");
+  const partial = partialReport();
+  assert.equal(partial.coverage.bbActivity, "unavailable");
+
+  const mbp = { hostId: "host_mbp", hostLabel: "MacBook Pro", metrics: partial };
+  const mini = { hostId: "host_mini", hostLabel: "Mac mini", metrics: full };
+  // The partial host on screen: BB activity is the server host's report, whole.
+  const source = bbActivitySource(mbp, [mbp, mini]);
+  assert.equal(source.kind, "host");
+  assert.equal(source.hostLabel, "Mac mini");
+  assert.equal(source.metrics, full, "taken from one report, not summed with the partial one");
+  assert.deepEqual(source.metrics.series.runsStarted, full.series.runsStarted);
+  // The server host on screen uses its own.
+  assert.deepEqual(bbActivitySource(mini, [mbp, mini]), { kind: "own" });
+
+  // No host reports it in full: unavailable, with every report's note.
+  const failed = { hostId: "host_mini", hostLabel: "Mac mini", metrics: partialReport("BB activity could not be read: HTTP 503.") };
+  const none = bbActivitySource(mbp, [mbp, failed]);
+  assert.equal(none.kind, "unavailable");
+  assert.deepEqual(none.notes, ["BB activity is reported by the BB server host.", "BB activity could not be read: HTTP 503."]);
+  // An unknown coverage value is never read as complete.
+  const odd = JSON.parse(FIXTURE);
+  odd.coverage = { bbActivity: "partial" };
+  const parsedOdd = parseMetrics(JSON.stringify(odd)).metrics;
+  assert.equal(parsedOdd.coverage.bbActivity, "unavailable");
+  assert.equal(parsedOdd.coverage.pullRequests, "complete");
+  odd.coverage = "partial";
+  assert.equal(parseMetrics(JSON.stringify(odd)).metrics.coverage.bbActivity, "unavailable");
 });
 
 // ---------- runs, end to end from events ----------
