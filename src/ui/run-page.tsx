@@ -17,7 +17,8 @@ type Tab = "timeline" | "agents" | "artifacts" | "metadata" | "conversation";
 export function RunPage({ rootId, threadId }: { rootId: string; threadId: string | null }) {
   const host = useHost();
   const now = useNow();
-  const { data, error, loading } = useLoad(() => host.runDetail(rootId), [rootId]);
+  const [until, setUntil] = useState<number | null>(null);
+  const { data, error, loading } = useLoad(() => host.runDetail(rootId, { until, threadId }), [rootId, until, threadId]);
   const [tab, setTab] = useState<Tab>("timeline");
   const selected = threadId ?? rootId;
   const select = (next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next });
@@ -42,8 +43,9 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
   ];
   const panel = (
     <>
+      {tab === "timeline" || tab === "agents" ? <WindowBar detail={data} loading={loading} onPage={setUntil} /> : null}
       {tab === "timeline" ? <TimelineView detail={data} selectedThreadId={agent.threadId} onSelectThread={select} /> : null}
-      {tab === "agents" ? <AgentsTab agents={data.agents} selected={agent.threadId} onSelect={select} now={now} /> : null}
+      {tab === "agents" ? <AgentsTab agents={data.agents} quiet={data.window.quietAgents} selected={agent.threadId} onSelect={select} now={now} /> : null}
       {tab === "artifacts" ? <ArtifactsTab detail={data} /> : null}
       {tab === "metadata" ? <MetadataTab detail={data} /> : null}
     </>
@@ -57,6 +59,18 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
             Runs
           </button>
           <Icon name="ChevronRight" className="size-3" aria-hidden />
+          {summary.partOf === null ? null : (
+            <>
+              <button
+                type="button"
+                className="min-w-0 max-w-64 cursor-pointer truncate hover:text-foreground hover:underline"
+                onClick={() => host.go({ page: "run", rootId: summary.partOf!.rootId, threadId: null })}
+              >
+                {summary.partOf.title}
+              </button>
+              <Icon name="ChevronRight" className="size-3 shrink-0" aria-hidden />
+            </>
+          )}
           <span className="truncate">{summary.taskKey ?? summary.rootId}</span>
         </nav>
         <div className="flex min-w-0 items-center gap-2">
@@ -162,8 +176,41 @@ const THREAD_ICON: Record<string, { name: IconName; className: string }> = {
   idle: { name: "Circle", className: "text-muted-foreground" },
 };
 
-function AgentsTab({ agents, selected, onSelect, now }: { agents: AgentRow[]; selected: string; onSelect: (threadId: string) => void; now: number }) {
+/**
+ * Which span the timeline and agents show. A run page holds at most a day and
+ * a fixed number of blocks, so a weeks-long coordinator opens as fast as a
+ * small run; Earlier pages back a span at a time.
+ */
+function WindowBar({ detail, loading, onPage }: { detail: RunDetail; loading: boolean; onPage: (until: number | null) => void }) {
+  const { window } = detail;
+  const endsNow = window.latest && detail.now - window.until < 60_000;
   return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-muted-foreground">
+      <span className="min-w-0">
+        {dateTime(window.since)} to {endsNow ? "now" : dateTime(window.until)}
+        {window.clipped > 0 ? `, the latest ${plural(detail.blocks.length, "block")}` : ""}
+      </span>
+      <span className="ml-auto flex items-center gap-1">
+        {window.latest ? null : (
+          <Button size="sm" variant="ghost" disabled={loading} onClick={() => onPage(null)}>
+            Latest
+          </Button>
+        )}
+        {window.earlier === null ? null : (
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => onPage(window.earlier)}>
+            <Icon name="History" aria-hidden />
+            Earlier
+          </Button>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function AgentsTab({ agents, quiet, selected, onSelect, now }: { agents: AgentRow[]; quiet: number; selected: string; onSelect: (threadId: string) => void; now: number }) {
+  return (
+    <>
+    {quiet > 0 ? <p className="pb-1 text-xs text-muted-foreground">{plural(quiet, "more agent")} had no turn in this span.</p> : null}
     <ul className="divide-y divide-border">
       {agents.map((agent) => {
         const icon: { name: IconName; className: string } = agent.waiting !== null ? { name: "Hand", className: "text-amber-600 dark:text-amber-400" } : (THREAD_ICON[agent.status] ?? THREAD_ICON.idle!);
@@ -191,6 +238,7 @@ function AgentsTab({ agents, selected, onSelect, now }: { agents: AgentRow[]; se
         );
       })}
     </ul>
+    </>
   );
 }
 
@@ -261,7 +309,7 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
       </Section>
       <Section title="Screenshots" count={screenshots.length}>
         {screenshots.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No images on this run's tasks.</p>
+          <p className="text-sm text-muted-foreground">{detail.tasksPending ? "Reading this run's tasks…" : "No images on this run's tasks."}</p>
         ) : (
           <ul className="grid grid-cols-2 gap-2">
             {screenshots.map((shot) => (

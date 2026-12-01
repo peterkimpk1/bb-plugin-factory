@@ -1,5 +1,8 @@
 // Runs: one row per run, newest first. Who started it, when, where it runs,
-// where it stands, and its pull request.
+// where it stands, and its pull request. A standing coordinator, such as the
+// merge queue thread, is a group: its row heads its work items, each with its
+// own status and pull request. The counts and filters see the work items, not
+// the coordinator, which is always running.
 import { useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
@@ -21,7 +24,14 @@ export function RunsPage() {
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [query, setQuery] = useState("");
 
-  const scoped = useMemo(() => (data?.runs ?? []).filter((run) => !mine || run.starter.kind === "peter"), [data, mine]);
+  const coordinators = useMemo(() => new Map((data?.runs ?? []).filter((run) => run.workItems !== null).map((run) => [run.rootId, run])), [data]);
+  const scoped = useMemo(
+    () =>
+      (data?.runs ?? []).filter(
+        (run) => run.workItems === null && (!mine || run.starter.kind === "peter" || coordinators.get(run.partOf?.rootId ?? "")?.starter.kind === "peter"),
+      ),
+    [data, mine, coordinators],
+  );
   const counts = useMemo(() => {
     const result = new Map<RunStatus, number>(STATUS_ORDER.map((entry) => [entry, 0]));
     for (const run of scoped) result.set(run.status, (result.get(run.status) ?? 0) + 1);
@@ -31,13 +41,42 @@ export function RunsPage() {
     const needle = query.trim().toLowerCase();
     return scoped
       .filter((run) => status === null || run.status === status)
-      .filter((run) => needle === "" || run.title.toLowerCase().includes(needle) || (run.taskKey ?? "").toLowerCase().includes(needle))
+      .filter(
+        (run) =>
+          needle === "" ||
+          run.title.toLowerCase().includes(needle) ||
+          (run.taskKey ?? "").toLowerCase().includes(needle) ||
+          (run.partOf?.title ?? "").toLowerCase().includes(needle),
+      )
       .sort((left, right) => right.startedAt - left.startedAt);
   }, [scoped, status, query]);
+  /** Shown runs, with each coordinator's work items gathered under it at the place of its newest one. */
+  const rows = useMemo(() => {
+    const result: ({ kind: "run"; run: RunSummary } | { kind: "group"; coordinator: RunSummary; items: RunSummary[] })[] = [];
+    const groups = new Map<string, RunSummary[]>();
+    for (const run of shown) {
+      const coordinator = run.partOf === null ? undefined : coordinators.get(run.partOf.rootId);
+      if (coordinator === undefined) {
+        result.push({ kind: "run", run });
+        continue;
+      }
+      const items = groups.get(coordinator.rootId);
+      if (items !== undefined) items.push(run);
+      else {
+        const created = [run];
+        groups.set(coordinator.rootId, created);
+        result.push({ kind: "group", coordinator, items: created });
+      }
+    }
+    return result;
+  }, [shown, coordinators]);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading runs" /> : <EmptyState icon="CloudOff" title="Runs could not be read">{error}</EmptyState>;
   }
+  // Right after a reload the service is still loading the index from the store.
+  if (data.runs.length === 0 && data.sources.threads === 0 && data.sources.indexedAt === null) return <Spinner label="Reading runs" />;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -76,9 +115,27 @@ export function RunsPage() {
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-          {shown.map((run) => (
-            <RunRow key={run.rootId} run={run} now={now} onOpen={() => host.go({ page: "run", rootId: run.rootId, threadId: null })} />
-          ))}
+          {rows.map((row) =>
+            row.kind === "run" ? (
+              <RunRow key={row.run.rootId} run={row.run} now={now} onOpen={() => host.go({ page: "run", rootId: row.run.rootId, threadId: null })} />
+            ) : (
+              <WorkGroup
+                key={row.coordinator.rootId}
+                coordinator={row.coordinator}
+                items={row.items}
+                now={now}
+                expanded={expanded.has(row.coordinator.rootId)}
+                onToggle={() =>
+                  setExpanded((current) => {
+                    const next = new Set(current);
+                    if (!next.delete(row.coordinator.rootId)) next.add(row.coordinator.rootId);
+                    return next;
+                  })
+                }
+                onOpen={(rootId) => host.go({ page: "run", rootId, threadId: null })}
+              />
+            ),
+          )}
         </ul>
       )}
 
@@ -116,12 +173,83 @@ function FilterChip({ active, attention = false, onClick, children, title }: { a
   );
 }
 
-function RunRow({ run, now, onOpen }: { run: RunSummary; now: number; onOpen: () => void }) {
+/** Work items shown under a coordinator before "Show all". */
+const GROUP_PREVIEW = 5;
+
+function WorkGroup({
+  coordinator,
+  items,
+  now,
+  expanded,
+  onToggle,
+  onOpen,
+}: {
+  coordinator: RunSummary;
+  items: RunSummary[];
+  now: number;
+  expanded: boolean;
+  onToggle: () => void;
+  onOpen: (rootId: string) => void;
+}) {
+  const where = [coordinator.projectName, coordinator.hostLabel].filter((part): part is string => part !== null).join(" · ");
+  const visible = expanded ? items : items.slice(0, GROUP_PREVIEW);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onOpen(coordinator.rootId)}
+        className="grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 bg-muted/40 px-3 py-2.5 text-left hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none"
+      >
+        <Icon name="Layers" className="size-4 text-muted-foreground" aria-label="Standing coordinator" />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium">{coordinator.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">Standing coordinator · {plural(coordinator.workItems ?? items.length, "work item")}</span>
+        </span>
+        <span className="flex items-center gap-2">
+          {where === "" ? null : (
+            <Chip icon="Monitor" title={`Runs in ${where}`} className="hidden md:inline-flex">
+              {where}
+            </Chip>
+          )}
+          <StarterTile starter={coordinator.starter} />
+          <span className="w-20 text-right text-xs text-muted-foreground" title={`Started ${dateTime(coordinator.startedAt)}`}>
+            {ago(coordinator.startedAt, now)}
+          </span>
+        </span>
+      </button>
+      <ul className="divide-y divide-border border-t border-border">
+        {visible.map((run) => (
+          <RunRow key={run.rootId} run={run} now={now} nested onOpen={() => onOpen(run.rootId)} />
+        ))}
+      </ul>
+      {items.length > GROUP_PREVIEW ? (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex w-full cursor-pointer items-center gap-1.5 border-t border-border py-2 pl-10 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:outline-none"
+        >
+          <Icon name={expanded ? "ChevronUp" : "ChevronDown"} className="size-3.5" aria-hidden />
+          {expanded ? "Show fewer" : `Show ${items.length - GROUP_PREVIEW} more`}
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+function RunRow({ run, now, nested = false, onOpen }: { run: RunSummary; now: number; nested?: boolean; onOpen: () => void }) {
   const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
   const second = [run.status === "complete" && run.statusReason === null ? null : run.statusReason, plural(run.threadCount, "agent")].filter(Boolean).join(" · ");
   return (
     <li>
-      <button type="button" onClick={onOpen} className="grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2.5 text-left hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none">
+      <button
+        type="button"
+        onClick={onOpen}
+        className={cn(
+          "grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 pr-3 text-left hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none",
+          nested ? "pl-10" : "pl-3",
+        )}
+      >
         <StatusGlyph status={run.status} />
         <span className="min-w-0">
           <span className="flex min-w-0 items-baseline gap-2">
@@ -136,12 +264,12 @@ function RunRow({ run, now, onOpen }: { run: RunSummary; now: number; onOpen: ()
               <PrChip pr={run.pr} />
             </span>
           )}
-          {where === "" ? null : (
+          {where === "" || nested ? null : (
             <Chip icon="Monitor" title={`Runs in ${where}`} className="hidden md:inline-flex">
               {where}
             </Chip>
           )}
-          <StarterTile starter={run.starter} />
+          {nested ? null : <StarterTile starter={run.starter} />}
           <span className="w-20 text-right text-xs text-muted-foreground" title={`Started ${dateTime(run.startedAt)}`}>
             {ago(run.startedAt, now)}
           </span>

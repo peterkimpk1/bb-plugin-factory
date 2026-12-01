@@ -81,6 +81,11 @@ export function createStore(db: Database) {
         | undefined;
       return row === undefined ? { lastSeq: 0, readUpdatedAt: 0 } : { lastSeq: row.last_seq, readUpdatedAt: row.read_updated_at };
     },
+    /** Every thread's cursor in one read. */
+    cursors(): Map<string, ThreadCursor> {
+      const rows = db.prepare(`SELECT thread_id, last_seq, read_updated_at FROM thread_cursors`).all() as { thread_id: string; last_seq: number; read_updated_at: number }[];
+      return new Map(rows.map((row) => [row.thread_id, { lastSeq: row.last_seq, readUpdatedAt: row.read_updated_at }]));
+    },
     /** Appends one read's events and moves the cursor in the same transaction. */
     appendEvents(threadId: string, events: readonly SlimEvent[], cursor: ThreadCursor): void {
       transaction(() => {

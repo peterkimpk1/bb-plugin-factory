@@ -36,7 +36,7 @@ export function FactoryPage({ subPath }: { subPath: string }) {
       </nav>
       {route.page === "run" ? (
         <div className="min-h-0 flex-1">
-          <RunPage rootId={route.rootId} threadId={route.threadId} />
+          <RunPage key={route.rootId} rootId={route.rootId} threadId={route.threadId} />
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
