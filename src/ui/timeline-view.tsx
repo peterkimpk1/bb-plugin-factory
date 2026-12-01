@@ -1,7 +1,7 @@
 // The run page's timeline: four columns over time, one block per turn or
 // verification command, and one band per long idle stretch with its reason.
 import { useMemo } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { COLUMNS, COLUMN_LABELS } from "../model";

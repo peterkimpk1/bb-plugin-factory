@@ -54,10 +54,9 @@ bb plugin build
 
 `demo/` renders the same pages on a synthetic BB, through the plugin's own
 event and run-index code, as one self-contained HTML file. Build the plugin
-first (the demo inlines `dist/app.css`). Then run
-`node demo/build.mjs` with `DEMO_DEPS` pointing at a folder whose
-`node_modules` holds `lucide-react`, and `ESBUILD` pointing at esbuild's
-`lib/main.js`. The output is `demo/dist/factory-views-demo.html`.
+first (the demo inlines `dist/app.css`). Then run `node demo/build.mjs` with
+`ESBUILD` pointing at esbuild's `lib/main.js`. The output is
+`demo/dist/factory-views-demo.html`.
 
 ## License
 

@@ -1,13 +1,13 @@
 // Small pieces the three pages share.
 import { useState, type ReactNode } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { COLUMN_LABELS, type Column, type RunStatus, type Starter } from "../model";
 import type { PrRef } from "../contract";
 import { initials } from "./format";
 
-export const STATUS_ICON: Record<RunStatus, { name: string; className: string; label: string }> = {
+export const STATUS_ICON: Record<RunStatus, { name: IconName; className: string; label: string }> = {
   waiting: { name: "Hand", className: "text-amber-600 dark:text-amber-400", label: "Waiting on Peter" },
   running: { name: "LoaderCircle", className: "text-sky-600 dark:text-sky-400 animate-spin [animation-duration:2.4s]", label: "Running" },
   failed: { name: "CircleX", className: "text-destructive", label: "Failed" },
@@ -21,7 +21,7 @@ export function StatusGlyph({ status, className }: { status: RunStatus; classNam
 }
 
 /** Column colours: one tint per column, used by the header icons, blocks and chips. */
-export const COLUMN_STYLE: Record<Column, { icon: string; text: string; block: string; strong: string }> = {
+export const COLUMN_STYLE: Record<Column, { icon: IconName; text: string; block: string; strong: string }> = {
   lead: { icon: "Compass", text: "text-violet-700 dark:text-violet-300", block: "bg-violet-500/15 border-violet-500/40", strong: "bg-violet-500/35 border-violet-500/70" },
   build: { icon: "Hammer", text: "text-sky-700 dark:text-sky-300", block: "bg-sky-500/15 border-sky-500/40", strong: "bg-sky-500/35 border-sky-500/70" },
   review: { icon: "ScanEye", text: "text-pink-700 dark:text-pink-300", block: "bg-pink-500/15 border-pink-500/40", strong: "bg-pink-500/35 border-pink-500/70" },
@@ -38,7 +38,7 @@ export function ColumnChip({ column }: { column: Column }) {
   );
 }
 
-const STARTER_ICON: Partial<Record<Starter["kind"], string>> = { automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
+const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
 
 /** A 24px tile: Peter's or a desk's initials, or a glyph for an automation or a parent thread. */
 export function StarterTile({ starter }: { starter: Starter }) {
@@ -58,7 +58,7 @@ export function StarterTile({ starter }: { starter: Starter }) {
   );
 }
 
-export function Chip({ icon, children, title, className }: { icon?: string; children: ReactNode; title?: string; className?: string }) {
+export function Chip({ icon, children, title, className }: { icon?: IconName; children: ReactNode; title?: string; className?: string }) {
   return (
     <span title={title} className={cn("inline-flex h-6 max-w-56 shrink-0 items-center gap-1 rounded-md border border-border px-1.5 text-xs text-muted-foreground", className)}>
       {icon === undefined ? null : <Icon name={icon} className="size-3.5 shrink-0" aria-hidden />}
@@ -89,7 +89,7 @@ export function Listbox<T extends string>({
   options: { value: T; label: string; hint?: string }[];
   onChange: (value: T) => void;
   label: string;
-  icon?: string;
+  icon?: IconName;
 }) {
   const [open, setOpen] = useState(false);
   const current = options.find((option) => option.value === value);
@@ -152,7 +152,7 @@ export function Tabs<T extends string>({ value, tabs, onChange, className }: { v
   );
 }
 
-export function EmptyState({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {
+export function EmptyState({ icon, title, children }: { icon: IconName; title: string; children?: ReactNode }) {
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
       <Icon name={icon} className="size-6 text-muted-foreground" aria-hidden />

@@ -18,5 +18,5 @@ registry (https://github.com/get-bb/bb), built on shadcn/ui
 (https://ui.shadcn.com), both under the MIT License. components/ui/popover.tsx
 is added here in the same style, on Radix UI (MIT).
 
-The factory icon (assets/factory.svg) is from Lucide (https://lucide.dev),
-licensed under the ISC License.
+The factory icon (assets/factory.svg) and the icon artwork in src/ui/icons.ts
+are from Lucide (https://lucide.dev), licensed under the ISC License.
