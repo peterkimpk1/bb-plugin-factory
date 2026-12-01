@@ -13,7 +13,8 @@ It adds a **Factory** panel with three pages:
   a parent thread), when it started, the project and machine, its status and
   its pull request. A standing coordinator, such as the merge queue thread,
   heads a group of its work items.
-- **Run page**: BB's own thread view beside a timeline. The timeline has four
+- **Run page**: a run's timeline; **Open thread** shows an agent's
+  conversation in BB's own thread view, beside the panel. The timeline has four
   columns (Lead, Build, Review, Qualify and merge), with turns and
   verification commands as blocks over time. Idle gaps collapse into a band
   that names the wait. Tabs: Timeline, Agents, Artifacts, Metadata. It shows
@@ -31,7 +32,7 @@ the command formats.
 | --- | --- |
 | `server.ts` | The background service (reads and index rebuilds), schedules, settings, RPC handlers that only read its result |
 | `host.ts` | Host entry that runs the configured per-project command in the checkout |
-| `app.tsx` | Nav panel; wires the pages to BB's RPC, realtime, navigation and `ThreadChat` |
+| `app.tsx` | Nav panel; wires the pages to BB's RPC, realtime and navigation |
 | `src/events.ts` | Slims raw thread events and derives turns, requests, questions and usage limits |
 | `src/runs.ts` | Run grouping, starters, run status |
 | `src/columns.ts` | `columnFor`: the one function that picks an agent's column |

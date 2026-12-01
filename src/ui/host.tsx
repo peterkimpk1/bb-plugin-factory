@@ -1,7 +1,7 @@
 // What the pages need from their surroundings. In BB, app.tsx supplies the
-// plugin RPC, realtime signals, navigation and BB's own ThreadChat. The demo
+// plugin RPC, realtime signals and navigation. The demo
 // supplies the same from a synthetic fixture, so it renders these same pages.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentType } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
 
 export type Route = { page: "runs" } | { page: "run"; rootId: string; threadId: string | null } | { page: "dashboard"; projectId: string | null };
@@ -14,8 +14,6 @@ export type FactoryHost = {
   dashboardRefresh(projectId: string): Promise<DashboardView>;
   /** Calls `handler` whenever the index or a command result changes. */
   useChanged(handler: () => void): void;
-  /** BB's thread view for one thread: the conversation stays BB's own. */
-  ThreadView: ComponentType<{ threadId: string }>;
   go(route: Route): void;
   openUrl(url: string): void;
   openThread(threadId: string): void;
