@@ -180,7 +180,12 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const blocked = taskKey !== null && index.snapshot.blockedKeys.has(taskKey);
   const coordinatorId = index.coordinatorOf.get(rootId);
   const coordinator = coordinatorId === undefined ? undefined : index.byId.get(coordinatorId);
-  const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked });
+  // A work item is one job for its coordinator, so its child ending cleanly ends
+  // the item. A run's lead going idle does not: that is how a blocked run waits.
+  const prOpen = pr !== null && (pr.state === "open" || pr.state === "draft");
+  const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
+  const finished = pr?.state === "merged" || itemEnded;
+  const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
   const reason: Record<typeof status, string | null> = {
     waiting,
     running: !working && queued ? `PR #${pr.number} is queued for merge` : stage === null ? null : `Now in ${COLUMN_LABELS[stage]}`,

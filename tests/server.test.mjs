@@ -89,6 +89,11 @@ const TASKS = [
   { id: "task_3500", key: "NM-3500", title: "Fix the login copy", status: "in_progress", parentTaskId: null, createdAt: at(5 * HOUR), updatedAt: at(HOUR), labelIds: ["lbl_blocked"] },
 ];
 
+/** `tasks.listTasks` on a task list: every label asked for, and one of the statuses when given. */
+function listedTasks(tasks, input) {
+  return tasks.filter((task) => (input.labelIds ?? []).every((label) => task.labelIds.includes(label)) && (input.statuses === undefined || input.statuses.includes(task.status)));
+}
+
 function pluginRpc({ pluginId, method, input }) {
   const key = `${pluginId}.${method}`;
   switch (key) {
@@ -109,7 +114,7 @@ function pluginRpc({ pluginId, method, input }) {
     case "tasks.listLabels":
       return { labels: [{ id: "lbl_decision", name: "decision" }, { id: "lbl_blocked", name: "blocked" }] };
     case "tasks.listTasks":
-      return { tasks: TASKS.filter((task) => (input.labelIds ?? []).every((label) => task.labelIds.includes(label))), nextCursor: null };
+      return { tasks: listedTasks(TASKS, input), nextCursor: null };
     case "tasks.getTaskByKey":
       return { task: TASKS.find((task) => task.key === input.taskKey) ?? null };
     case "tasks.getTask":
@@ -475,15 +480,15 @@ test("a Trail batch that fails is halved to the thread it fails on, which later 
 
 const DAY = 24 * HOUR;
 /** The coordinator, a child of the Chief desk, and 160 work items over four weeks, some with a reviewer below. */
-function coordinatorWorld() {
+function coordinatorWorld({ lastTurn = () => "completed" } = {}) {
   const coordinator = bbThread("thr_coordinat0r", { parentThreadId: "thr_desk000001", title: "Coordinate the merge queue (NM-1788)", status: "active", createdAt: now - 28 * DAY, updatedAt: now - MIN });
   const threads = [bbThread("thr_desk000001", { title: "Chief" }), coordinator];
   const events = new Map();
   let counter = 0;
-  const turnEvents = (startAt, minutes, initiator) => [
+  const turnEvents = (startAt, minutes, initiator, status = "completed") => [
     { seq: String(++counter), type: "client/turn/requested", createdAt: startAt, data: { initiator, source: "tell", input: [{ type: "text", text: "go" }], execution: { model: "claude-opus-5-5", reasoningLevel: "high" } } },
     { seq: String(++counter), type: "turn/started", createdAt: startAt + 1000, data: {} },
-    { seq: String(++counter), type: "turn/completed", createdAt: startAt + minutes * MIN, data: { status: "completed" } },
+    { seq: String(++counter), type: "turn/completed", createdAt: startAt + minutes * MIN, data: { status } },
   ];
   // The coordinator works every two hours for four weeks, then every three
   // minutes on its last, busy day: more turns in one day than a page draws.
@@ -494,7 +499,7 @@ function coordinatorWorld() {
     const createdAt = now - 28 * DAY + Math.round(item * ((27.5 * DAY) / 160));
     const id = `thr_item${String(item).padStart(6, "0")}`;
     threads.push(bbThread(id, { parentThreadId: coordinator.id, title: `Qualify PR ${3600 + item} for NM-${2000 + item}`, createdAt, updatedAt: createdAt + 3 * HOUR, environmentId: `env_${id}` }));
-    events.set(id, [0, 1, 2].flatMap((turn) => turnEvents(createdAt + turn * HOUR, 25, "agent")));
+    events.set(id, [0, 1, 2].flatMap((turn) => turnEvents(createdAt + turn * HOUR, 25, "agent", turn === 2 ? lastTurn(item) : "completed")));
     if (item % 4 === 0) {
       const reviewer = `thr_rev${String(item).padStart(7, "0")}`;
       threads.push(bbThread(reviewer, { parentThreadId: id, title: `Review PR ${3600 + item}`, createdAt: createdAt + 2 * HOUR, updatedAt: createdAt + 3 * HOUR }));
@@ -563,5 +568,67 @@ test("a standing coordinator lists its children as work items, and its run page 
   const item = await harness.callRpc("run_detail", { rootId: "thr_item000000" });
   assert.equal(item.summary.partOf.rootId, "thr_coordinat0r");
   assert.deepEqual(item.agents.map((agent) => agent.threadId), ["thr_item000000", "thr_rev0000000"]);
+  await harness.dispose();
+});
+
+test("a work item's own state wins over its task's blocked label", async () => {
+  // The six newest items, recent enough for their pull requests to be read.
+  // Each one's task carries `blocked`; the last two tasks are done and canceled.
+  const ITEM = { merged: 154, draft: 155, ended: 156, interrupted: 157, done: 158, canceled: 159 };
+  const id = (item) => `thr_item${String(item).padStart(6, "0")}`;
+  const world = coordinatorWorld({ lastTurn: (item) => (item === ITEM.interrupted ? "interrupted" : "completed") });
+  const tasks = Object.values(ITEM).map((item) => ({
+    id: `task_${2000 + item}`,
+    key: `NM-${2000 + item}`,
+    title: `Task ${2000 + item}`,
+    status: item === ITEM.done ? "done" : item === ITEM.canceled ? "canceled" : "in_progress",
+    parentTaskId: null,
+    createdAt: at(30 * 24 * HOUR),
+    updatedAt: at(HOUR),
+    labelIds: ["lbl_blocked"],
+  }));
+  const prs = new Map([
+    [`env_${id(ITEM.merged)}`, { number: 3754, state: "merged" }],
+    [`env_${id(ITEM.draft)}`, { number: 3755, state: "draft" }],
+    [`env_${id(ITEM.done)}`, { number: 3758, state: "open" }],
+  ]);
+  world.pluginRpc = (call) => {
+    const { pluginId, method, input } = call;
+    switch (`${pluginId}.${method}`) {
+      case "tasks.listTasks":
+        return { tasks: listedTasks(tasks, input), nextCursor: null };
+      case "tasks.getTaskByKey":
+        return { task: tasks.find((task) => task.key === input.taskKey) ?? null };
+      case "bb--github-pr-status.pullRequests":
+        return Object.fromEntries(
+          input.keys.map((key) => {
+            const pr = prs.get(key);
+            return [key, pr === undefined ? { outcome: "none" } : { outcome: "available", pullRequest: { ...pr, title: `PR ${pr.number}`, url: `https://github.com/example/factory/pull/${pr.number}`, inMergeQueue: false } }];
+          }),
+        );
+      default:
+        return pluginRpc(call);
+    }
+  };
+  const { harness, hostCalls } = await start({}, { eventPagesPerPass: 10_000 }, world);
+  await indexOnce(harness);
+
+  const { runs } = await harness.callRpc("runs_list", null);
+  const run = (item) => runs.find((entry) => entry.rootId === id(item));
+  assert.equal(run(ITEM.merged).status, "complete", "finished: its pull request merged");
+  assert.equal(run(ITEM.merged).statusReason, "PR #3754 merged");
+  assert.equal(run(ITEM.ended).status, "complete", "finished: its child ended its last turn with no pull request open");
+  assert.equal(run(ITEM.done).status, "complete", "finished: its task is done");
+  assert.equal(run(ITEM.canceled).status, "complete", "finished: its task is canceled");
+  assert.equal(run(ITEM.draft).status, "blocked", "unfinished: its pull request is still a draft");
+  assert.equal(run(ITEM.draft).statusReason, `NM-${2000 + ITEM.draft} is labelled blocked`);
+  assert.equal(run(ITEM.interrupted).status, "blocked", "unfinished: its last turn was interrupted");
+
+  // The Runs list's Blocked count is the unfinished items only, and the run page agrees.
+  const items = runs.filter((entry) => entry.partOf?.rootId === "thr_coordinat0r");
+  assert.deepEqual(items.filter((entry) => entry.status === "blocked").map((entry) => entry.rootId).sort(), [id(ITEM.draft), id(ITEM.interrupted)]);
+  assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.ended) })).summary.status, "complete");
+  assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.interrupted) })).summary.status, "blocked");
+  assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });
