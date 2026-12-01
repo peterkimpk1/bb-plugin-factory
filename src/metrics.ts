@@ -123,25 +123,81 @@ export function parseMetrics(stdout: string): MetricsParse {
 export type HostReport = { hostId: string; hostLabel: string; metrics: Metrics };
 
 /**
- * Where the dashboard takes BB activity (runs started, your turns, turns per
- * merged PR, kickoff cycle times, runs by seat) for the report on screen.
- * The BB server host reports it for every host's threads, so it is taken
- * whole from one report whose `bbActivity` is complete and never summed
- * across hosts. A report that marks it unavailable has zeros there, which
- * are never drawn.
+ * Where the dashboard takes a section that covers the whole repository or all
+ * of BB, so that any one complete report holds all of it:
+ * - `pullRequests`: PRs opened and merged, PR to ready, ready to merge.
+ * - `bbActivity`: runs started, your turns, turns per merged PR, the kickoff
+ *   cycle times and runs by seat. Only the BB server host reports it.
+ *
+ * The report on screen is used when it has the section complete. Otherwise
+ * the section comes whole from the newest report that has it complete, and is
+ * never summed across hosts. A report that marks a section unavailable holds
+ * zeros there, which are never drawn.
  */
-export type BbActivitySource =
+export type WholeSection = "pullRequests" | "bbActivity";
+export type SectionSource =
   | { kind: "own" }
   | { kind: "host"; hostLabel: string; metrics: Metrics }
   | { kind: "unavailable"; notes: string[] };
 
-export function bbActivitySource(shown: HostReport, reports: readonly HostReport[]): BbActivitySource {
-  if (shown.metrics.coverage.bbActivity === "complete") return { kind: "own" };
-  const complete = reports
-    .filter((report) => report.hostId !== shown.hostId && report.metrics.coverage.bbActivity === "complete")
-    .sort((a, b) => Date.parse(b.metrics.generatedAt) - Date.parse(a.metrics.generatedAt));
-  const source = complete[0];
+export function sectionSource(section: WholeSection, shown: HostReport, reports: readonly HostReport[]): SectionSource {
+  if (shown.metrics.coverage[section] === "complete") return { kind: "own" };
+  const source = reports
+    .filter((report) => report.hostId !== shown.hostId && report.metrics.coverage[section] === "complete")
+    .sort((a, b) => Date.parse(b.metrics.generatedAt) - Date.parse(a.metrics.generatedAt))[0];
   if (source !== undefined) return { kind: "host", hostLabel: source.hostLabel, metrics: source.metrics };
-  const notes = [...new Set([shown, ...reports].flatMap((report) => report.metrics.coverageNotes))];
-  return { kind: "unavailable", notes };
+  return { kind: "unavailable", notes: notesOf([shown, ...reports]) };
+}
+
+/**
+ * Verification receipts are host-local, so the section is each host's own:
+ * the total adds up only the hosts that report it complete, and names the
+ * hosts that do not, with their notes. With none complete it is unavailable.
+ */
+export type VerificationRow = Metrics["verificationByRequirement"][number] & { hostLabel: string };
+export type VerificationSource = {
+  /** Hosts whose verification is in the total. */
+  hosts: string[];
+  /** Hosts that report verification unavailable. */
+  missing: { hostLabel: string; notes: string[] }[];
+  days: string[];
+  series: { passed: number; failed: number }[];
+  /** One row per requirement and host. */
+  rows: VerificationRow[];
+};
+
+export function verificationSource(reports: readonly HostReport[]): VerificationSource {
+  const complete = reports.filter((report) => report.metrics.coverage.verification === "complete");
+  const missing = reports
+    .filter((report) => report.metrics.coverage.verification !== "complete")
+    .map((report) => ({ hostLabel: report.hostLabel, notes: notesOf([report]) }));
+  const days = [...new Set(complete.flatMap((report) => report.metrics.series.days))].sort();
+  const series = days.map((day) => {
+    let passed = 0;
+    let failed = 0;
+    for (const report of complete) {
+      const index = report.metrics.series.days.indexOf(day);
+      const value = index === -1 ? undefined : report.metrics.series.verification[index];
+      passed += value?.passed ?? 0;
+      failed += value?.failed ?? 0;
+    }
+    return { passed, failed };
+  });
+  const rows = complete.flatMap((report) => report.metrics.verificationByRequirement.map((row) => ({ ...row, hostLabel: report.hostLabel })));
+  return { hosts: complete.map((report) => report.hostLabel), missing, days, series, rows };
+}
+
+/** Every section's source for the report on screen. */
+export type DashboardSources = { pullRequests: SectionSource; bbActivity: SectionSource; verification: VerificationSource };
+export function dashboardSources(shown: HostReport, reports: readonly HostReport[]): DashboardSources {
+  const all = reports.some((report) => report.hostId === shown.hostId) ? reports : [shown, ...reports];
+  return {
+    pullRequests: sectionSource("pullRequests", shown, all),
+    bbActivity: sectionSource("bbActivity", shown, all),
+    verification: verificationSource(all),
+  };
+}
+
+function notesOf(reports: readonly HostReport[]): string[] {
+  return [...new Set(reports.flatMap((report) => report.metrics.coverageNotes))];
 }

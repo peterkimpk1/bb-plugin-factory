@@ -338,6 +338,7 @@ const METRICS_COMMAND = METRICS_COMMAND_EXAMPLE;
 const metricsOutput = JSON.stringify(metricsFixture);
 // The MacBook Pro is not the BB server host: its report marks BB activity
 // unavailable and holds zeros there, so the Dashboard shows the Mac mini's.
+// Verification is host-local, so its own (smaller) numbers add to the total.
 const NO_CYCLE = { medianMs: null, p75Ms: null, n: null };
 const partialOutput = JSON.stringify({
   ...metricsFixture,
@@ -345,7 +346,11 @@ const partialOutput = JSON.stringify({
     ...metricsFixture.series,
     runsStarted: metricsFixture.series.days.map(() => 0),
     humanTurns: metricsFixture.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 })),
+    verification: metricsFixture.series.verification.map((day) => ({ passed: Math.round(day.passed * 0.3), failed: Math.round(day.failed * 0.5) })),
   },
+  verificationByRequirement: metricsFixture.verificationByRequirement
+    .filter((row) => row.requirement !== "database")
+    .map((row) => ({ ...row, runs: Math.round(row.runs * 0.3), failed: Math.round(row.failed * 0.5), leaseWaitMedianMs: null })),
   totals: { ...metricsFixture.totals, humanTurnsPerMergedPr: null },
   cycleTime: { ...metricsFixture.cycleTime, kickoffToPr: NO_CYCLE, kickoffToMerge: NO_CYCLE },
   runsBySeat: [],
