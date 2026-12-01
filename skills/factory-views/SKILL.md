@@ -87,13 +87,20 @@ function reads the thread's title words, task labels, Trail step and depth.
     `src/metrics.ts`), and nothing else. Run an npm script with
     `npm run --silent`: without it npm prints its banner first, and the
     Dashboard says so.
-  - BB activity (runs started, your turns, turns per merged PR, the kickoff
-    cycle times, runs by seat) is reported only by the BB server host and
-    covers every host's threads. A report whose `coverage.bbActivity` is
-    `unavailable` sends zeros there. The Dashboard never draws those zeros
-    or sums BB activity across hosts. It shows the server host's numbers
-    marked "Reported by <host>", or "Unavailable" with the report's note
-    when no host has them. A report without `coverage` is complete.
+  - A report marks each section complete or `unavailable` in `coverage`,
+    and sends zeros for an unavailable one. The Dashboard never draws those
+    zeros. A report without `coverage` is complete.
+    - Pull requests (counts, PR to ready, ready to merge) are
+      repository-wide, and BB activity (runs started, your turns, turns per
+      merged PR, the kickoff cycle times, runs by seat) is reported only by
+      the BB server host. Each comes whole from one report that has it
+      complete, marked "Reported by <host>" when that is another machine's.
+      Neither is summed across hosts.
+    - Verification is host-local. The Dashboard totals the hosts that
+      report it complete, lists each host's rows by requirement, and names
+      the hosts missing from the total with their notes.
+    - A section that no host reports in full reads "Unavailable", with the
+      reports' notes.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "./icon";
 import { cn } from "@/lib/utils";
 import sampleDocument from "../fixtures/metrics-v1.json";
-import { bbActivitySource, METRICS_COMMAND_EXAMPLE, parseMetrics, type BbActivitySource, type CycleStat, type HostReport, type Metrics } from "../metrics";
+import { dashboardSources, METRICS_COMMAND_EXAMPLE, parseMetrics, type CycleStat, type DashboardSources, type HostReport, type Metrics, type SectionSource, type VerificationSource } from "../metrics";
 import type { CommandState, DashboardView } from "../contract";
 import { LineChart, Legend, SeriesTable, StackedBars, type Series } from "./charts";
 import { ago, compactDuration, dateTime, plural, shortDay } from "./format";
@@ -118,7 +118,7 @@ export function DashboardPage({ projectId }: { projectId: string | null }) {
 
 function Productivity({ data, state, view }: { data: DashboardView; state: CommandState | null; view: View }) {
   const parsed = useMemo(() => (state?.output == null ? null : parseMetrics(state.output)), [state?.output]);
-  // Every machine's last good report, so BB activity can come from the one host that reports it.
+  // Every machine's last good report: a section one report leaves out comes from another that has it.
   const reports = useMemo(
     () =>
       data.hosts.flatMap((entry): HostReport[] => {
@@ -141,7 +141,7 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
             </p>
           </div>
         </div>
-        {SAMPLE.ok ? <MetricsView metrics={SAMPLE.metrics} activity={{ kind: "own" }} view={view} error={null} command={null} /> : null}
+        {SAMPLE.ok ? <MetricsView metrics={SAMPLE.metrics} sources={SAMPLE_SOURCES!} view={view} error={null} command={null} /> : null}
       </div>
     );
   }
@@ -153,26 +153,61 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
       </EmptyState>
     );
   }
-  const activity = bbActivitySource({ hostId: state?.hostId ?? "", hostLabel: state?.hostLabel ?? "", metrics: parsed.metrics }, reports);
-  return <MetricsView metrics={parsed.metrics} activity={activity} view={view} error={state?.error ?? null} command={data.command} />;
+  const sources = dashboardSources({ hostId: state?.hostId ?? "", hostLabel: state?.hostLabel ?? "", metrics: parsed.metrics }, reports);
+  return <MetricsView metrics={parsed.metrics} sources={sources} view={view} error={state?.error ?? null} command={data.command} />;
 }
 
 /** The contract's example document, shown (and labelled) until a project has a metrics command. */
 const SAMPLE = parseMetrics(JSON.stringify(sampleDocument));
+const SAMPLE_SOURCES = SAMPLE.ok ? dashboardSources({ hostId: "sample", hostLabel: "Sample", metrics: SAMPLE.metrics }, []) : null;
 
 const NO_STAT: CycleStat = { medianMs: null, p75Ms: null, n: null };
 
-function MetricsView({ metrics, activity, view, error, command }: { metrics: Metrics; activity: BbActivitySource; view: View; error: string | null; command: string | null }) {
-  const { days } = metrics.series;
-  // BB activity comes whole from one report: this one, or the BB server host's. Never zeros from a partial report.
-  const bb = activity.kind === "own" ? metrics : activity.kind === "host" ? activity.metrics : null;
-  const reportedBy = activity.kind === "host" ? `Reported by ${activity.hostLabel}` : null;
-  const bbDays = bb?.series.days ?? [];
-  const bbWindow = bbDays.length === 0 ? "" : `${shortDay(bbDays[0]!)} – ${shortDay(bbDays.at(-1)!)}`;
+/** The section's numbers: this report's own, another host's whole report, or null when no host has them. */
+function sectionMetrics(source: SectionSource, own: Metrics): Metrics | null {
+  return source.kind === "own" ? own : source.kind === "host" ? source.metrics : null;
+}
+function reportedBy(source: SectionSource): string | null {
+  return source.kind === "host" ? `Reported by ${source.hostLabel}` : null;
+}
+function windowOf(days: readonly string[]): string {
+  return days.length === 0 ? "" : `${shortDay(days[0]!)} – ${shortDay(days.at(-1)!)}`;
+}
+function listOf(names: readonly string[]): string {
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+/** Which hosts the verification total covers, and which are missing from it. */
+function verificationNote(source: VerificationSource): string | null {
+  if (source.hosts.length === 0) return null;
+  if (source.missing.length === 0) return source.hosts.length > 1 ? `Total of ${listOf(source.hosts)}` : null;
+  return `${listOf(source.hosts)} only; ${listOf(source.missing.map((entry) => entry.hostLabel))} unavailable`;
+}
+
+function MetricsView({ metrics, sources, view, error, command }: { metrics: Metrics; sources: DashboardSources; view: View; error: string | null; command: string | null }) {
+  // Each section comes whole from one report that has it complete, or (verification) from the hosts that do.
+  // A section a report marks unavailable holds zeros, which are never drawn.
+  const pr = sectionMetrics(sources.pullRequests, metrics);
+  const prNote = reportedBy(sources.pullRequests);
+  const bb = sectionMetrics(sources.bbActivity, metrics);
+  const bbNote = reportedBy(sources.bbActivity);
+  const checks = sources.verification;
+  const checksNote = verificationNote(checks);
+  const nowhere = [
+    sources.pullRequests.kind === "unavailable" ? "pull requests" : null,
+    sources.bbActivity.kind === "unavailable" ? "BB activity" : null,
+    checks.hosts.length === 0 ? "verification" : null,
+  ].filter((name): name is string => name !== null);
+  const nowhereNotes = [
+    ...new Set([
+      ...(sources.pullRequests.kind === "unavailable" ? sources.pullRequests.notes : []),
+      ...(sources.bbActivity.kind === "unavailable" ? sources.bbActivity.notes : []),
+      ...(checks.hosts.length === 0 ? checks.missing.flatMap((entry) => entry.notes) : []),
+    ]),
+  ];
   const runsStarted = bb === null ? null : bb.series.runsStarted.reduce((sum, value) => sum + value, 0);
   const prs: Series[] = [
-    { key: "opened", label: "Opened", color: "var(--s1)", values: metrics.series.prsOpened },
-    { key: "merged", label: "Merged", color: "var(--s2)", values: metrics.series.prsMerged },
+    { key: "opened", label: "Opened", color: "var(--s1)", values: pr?.series.prsOpened ?? [] },
+    { key: "merged", label: "Merged", color: "var(--s2)", values: pr?.series.prsMerged ?? [] },
   ];
   const turns: Series[] = (["start", "steer", "recover", "review"] as const).map((kind, index) => ({
     key: kind,
@@ -181,11 +216,13 @@ function MetricsView({ metrics, activity, view, error, command }: { metrics: Met
     values: (bb?.series.humanTurns ?? []).map((day) => day[kind]),
   }));
   const verification: Series[] = [
-    { key: "passed", label: "Passed", color: "var(--good)", values: metrics.series.verification.map((day) => day.passed) },
-    { key: "failed", label: "Failed", color: "var(--critical)", values: metrics.series.verification.map((day) => day.failed) },
+    { key: "passed", label: "Passed", color: "var(--good)", values: checks.series.map((day) => day.passed) },
+    { key: "failed", label: "Failed", color: "var(--critical)", values: checks.series.map((day) => day.failed) },
   ];
   const runs: Series[] = [{ key: "runs", label: "Runs started", color: "var(--s1)", values: bb?.series.runsStarted ?? [] }];
-  const windowText = days.length === 0 ? "" : `${shortDay(days[0]!)} – ${shortDay(days.at(-1)!)}`;
+  const days = metrics.series.days;
+  const byHost = checks.hosts.length > 1;
+  const checkRows = [...checks.rows].sort((a, b) => a.requirement.localeCompare(b.requirement) || a.hostLabel.localeCompare(b.hostLabel));
 
   return (
     <div className="space-y-4">
@@ -195,92 +232,105 @@ function MetricsView({ metrics, activity, view, error, command }: { metrics: Met
           The last run failed ({error}). Showing the last good result.
         </p>
       )}
-      {activity.kind === "unavailable" ? (
+      {nowhere.length === 0 ? null : (
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Icon name="CloudOff" className="mt-px size-3.5 shrink-0" aria-hidden />
           <span>
-            BB activity is unavailable: no machine reported it in full.
-            {activity.notes.length === 0 ? "" : ` ${activity.notes.join(" ")}`}
+            No machine reported {listOf(nowhere)} in full, so {nowhere.length === 1 ? "it reads" : "they read"} unavailable.
+            {nowhereNotes.length === 0 ? "" : ` ${nowhereNotes.join(" ")}`}
           </span>
         </p>
-      ) : null}
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="PRs opened" value={String(metrics.totals.prsOpened)} note={windowText} />
-        <Stat label="PRs merged" value={String(metrics.totals.prsMerged)} note={windowText} />
+        <Stat label="PRs opened" value={pr === null ? "–" : String(pr.totals.prsOpened)} note={pr === null ? "Unavailable" : (prNote ?? windowOf(pr.series.days))} />
+        <Stat label="PRs merged" value={pr === null ? "–" : String(pr.totals.prsMerged)} note={pr === null ? "Unavailable" : (prNote ?? windowOf(pr.series.days))} />
         <Stat
           label="Your turns per merged PR"
           value={bb?.totals.humanTurnsPerMergedPr == null ? "–" : bb.totals.humanTurnsPerMergedPr.toFixed(1)}
-          note={bb === null ? "Unavailable" : (reportedBy ?? "Starts, steers, recoveries and reviews")}
+          note={bb === null ? "Unavailable" : (bbNote ?? "Starts, steers, recoveries and reviews")}
         />
-        <Stat label="Runs started" value={runsStarted === null ? "–" : String(runsStarted)} note={bb === null ? "Unavailable" : (reportedBy ?? bbWindow)} />
+        <Stat label="Runs started" value={runsStarted === null ? "–" : String(runsStarted)} note={bb === null ? "Unavailable" : (bbNote ?? windowOf(bb.series.days))} />
       </div>
 
       <Card title="Median cycle time">
         <div className="grid grid-cols-2 divide-border lg:grid-cols-4 lg:divide-x">
-          <Cycle label="Kickoff to PR" stat={bb?.cycleTime.kickoffToPr ?? NO_STAT} note={bb === null ? "Unavailable" : reportedBy} />
-          <Cycle label="PR to ready" stat={metrics.cycleTime.prToReady} note={null} />
-          <Cycle label="Ready to merge" stat={metrics.cycleTime.readyToMerge} note={null} />
-          <Cycle label="Kickoff to merge" stat={bb?.cycleTime.kickoffToMerge ?? NO_STAT} note={bb === null ? "Unavailable" : reportedBy} />
+          <Cycle label="Kickoff to PR" stat={bb?.cycleTime.kickoffToPr ?? NO_STAT} note={bb === null ? "Unavailable" : bbNote} />
+          <Cycle label="PR to ready" stat={pr?.cycleTime.prToReady ?? NO_STAT} note={pr === null ? "Unavailable" : prNote} />
+          <Cycle label="Ready to merge" stat={pr?.cycleTime.readyToMerge ?? NO_STAT} note={pr === null ? "Unavailable" : prNote} />
+          <Cycle label="Kickoff to merge" stat={bb?.cycleTime.kickoffToMerge ?? NO_STAT} note={bb === null ? "Unavailable" : bbNote} />
         </div>
       </Card>
 
       <div className="grid gap-3 lg:grid-cols-2">
-        <ChartCard title="Pull requests" series={prs} days={days} view={view} kind="line" />
-        <ChartCard title="Your turns by kind" series={turns} days={bbDays} view={view} kind="bars" source={bb === null ? null : reportedBy} unavailable={bb === null} />
-        <ChartCard title="Verification commands" series={verification} days={days} view={view} kind="bars" />
-        <ChartCard title="Runs started" series={runs} days={bbDays} view={view} kind="bars" source={bb === null ? null : reportedBy} unavailable={bb === null} />
+        <ChartCard title="Pull requests" series={prs} days={pr?.series.days ?? []} view={view} kind="line" source={prNote} unavailable={pr === null} />
+        <ChartCard title="Your turns by kind" series={turns} days={bb?.series.days ?? []} view={view} kind="bars" source={bbNote} unavailable={bb === null} />
+        <ChartCard title="Verification commands" series={verification} days={checks.days} view={view} kind="bars" source={checksNote} unavailable={checks.hosts.length === 0} />
+        <ChartCard title="Runs started" series={runs} days={bb?.series.days ?? []} view={view} kind="bars" source={bbNote} unavailable={bb === null} />
       </div>
 
       <div className="grid gap-3 lg:grid-cols-2">
-        <Card title="Verification by requirement">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-xs text-muted-foreground">
-                <th className="py-1 text-left font-normal">Requirement</th>
-                <th className="px-2 py-1 text-right font-normal">Runs</th>
-                <th className="px-2 py-1 text-right font-normal">Failed</th>
-                <th className="px-2 py-1 text-right font-normal">Median</th>
-                <th className="py-1 pl-2 text-right font-normal">Lease wait</th>
-              </tr>
-            </thead>
-            <tbody>
-              {metrics.verificationByRequirement.map((row) => (
-                <tr key={row.requirement} className="border-t border-border">
-                  <td className="py-1.5">
-                    <span className="block">{row.requirement}</span>
-                    <span className="block font-mono text-xs text-muted-foreground">{row.script}</span>
-                  </td>
-                  <td className="px-2 text-right font-mono">{row.runs}</td>
-                  <td className={cn("px-2 text-right font-mono", row.failed > 0 ? "text-destructive" : null)}>{row.failed}</td>
-                  <td className="px-2 text-right font-mono">{compactDuration(row.medianMs)}</td>
-                  <td className="pl-2 text-right font-mono">{compactDuration(row.leaseWaitMedianMs)}</td>
+        <Card title="Verification by requirement" subtitle={checksNote}>
+          {checks.hosts.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Unavailable</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-xs text-muted-foreground">
+                  <th className="py-1 text-left font-normal">Requirement</th>
+                  {byHost ? <th className="px-2 py-1 text-left font-normal">Machine</th> : null}
+                  <th className="px-2 py-1 text-right font-normal">Runs</th>
+                  <th className="px-2 py-1 text-right font-normal">Failed</th>
+                  <th className="px-2 py-1 text-right font-normal">Median</th>
+                  <th className="py-1 pl-2 text-right font-normal">Lease wait</th>
                 </tr>
+              </thead>
+              <tbody>
+                {checkRows.map((row) => (
+                  <tr key={`${row.requirement}-${row.hostLabel}`} className="border-t border-border">
+                    <td className="py-1.5">
+                      <span className="block">{row.requirement}</span>
+                      <span className="block font-mono text-xs text-muted-foreground">{row.script}</span>
+                    </td>
+                    {byHost ? <td className="px-2 text-xs">{row.hostLabel}</td> : null}
+                    <td className="px-2 text-right font-mono">{row.runs}</td>
+                    <td className={cn("px-2 text-right font-mono", row.failed > 0 ? "text-destructive" : null)}>{row.failed}</td>
+                    <td className="px-2 text-right font-mono">{compactDuration(row.medianMs)}</td>
+                    <td className="pl-2 text-right font-mono">{compactDuration(row.leaseWaitMedianMs)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {checks.hosts.length === 0
+            ? null
+            : checks.missing.map((entry) => (
+                <p key={entry.hostLabel} className="mt-2 text-xs text-muted-foreground">
+                  {entry.hostLabel} reported no verification{entry.notes.length === 0 ? "." : `: ${entry.notes.join(" ")}`}
+                </p>
               ))}
-            </tbody>
-          </table>
         </Card>
-        <Card title="Runs by seat" subtitle={reportedBy}>
+        <Card title="Runs by seat" subtitle={bbNote}>
           {bb === null ? (
             <p className="py-6 text-center text-sm text-muted-foreground">Unavailable</p>
           ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-xs text-muted-foreground">
-                <th className="py-1 text-left font-normal">Seat</th>
-                <th className="px-2 py-1 text-left font-normal">Model</th>
-                <th className="py-1 text-right font-normal">Runs</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bb.runsBySeat.map((row) => (
-                <tr key={`${row.seat}-${row.model}`} className="border-t border-border">
-                  <td className="py-1.5">{row.seat}</td>
-                  <td className="px-2 font-mono text-xs">{row.model}</td>
-                  <td className="text-right font-mono">{row.runs}</td>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-xs text-muted-foreground">
+                  <th className="py-1 text-left font-normal">Seat</th>
+                  <th className="px-2 py-1 text-left font-normal">Model</th>
+                  <th className="py-1 text-right font-normal">Runs</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {bb.runsBySeat.map((row) => (
+                  <tr key={`${row.seat}-${row.model}`} className="border-t border-border">
+                    <td className="py-1.5">{row.seat}</td>
+                    <td className="px-2 font-mono text-xs">{row.model}</td>
+                    <td className="text-right font-mono">{row.runs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </Card>
       </div>

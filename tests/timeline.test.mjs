@@ -7,7 +7,7 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { reasonFor, waitSignals, openSignals } = await import("../src/waits.ts");
 const { autoScale, idleGaps, layoutTimeline, stepAt, turnBlock, verificationBlock } = await import("../src/timeline.ts");
 const { parseVerificationRows, receiptSessions } = await import("../src/verification.ts");
-const { METRICS_COMMAND_EXAMPLE, bbActivitySource, parseMetrics } = await import("../src/metrics.ts");
+const { METRICS_COMMAND_EXAMPLE, dashboardSources, parseMetrics } = await import("../src/metrics.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, runDetail, summarize } = await import("../src/view.ts");
 
@@ -196,50 +196,102 @@ test("output that starts with npm's banner gets a hint to run it with --silent",
   assert.doesNotMatch(other.error, /--silent/);
 });
 
-/** A report as a machine that is not the BB server host sends it: BB activity zeroed and flagged. */
-function partialReport(note = "BB activity is reported by the BB server host.") {
+/**
+ * A report with the named sections marked unavailable and zeroed, as a host
+ * that cannot read them sends it, with one note.
+ */
+function reportWithout(sections, note) {
   const draft = JSON.parse(FIXTURE);
-  draft.series.runsStarted = draft.series.days.map(() => 0);
-  draft.series.humanTurns = draft.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 }));
-  draft.totals.humanTurnsPerMergedPr = null;
-  draft.cycleTime.kickoffToPr = { medianMs: null, p75Ms: null, n: null };
-  draft.cycleTime.kickoffToMerge = { medianMs: null, p75Ms: null, n: null };
-  draft.runsBySeat = [];
-  draft.coverage = { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" };
+  const zeros = draft.series.days.map(() => 0);
+  const coverage = { pullRequests: "complete", bbActivity: "complete", verification: "complete" };
+  for (const section of sections) coverage[section] = "unavailable";
+  if (sections.includes("pullRequests")) {
+    draft.series.prsOpened = zeros;
+    draft.series.prsMerged = zeros;
+    draft.totals.prsOpened = 0;
+    draft.totals.prsMerged = 0;
+    draft.cycleTime.prToReady = { medianMs: null, p75Ms: null, n: null };
+    draft.cycleTime.readyToMerge = { medianMs: null, p75Ms: null, n: null };
+  }
+  if (sections.includes("bbActivity")) {
+    draft.series.runsStarted = zeros;
+    draft.series.humanTurns = draft.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 }));
+    draft.totals.humanTurnsPerMergedPr = null;
+    draft.cycleTime.kickoffToPr = { medianMs: null, p75Ms: null, n: null };
+    draft.cycleTime.kickoffToMerge = { medianMs: null, p75Ms: null, n: null };
+    draft.runsBySeat = [];
+  }
+  if (sections.includes("verification")) {
+    draft.series.verification = draft.series.days.map(() => ({ passed: 0, failed: 0 }));
+    draft.verificationByRequirement = [];
+  }
+  draft.coverage = coverage;
   draft.coverageNotes = [note];
   return parseMetrics(JSON.stringify(draft)).metrics;
 }
+const host = (hostId, hostLabel, metrics) => ({ hostId, hostLabel, metrics });
 
-test("a partial host's BB activity comes from the host that reports it, never its zeros or a sum", () => {
-  const full = parseMetrics(FIXTURE).metrics;
-  assert.deepEqual(full.coverage, { pullRequests: "complete", bbActivity: "complete", verification: "complete" }, "a document without coverage is complete");
-  const partial = partialReport();
-  assert.equal(partial.coverage.bbActivity, "unavailable");
-
-  const mbp = { hostId: "host_mbp", hostLabel: "MacBook Pro", metrics: partial };
-  const mini = { hostId: "host_mini", hostLabel: "Mac mini", metrics: full };
-  // The partial host on screen: BB activity is the server host's report, whole.
-  const source = bbActivitySource(mbp, [mbp, mini]);
-  assert.equal(source.kind, "host");
-  assert.equal(source.hostLabel, "Mac mini");
-  assert.equal(source.metrics, full, "taken from one report, not summed with the partial one");
-  assert.deepEqual(source.metrics.series.runsStarted, full.series.runsStarted);
-  // The server host on screen uses its own.
-  assert.deepEqual(bbActivitySource(mini, [mbp, mini]), { kind: "own" });
-
-  // No host reports it in full: unavailable, with every report's note.
-  const failed = { hostId: "host_mini", hostLabel: "Mac mini", metrics: partialReport("BB activity could not be read: HTTP 503.") };
-  const none = bbActivitySource(mbp, [mbp, failed]);
-  assert.equal(none.kind, "unavailable");
-  assert.deepEqual(none.notes, ["BB activity is reported by the BB server host.", "BB activity could not be read: HTTP 503."]);
-  // An unknown coverage value is never read as complete.
+test("a document without coverage is complete, and an unknown coverage value is unavailable", () => {
+  assert.deepEqual(parseMetrics(FIXTURE).metrics.coverage, { pullRequests: "complete", bbActivity: "complete", verification: "complete" });
   const odd = JSON.parse(FIXTURE);
   odd.coverage = { bbActivity: "partial" };
-  const parsedOdd = parseMetrics(JSON.stringify(odd)).metrics;
-  assert.equal(parsedOdd.coverage.bbActivity, "unavailable");
-  assert.equal(parsedOdd.coverage.pullRequests, "complete");
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" });
   odd.coverage = "partial";
-  assert.equal(parseMetrics(JSON.stringify(odd)).metrics.coverage.bbActivity, "unavailable");
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "unavailable", bbActivity: "unavailable", verification: "unavailable" });
+});
+
+for (const section of ["pullRequests", "bbActivity"]) {
+  test(`${section}: one host unavailable takes the complete host's report whole; every host unavailable reads unavailable`, () => {
+    const full = parseMetrics(FIXTURE).metrics;
+    const mbp = host("host_mbp", "MacBook Pro", reportWithout([section], `${section} is not on this host.`));
+    const mini = host("host_mini", "Mac mini", full);
+
+    // One host unavailable: the section comes from the other report, by reference, never summed with zeros.
+    const fromMbp = dashboardSources(mbp, [mbp, mini])[section];
+    assert.equal(fromMbp.kind, "host");
+    assert.equal(fromMbp.hostLabel, "Mac mini");
+    assert.equal(fromMbp.metrics, full);
+    assert.deepEqual(dashboardSources(mini, [mbp, mini])[section], { kind: "own" });
+    // The other sections stay the report's own.
+    const other = section === "pullRequests" ? "bbActivity" : "pullRequests";
+    assert.deepEqual(dashboardSources(mbp, [mbp, mini])[other], { kind: "own" });
+
+    // Every host unavailable: no numbers, and every report's note.
+    const miniToo = host("host_mini", "Mac mini", reportWithout([section], `${section} could not be read: HTTP 503.`));
+    const none = dashboardSources(mbp, [mbp, miniToo])[section];
+    assert.equal(none.kind, "unavailable");
+    assert.deepEqual(none.notes, [`${section} is not on this host.`, `${section} could not be read: HTTP 503.`]);
+  });
+}
+
+test("verification: totals only the hosts that report it complete, names the missing ones, and is unavailable when none do", () => {
+  const full = parseMetrics(FIXTURE).metrics;
+  const mini = host("host_mini", "Mac mini", full);
+  const mbpFull = host("host_mbp", "MacBook Pro", full);
+  const mbpMissing = host("host_mbp", "MacBook Pro", reportWithout(["verification"], "Receipts could not be read."));
+
+  // Both complete: the series is the sum of the two hosts, and the table lists each host's rows.
+  const both = dashboardSources(mini, [mini, mbpFull]).verification;
+  assert.deepEqual(both.hosts, ["Mac mini", "MacBook Pro"]);
+  assert.deepEqual(both.missing, []);
+  assert.deepEqual(both.days, full.series.days);
+  assert.deepEqual(both.series, full.series.verification.map((day) => ({ passed: day.passed * 2, failed: day.failed * 2 })));
+  assert.equal(both.rows.length, full.verificationByRequirement.length * 2);
+
+  // One host unavailable: its zeros are left out of the total, and it is named with its note.
+  const one = dashboardSources(mbpMissing, [mbpMissing, mini]).verification;
+  assert.deepEqual(one.hosts, ["Mac mini"]);
+  assert.deepEqual(one.missing, [{ hostLabel: "MacBook Pro", notes: ["Receipts could not be read."] }]);
+  assert.deepEqual(one.series, full.series.verification);
+  assert.ok(one.rows.every((row) => row.hostLabel === "Mac mini"));
+
+  // Every host unavailable: nothing to total, and both hosts named.
+  const miniMissing = host("host_mini", "Mac mini", reportWithout(["verification"], "The receipt store is locked."));
+  const none = dashboardSources(mbpMissing, [mbpMissing, miniMissing]).verification;
+  assert.deepEqual(none.hosts, []);
+  assert.deepEqual(none.series, []);
+  assert.deepEqual(none.rows, []);
+  assert.deepEqual(none.missing.map((entry) => entry.hostLabel), ["MacBook Pro", "Mac mini"]);
 });
 
 // ---------- runs, end to end from events ----------
