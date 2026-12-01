@@ -1,0 +1,90 @@
+---
+name: factory-views
+description: Read the Factory panel (Runs, run page, Dashboard) and configure its per-project commands. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what the Factory dashboard shows, or how to set the Factory plugin's metrics or verification command.
+---
+
+# Factory views
+
+Factory is a read-only BB plugin. It adds a **Factory** panel with three pages:
+
+- **Runs**: one row per run. A run is a root thread plus all its descendants.
+  Each row shows who started it, when, where it runs, its status and its
+  pull request. Filters: Mine, Waiting on you, Running, Blocked, Failed,
+  Complete.
+- **Run page**: BB's own thread view on the left. On the right are four tabs:
+  - Timeline: columns Lead, Build, Review, Qualify and merge.
+  - Agents.
+  - Artifacts: pull requests, verification receipts and task screenshots.
+  - Metadata.
+- **Dashboard**: renders the JSON printed by the project's metrics command.
+  It computes no metric itself.
+
+## What it never does
+
+It spawns no thread, sends no message and posts no review. It merges
+nothing, edits no task and adds no scheduled agent turn. Every BB SDK and
+plugin RPC call it makes is a read; `tests/server.test.mjs` asserts this.
+The only process it starts is a command you set in its settings (below).
+
+## How a run gets its status
+
+Status checks run in this order; the first match wins:
+
+1. **Waiting on you**: an open question, a Trail gate or an open `decision`
+   task under the run's task.
+2. **Running**: any thread in the run is working.
+3. **Failed**: the root thread errored or its last turn failed.
+4. **Blocked**: the run's task has the `blocked` label.
+5. **Complete**: none of the above.
+
+A thread that is a bot desk's main thread is not a run. Each child of a desk
+starts its own run, and its starter shows as "<Bot> desk".
+
+On the timeline, idle gaps over 15 minutes collapse into one band. The band
+names the reason when one signal covers at least half the gap: a question, a
+Trail gate, a decision task, a usage limit, a lease, or the merge queue.
+
+The column for each agent comes from `columnFor` in `src/columns.ts`. That
+function reads the thread's title words, task labels, Trail step and depth.
+
+## Settings
+
+- **Days of runs to index** (`windowDays`, default 14). Archived threads
+  older than this drop out.
+- **Project commands** (`projectCommands`): a JSON list with one entry per
+  BB project.
+
+  ```json
+  [{"project": "proj_abc", "metrics": "npm run metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d"}]
+  ```
+
+  Each command runs with `/bin/sh -c` in the project checkout, on every
+  machine that holds one. It runs outside any sandbox with your permissions,
+  so set only commands that read.
+  - `metrics` runs hourly and when someone presses Refresh. It must print
+    one JSON document, version 1 of the metrics contract (see
+    `src/metrics.ts`).
+  - `verification` runs every 15 minutes. It prints one JSON line per
+    verification command, with the fields in `src/verification.ts`. A row
+    joins a run through the thread id in its worktree name.
+
+Until a project has a `metrics` command, the Dashboard shows the contract's
+example document under a "Sample data" banner.
+
+## Load on the BB server
+
+The indexer reads thread events one request at a time, at most four a
+second, newest threads first. One pass reads at most 120 event pages and
+saves its place after every page. Passes start at least 20 seconds apart, or
+60 seconds apart once caught up. A first backfill of a few hundred threads
+therefore takes several passes. While it runs, the Runs footer says
+"Reading N threads".
+
+## When something looks wrong
+
+The Runs footer lists any source the last pass could not read: BB threads,
+Bots, Trail, Pull requests or Tasks. The pages still render from everything
+else. A thread's events are read once past its sequence cursor, so later
+passes read only new events.
+
+To stop the plugin, run `bb plugin disable factory-views`.

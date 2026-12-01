@@ -4,6 +4,7 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "resolveJsonModule": true,
     "jsx": "react-jsx",
     "lib": [
       "ES2022",
@@ -22,10 +23,9 @@
   },
   "include": [
     "server.ts",
-    "roles.ts",
     "host.ts",
-    "host-contract.ts",
     "app.tsx",
+    "src",
     "components",
     "lib",
     "hooks"

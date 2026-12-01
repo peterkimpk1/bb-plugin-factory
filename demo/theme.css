@@ -1,0 +1,67 @@
+/* Host stand-ins for the demo: a base reset, fonts, and the theme tokens BB
+   provides to plugins. Values approximate BB's neutral theme. */
+@layer base {
+  *, ::before, ::after, ::backdrop { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
+  html { line-height: 1.5; -webkit-text-size-adjust: 100%; font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  html, body, #root { height: 100%; }
+  body { background: var(--background); color: var(--foreground); }
+  button, input { font: inherit; color: inherit; background: transparent; }
+  button { cursor: pointer; text-align: inherit; }
+  ol, ul { list-style: none; }
+  img, svg { display: block; vertical-align: middle; }
+  img { max-width: 100%; height: auto; }
+  table { border-collapse: collapse; text-indent: 0; }
+  h1, h2, h3 { font-size: inherit; font-weight: inherit; }
+  code { font-family: var(--font-mono); }
+  a { color: inherit; text-decoration: inherit; }
+}
+
+:root {
+  color-scheme: light;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 0.5rem;
+  --background: #ffffff;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #6b6b74;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+  --state-hover: rgb(0 0 0 / 0.045);
+  --state-active: rgb(0 0 0 / 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #111113;
+    --foreground: #ececee;
+    --card: #17171a;
+    --card-foreground: #ececee;
+    --popover: #1c1c20;
+    --popover-foreground: #ececee;
+    --primary: #ececee;
+    --primary-foreground: #111113;
+    --secondary: #232327;
+    --secondary-foreground: #ececee;
+    --muted: #202024;
+    --muted-foreground: #a0a0aa;
+    --destructive: #f05252;
+    --destructive-foreground: #ffffff;
+    --border: #2b2b30;
+    --input: #323238;
+    --ring: #5b5b66;
+    --state-hover: rgb(255 255 255 / 0.05);
+    --state-active: rgb(255 255 255 / 0.09);
+  }
+}

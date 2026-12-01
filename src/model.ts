@@ -1,0 +1,105 @@
+// The run index's domain types. Everything here is plain data: the indexer
+// fills it from BB, the pure modules derive runs from it, and the RPC sends it
+// to the page.
+
+export const COLUMNS = ["lead", "build", "review", "qualify"] as const;
+export type Column = (typeof COLUMNS)[number];
+export const COLUMN_LABELS: Record<Column, string> = {
+  lead: "Lead",
+  build: "Build",
+  review: "Review",
+  qualify: "Qualify and merge",
+};
+
+/** One BB thread as the index stores it, from `threads.list`. */
+export type ThreadFacts = {
+  id: string;
+  parentId: string | null;
+  projectId: string;
+  environmentId: string | null;
+  providerId: string;
+  title: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+  originPluginId: string | null;
+  branch: string | null;
+  hostId: string | null;
+  hasPendingInteraction: boolean;
+};
+
+/** Who asked for a turn. */
+export const REQUESTERS = ["peter", "agent", "system", "automation", "notification"] as const;
+export type Requester = (typeof REQUESTERS)[number];
+
+/** A thread event the index keeps, cut down to the fields it reads. */
+export type SlimEvent =
+  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; text: string }
+  | { seq: number; at: number; type: "turn-started" }
+  | { seq: number; at: number; type: "turn-completed"; outcome: TurnOutcome; error: string | null }
+  | { seq: number; at: number; type: "interaction"; interactionId: string; status: string; kind: string; prompt: string }
+  | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string };
+
+export type TurnOutcome = "completed" | "failed" | "interrupted";
+
+/** One turn of one thread. `endedAt` is null while it runs. */
+export type Turn = {
+  threadId: string;
+  startSeq: number;
+  startedAt: number;
+  endedAt: number | null;
+  outcome: TurnOutcome | "running";
+  requester: Requester;
+  model: string | null;
+  reasoning: string | null;
+};
+
+export type Interval = { start: number; end: number | null };
+
+/** What a thread's events say, derived on read. */
+export type ThreadActivity = {
+  turns: Turn[];
+  firstRequest: { at: number; requester: Requester; text: string } | null;
+  questions: (Interval & { prompt: string })[];
+  usageLimits: (Interval & { detail: string })[];
+  model: string | null;
+  reasoning: string | null;
+};
+
+/** One verification command from the per-project verification command. */
+export type VerificationRow = {
+  commandId: string;
+  sessionId: string;
+  threadId: string | null;
+  worktree: string;
+  requirement: string;
+  script: string;
+  headSha: string;
+  hostLabel: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  status: string;
+  leaseWaitMs: number | null;
+  sessionStatus: string;
+  superseded: boolean;
+};
+
+export const WAIT_REASONS = ["question", "gate", "decision", "usage-limit", "lease", "merge-queue"] as const;
+export type WaitReason = (typeof WAIT_REASONS)[number];
+
+/** Something that explains why a run sat idle, over a stretch of time. */
+export type WaitSignal = Interval & { reason: WaitReason; detail: string };
+
+export const RUN_STATUSES = ["waiting", "running", "failed", "blocked", "complete"] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
+export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
+  waiting: "Waiting on Peter",
+  running: "Running",
+  failed: "Failed",
+  blocked: "Blocked",
+  complete: "Complete",
+};
+
+export type StarterKind = "peter" | "automation" | "desk" | "thread" | "unknown";
+export type Starter = { kind: StarterKind; label: string };

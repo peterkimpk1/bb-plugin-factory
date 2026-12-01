@@ -1,0 +1,187 @@
+// Thread events in, turns and waits out.
+//
+// `slimEvent` cuts a raw BB thread event down to the few fields the index
+// keeps, so the store stays small and the raw prompt text never lands in it.
+// `deriveActivity` turns one thread's slim events into turns, questions and
+// usage limits. Both are pure.
+//
+// The turn reading is adapted from `turnsFromEvents` in lpbaril's Software
+// Factory (Apache-2.0): a turn opens on `turn/started` and closes on
+// `turn/completed`, and a new start with no end in between means the last
+// turn was cut off.
+import type { Requester, SlimEvent, ThreadActivity, Turn, TurnOutcome } from "./model";
+
+/** The raw event types the indexer asks BB for. */
+export const INDEXED_EVENT_TYPES = [
+  "client/turn/requested",
+  "turn/started",
+  "turn/completed",
+  "system/interaction/lifecycle",
+  "provider/error",
+] as const;
+
+/** BB Tasks delivers a task-comment notification as a user message with this prefix. */
+const NOTIFICATION_RE = /^New comment on task [A-Z][A-Z0-9]*-\d+ from /;
+const AUTOMATION_RE = /^\[bb automation /;
+const TEXT_MAX = 160;
+
+export type RawEvent = { seq: number | string; type: string; createdAt: number | string; data?: unknown };
+type ThreadContext = { hasParent: boolean };
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+function text(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+function eventMs(value: number | string): number {
+  return typeof value === "number" ? value : Date.parse(value);
+}
+
+/**
+ * Who asked for a turn. An agent's `bb thread spawn` and an automation's run
+ * are both recorded with initiator "user", so the thread's parent and the
+ * automation marker tell them apart from Peter.
+ */
+export function classifyRequester(data: Record<string, unknown>, thread: ThreadContext): Requester {
+  if (data.initiator === "agent") return "agent";
+  if (data.initiator === "system") return "system";
+  const first = text(record((data.input as unknown[] | undefined)?.[0]).text, 400);
+  if (NOTIFICATION_RE.test(first)) return "notification";
+  if (data.originPluginId === "automations" || AUTOMATION_RE.test(first)) return "automation";
+  if (data.source === "spawn" && thread.hasParent) return "agent";
+  return "peter";
+}
+
+/** "...available at 2026-11-28T17:00:00.156Z..." in an Account Pooler 429. */
+const AVAILABLE_AT_RE = /available at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/;
+
+export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | null {
+  const seq = Number(raw.seq);
+  const at = eventMs(raw.createdAt);
+  if (!Number.isFinite(seq) || !Number.isFinite(at)) return null;
+  const data = record(raw.data);
+  switch (raw.type) {
+    case "client/turn/requested": {
+      const execution = record(data.execution);
+      return {
+        seq,
+        at,
+        type: "request",
+        requester: classifyRequester(data, thread),
+        model: stringOrNull(execution.model),
+        reasoning: stringOrNull(execution.reasoningLevel),
+        text: text(record((data.input as unknown[] | undefined)?.[0]).text, TEXT_MAX),
+      };
+    }
+    case "turn/started":
+      return { seq, at, type: "turn-started" };
+    case "turn/completed": {
+      const status = data.status;
+      const outcome: TurnOutcome = status === "failed" || status === "interrupted" ? status : "completed";
+      return { seq, at, type: "turn-completed", outcome, error: stringOrNull(text(record(data.error).message, 300)) };
+    }
+    case "system/interaction/lifecycle": {
+      const interaction = record(data.interaction);
+      const payload = record(interaction.payload);
+      const id = stringOrNull(interaction.id);
+      if (id === null) return null;
+      const questions = Array.isArray(payload.questions) ? payload.questions : [];
+      return {
+        seq,
+        at,
+        type: "interaction",
+        interactionId: id,
+        status: text(interaction.status, 40),
+        kind: text(payload.kind, 40),
+        prompt: text(record(questions[0]).prompt, 200),
+      };
+    }
+    case "provider/error": {
+      const info = record(data.errorInfo);
+      if (info.category !== "rate-limit" && info.httpStatusCode !== 429) return null;
+      const detail = text(data.detail, 300);
+      const until = AVAILABLE_AT_RE.exec(detail)?.[1];
+      return { seq, at, type: "usage-limit", until: until === undefined ? null : Date.parse(until), detail };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Turns, questions and usage limits from one thread's slim events, in any
+ * order. `settled` says the thread is no longer working (idle or in error), so
+ * a turn that never reported an end is closed as cut off at the last event.
+ */
+export function deriveActivity(threadId: string, events: readonly SlimEvent[], settled: boolean): ThreadActivity {
+  const ordered = [...events].sort((left, right) => left.seq - right.seq);
+  const turns: Turn[] = [];
+  const questions = new Map<string, { start: number; end: number | null; prompt: string }>();
+  const limits: { start: number; end: number | null; detail: string }[] = [];
+  let pending: Extract<SlimEvent, { type: "request" }> | null = null;
+  let firstRequest: ThreadActivity["firstRequest"] = null;
+  let model: string | null = null;
+  let reasoning: string | null = null;
+  let open: Turn | null = null;
+  let lastAt: number | null = null;
+
+  const close = (outcome: TurnOutcome, endedAt: number) => {
+    if (open === null) return;
+    turns.push({ ...open, outcome, endedAt });
+    open = null;
+  };
+
+  for (const event of ordered) {
+    if (event.type === "request") {
+      pending = event;
+      firstRequest ??= { at: event.at, requester: event.requester, text: event.text };
+      model = event.model ?? model;
+      reasoning = event.reasoning ?? reasoning;
+    } else if (event.type === "turn-started") {
+      if (open !== null) close("interrupted", lastAt ?? event.at);
+      open = {
+        threadId,
+        startSeq: event.seq,
+        startedAt: event.at,
+        endedAt: null,
+        outcome: "running",
+        requester: pending?.requester ?? "system",
+        model: pending?.model ?? model,
+        reasoning: pending?.reasoning ?? reasoning,
+      };
+      pending = null;
+      for (const limit of limits) if (limit.end === null) limit.end = event.at;
+    } else if (event.type === "turn-completed") {
+      close(event.outcome, event.at);
+    } else if (event.type === "interaction") {
+      const known = questions.get(event.interactionId);
+      if (event.status === "pending") {
+        if (known === undefined) questions.set(event.interactionId, { start: event.at, end: null, prompt: event.prompt });
+      } else if (known !== undefined && known.end === null) {
+        known.end = event.at;
+      }
+    } else if (event.type === "usage-limit") {
+      const last = limits.at(-1);
+      if (last !== undefined && (last.end === null || last.end >= event.at)) {
+        if (event.until !== null && last.end !== null) last.end = Math.max(last.end, event.until);
+      } else {
+        limits.push({ start: event.at, end: event.until, detail: event.detail });
+      }
+    }
+    lastAt = event.at;
+  }
+  if (open !== null && settled && lastAt !== null) close("interrupted", lastAt);
+  if (open !== null) turns.push(open);
+  return {
+    turns,
+    firstRequest,
+    questions: [...questions.values()],
+    usageLimits: limits,
+    model,
+    reasoning,
+  };
+}
