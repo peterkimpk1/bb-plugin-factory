@@ -50,8 +50,14 @@ const PUBLISH_GAP_MS = 2_000;
 const REBUILD_CHUNK = 20;
 /** While a thread works, the index is rebuilt this often so open turns' clocks move. */
 const TICK_MS = 15_000;
-/** A Trail batch may fail this many times while it is halved to find the thread it fails on. */
-const TRAIL_FAILURES = 8;
+/**
+ * A Trail batch may fail this many times while it is halved to find the
+ * threads it fails on; more means the Trail plugin itself is down. The
+ * budget matches the old cost of reading a 20-thread batch one at a time.
+ */
+const TRAIL_FAILURES = 20;
+/** A thread whose Trail view fails on its own is skipped this long. */
+const TRAIL_BROKEN_MS = 30 * 60_000;
 const TASK_TTL_MS = 60_000;
 /** A run page's extras (older Trail views, decisions, screenshots) are reread after this long. */
 const PAGE_EXTRAS_TTL_MS = 2 * 60_000;
@@ -345,14 +351,20 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const steps: TrailStep[] = view.steps.map((step) => ({ title: step.title, gate: step.gate, startedAt: step.startedAt, endedAt: step.endedAt, request: step.request }));
     return { needsYou: view.needsYou, gateSummary: gate?.request?.summary ?? null, steps };
   }
+  /** Threads whose Trail view failed on its own, and when; skipped for TRAIL_BROKEN_MS. */
+  const trailBroken = new Map<string, number>();
   /**
    * Trail views in batches of 20. A batch the Trail plugin cannot serve is
-   * halved until the thread it fails on stands alone, so one bad thread costs
-   * a few extra calls; past TRAIL_FAILURES failed calls in a batch the plugin
-   * itself is taken to be down and the read stops.
+   * halved until each thread it fails on stands alone, so a bad thread costs
+   * a few extra calls once, then is skipped for a while. Past TRAIL_FAILURES
+   * failed calls in one batch the plugin itself is taken to be down and the
+   * read stops.
    */
   async function readTrail(threadIds: readonly string[], signal: AbortSignal): Promise<Map<string, TrailFacts>> {
     const result = new Map<string, TrailFacts>();
+    const now = Date.now();
+    for (const [id, at] of trailBroken) if (now - at > TRAIL_BROKEN_MS) trailBroken.delete(id);
+    threadIds = threadIds.filter((id) => !trailBroken.has(id));
     for (let start = 0; start < threadIds.length; start += 20) {
       let failures = 0;
       const read = async (keys: readonly string[]): Promise<void> => {
@@ -361,7 +373,12 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           for (const [id, view] of Object.entries(views)) if (view !== null) result.set(id, trailFacts(view));
         } catch (error) {
           if (signal.aborted || (failures += 1) > TRAIL_FAILURES) throw error;
-          if (keys.length === 1) return; // This thread's view fails in the Trail plugin; its gates stay unknown.
+          if (keys.length === 1) {
+            // This thread's view fails in the Trail plugin; its gates stay unknown for a while.
+            trailBroken.set(keys[0]!, Date.now());
+            bb.log.warn(`Trail view for ${keys[0]} fails; skipped for ${TRAIL_BROKEN_MS / 60_000} min: ${String(error).slice(0, 200)}`);
+            return;
+          }
           const half = Math.ceil(keys.length / 2);
           await read(keys.slice(0, half));
           await read(keys.slice(half));
