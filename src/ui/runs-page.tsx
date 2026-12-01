@@ -1,7 +1,7 @@
 // Runs: one row per run, newest first. Who started it, when, where it runs,
 // where it stands, and its pull request.
 import { useMemo, useState, type ReactNode } from "react";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";

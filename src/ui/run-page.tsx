@@ -2,7 +2,7 @@
 // timeline, agents, artifacts and metadata.
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
@@ -154,7 +154,7 @@ function AgentBar({ agents, agent, onSelect, onOpen }: { agents: AgentRow[]; age
   );
 }
 
-const THREAD_ICON: Record<string, { name: string; className: string }> = {
+const THREAD_ICON: Record<string, { name: IconName; className: string }> = {
   active: { name: "LoaderCircle", className: "text-sky-600 dark:text-sky-400 animate-spin [animation-duration:2.4s]" },
   pending: { name: "LoaderCircle", className: "text-sky-600 dark:text-sky-400" },
   starting: { name: "LoaderCircle", className: "text-sky-600 dark:text-sky-400" },
@@ -166,7 +166,7 @@ function AgentsTab({ agents, selected, onSelect, now }: { agents: AgentRow[]; se
   return (
     <ul className="divide-y divide-border">
       {agents.map((agent) => {
-        const icon = agent.waiting !== null ? { name: "Hand", className: "text-amber-600 dark:text-amber-400" } : (THREAD_ICON[agent.status] ?? THREAD_ICON.idle!);
+        const icon: { name: IconName; className: string } = agent.waiting !== null ? { name: "Hand", className: "text-amber-600 dark:text-amber-400" } : (THREAD_ICON[agent.status] ?? THREAD_ICON.idle!);
         return (
           <li key={agent.threadId}>
             <button

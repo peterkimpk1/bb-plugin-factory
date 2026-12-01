@@ -425,8 +425,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       facts.pendingThreads = backlog;
       if (backlog % 25 === 0) changed();
     }
-    if (failures.length > 0) facts.unavailable.set("Thread events", `${failures.length} threads could not be read; first: ${failures[0]}`);
-    else facts.unavailable.delete("Thread events");
+    if (failures.length > 0) {
+      facts.unavailable.set("Thread events", `${failures.length} threads could not be read; first: ${failures[0]}`);
+      bb.log.warn(`thread events: ${failures.length} threads could not be read; first: ${failures.slice(0, 3).join(" | ").slice(0, 600)}`);
+    } else facts.unavailable.delete("Thread events");
 
     const hot = threads.filter((thread) => now - thread.updatedAt < HOT_MS);
     await source("Trail", async () => {

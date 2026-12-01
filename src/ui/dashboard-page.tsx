@@ -2,7 +2,7 @@
 // prints. It computes no metric of its own.
 import { useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { Icon } from "./icon";
 import { cn } from "@/lib/utils";
 import sampleDocument from "../fixtures/metrics-v1.json";
 import { parseMetrics, type CycleStat, type Metrics } from "../metrics";
