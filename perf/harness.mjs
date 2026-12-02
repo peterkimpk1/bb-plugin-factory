@@ -858,8 +858,16 @@ async function main() {
     try {
       data = await batch(config, { ...spec, bundle: before.bundle });
     } catch (cause) {
-      console.log(`  batch failed (${String(cause?.message ?? cause).slice(0, 200)}); dropped`);
-      result.batches.push({ kind: spec.kind, failed: String(cause?.message ?? cause).slice(0, 500), load1: [loadBefore, null], kept: false });
+      const message = String(cause?.message ?? cause);
+      console.log(`  batch failed (${message.slice(0, 200)}); dropped`);
+      result.batches.push({ kind: spec.kind, failed: message.slice(0, 500), load1: [loadBefore, null], kept: false });
+      // A cancelled or expired browser session takes no more runs: open another on the same machine.
+      if (/session_unavailable|Open a new session|Session stopped or expired/.test(message)) {
+        const opened = JSON.parse(await bb(["browser-automation", "open", "--backend", "local", "--headless", "--machine", config.machine, "--json"]));
+        console.log(`  opened browser session ${opened.id} in place of ${config.session}`);
+        result.sessions = [...(result.sessions ?? []), { at: new Date().toISOString(), replaced: config.session, by: opened.id }];
+        config.session = opened.id;
+      }
       return save();
     }
     const after = await head(config);
