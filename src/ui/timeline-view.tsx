@@ -1,33 +1,73 @@
 // The run page's timeline: four columns over time, one block per turn or
 // verification command, and one band per long idle stretch with its reason.
-import { useMemo } from "react";
+// It draws at a fixed, readable scale in its own scrolling area, with the
+// column headers pinned, and opens at now. Scrolling to the top loads the
+// span before it in place.
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { Icon } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { COLUMNS, COLUMN_LABELS } from "../model";
 import type { RunDetail } from "../contract";
-import { autoScale, layoutTimeline, type IdleGap, type LaidOutBlock } from "../timeline";
+import { SCROLL_SCALE, layoutTimeline, type IdleGap, type LaidOutBlock } from "../timeline";
 import { WAIT_REASON_LABELS } from "../waits";
 import { clock, dateTime, duration, modelName, zoneName } from "./format";
 import { COLUMN_STYLE } from "./parts";
 
-const GAP_PX = 32;
 const TIME_COL_PX = 72;
+/** Scrolled this close to the top, the span before loads. */
+const LOAD_EARLIER_PX = 160;
 
-export function TimelineView({ detail, selectedThreadId, onSelectThread }: { detail: RunDetail; selectedThreadId: string; onSelectThread: (threadId: string) => void }) {
+type Earlier = { available: boolean; loading: boolean; error: string | null; load: () => void };
+
+export function TimelineView({
+  detail,
+  blocks,
+  gaps,
+  earlier,
+  selectedThreadId,
+  onSelectThread,
+}: {
+  detail: RunDetail;
+  /** Every loaded span's blocks and gaps, merged. */
+  blocks: RunDetail["blocks"];
+  gaps: RunDetail["gaps"];
+  earlier: Earlier;
+  selectedThreadId: string;
+  onSelectThread: (threadId: string) => void;
+}) {
   const titles = useMemo(() => new Map(detail.agents.map((agent) => [agent.threadId, agent.title])), [detail.agents]);
-  const layout = useMemo(() => {
-    const span = detail.blocks.length === 0 ? 0 : Math.max(...detail.blocks.map((block) => block.end ?? detail.now)) - Math.min(...detail.blocks.map((block) => block.start));
-    const idle = detail.gaps.reduce((sum, gap) => sum + (gap.end - gap.start), 0);
-    return layoutTimeline(detail.blocks, detail.gaps, { now: detail.now, pxPerMinute: autoScale(Math.max(0, span - idle)), gapPx: GAP_PX, minBlockPx: 6, tickSpacingPx: 44 });
-  }, [detail]);
-  const running = detail.blocks.some((block) => block.end === null);
+  const layout = useMemo(() => layoutTimeline(blocks, gaps, { now: detail.now, ...SCROLL_SCALE }), [blocks, gaps, detail.now]);
+  const running = blocks.some((block) => block.end === null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const seen = useRef<{ rootId: string; first: number; height: number } | null>(null);
+  const first = blocks.length === 0 ? 0 : Math.min(...blocks.map((block) => block.start));
 
-  if (detail.blocks.length === 0) {
+  // Opens at now. An earlier span arriving above keeps what was on screen in
+  // place; new turns below keep the view at now if it was there.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element === null) return;
+    const before = seen.current;
+    if (before === null || before.rootId !== detail.summary.rootId) element.scrollTop = element.scrollHeight;
+    else if (first < before.first) element.scrollTop += layout.height - before.height;
+    else if (atBottom.current) element.scrollTop = element.scrollHeight;
+    seen.current = { rootId: detail.summary.rootId, first, height: layout.height };
+  }, [layout.height, first, detail.summary.rootId]);
+
+  const onScroll = () => {
+    const element = scroller.current;
+    if (element === null) return;
+    atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+    if (element.scrollTop < LOAD_EARLIER_PX && earlier.available && !earlier.loading && earlier.error === null) earlier.load();
+  };
+
+  if (blocks.length === 0) {
     return <div className="px-2 py-12 text-center text-sm text-muted-foreground">No turns recorded for this run yet.</div>;
   }
   return (
-    <div className="text-xs">
+    <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto text-xs" data-timeline="scroll">
       <div className="sticky top-0 z-10 grid border-b border-border bg-background" style={{ gridTemplateColumns: `${TIME_COL_PX}px repeat(4, minmax(0, 1fr))` }}>
         <div className="flex min-h-9 items-center justify-end pr-2 text-muted-foreground">{zoneName()}</div>
         {COLUMNS.map((column) => (
@@ -36,6 +76,24 @@ export function TimelineView({ detail, selectedThreadId, onSelectThread }: { det
             <span className="hidden text-center leading-tight xl:inline">{COLUMN_LABELS[column]}</span>
           </div>
         ))}
+      </div>
+      <div className="flex h-9 items-center justify-center text-muted-foreground" data-timeline-top="">
+        {earlier.loading ? (
+          <span className="inline-flex items-center gap-1.5">
+            <Icon name="LoaderCircle" className="size-3.5 animate-spin" aria-hidden />
+            Loading the span before
+          </span>
+        ) : earlier.error !== null ? (
+          <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={earlier.load}>
+            The span before could not load. Try again
+          </button>
+        ) : earlier.available ? (
+          <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={earlier.load}>
+            Load the span before
+          </button>
+        ) : (
+          <span>Start of the run</span>
+        )}
       </div>
       <div className="relative" style={{ height: layout.height + 16 }}>
         <div className="absolute inset-y-0 grid w-full" style={{ gridTemplateColumns: `${TIME_COL_PX}px repeat(4, minmax(0, 1fr))` }} aria-hidden>
@@ -96,6 +154,7 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
   return (
     <Popover>
       <PopoverTrigger
+        data-block={block.id}
         aria-label={`${block.title}, ${threadTitle}`}
         className={cn(
           "absolute cursor-pointer overflow-hidden rounded-[3px] border focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",

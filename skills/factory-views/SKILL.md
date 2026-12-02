@@ -23,14 +23,26 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   the index with the rest of the page; **Earlier** pages back. **Open
   thread** opens BB's full thread view. Under the list is the message box
   (below). On the right are four tabs:
-  - Timeline: columns Lead, Build, Review, Qualify and merge.
+  - Timeline: columns Lead, Build, Review, Qualify and merge. It draws at a
+    fixed scale (2 px a minute, a turn at least 14 px tall) in its own
+    scrolling area, with the column headers pinned, and opens at now.
+    Scrolling to the top, or **Load the span before** there, loads the span
+    before in place above what is on screen.
   - Agents.
   - Artifacts: pull requests, verification receipts and task screenshots.
   - Metadata.
 
-  The page shows one span at a time: the latest day of the run, at most 300
-  blocks, and the agents with a turn in it. **Earlier** pages back a span at
-  a time and **Latest** returns. A run of any size opens at the same cost.
+  The page loads one span at a time: the latest day of the run, at most 300
+  blocks, and the agents with a turn in it. A run of any size opens at the
+  same cost. On the Agents tab, **Earlier** pages back a span at a time and
+  **Latest** returns.
+
+  Every pull request shown (the Runs list, the run header, Artifacts) is a
+  link to its page on github.com. A plain click does what that place did
+  before (on Runs, open the run; elsewhere, open the pull request the BB
+  way). A right, middle or modified click is the browser's. In BB's desktop
+  app, which has no link menu, a right click offers **Open in browser** and
+  **Copy link**. Only an https URL on github.com becomes a link.
 - **Dashboard**: renders the JSON printed by the project's metrics command.
   It computes no metric itself.
 
@@ -90,8 +102,8 @@ descendants. The status filters and counts see the work items, not the
 coordinator, which is always running. The coordinator's own run page covers
 all its threads, one span at a time.
 
-On the timeline, idle gaps over 15 minutes collapse into one band. The band
-names the reason when one signal covers at least half the gap: a question, a
+On the timeline, idle gaps over 15 minutes collapse into one band, the
+quiet stretch between two loaded spans included. The band names the reason when one signal covers at least half the gap: a question, a
 Trail gate, a decision task, a usage limit, a lease, or the merge queue.
 
 The column for each agent comes from `columnFor` in `src/columns.ts`. That

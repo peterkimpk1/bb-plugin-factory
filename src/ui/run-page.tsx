@@ -2,7 +2,7 @@
 // list from the index with a message box under it (summary-pane.tsx), and
 // beside it the run's timeline, agents, artifacts and metadata. Everything on
 // the page comes from one read of the background index.
-import { useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,8 +11,9 @@ import { RUN_STATUS_LABELS } from "../model";
 import type { AgentRow, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
-import { ColumnChip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
+import { ColumnChip, EmptyState, PrChip, PrLink, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 import { SummaryPane } from "./summary-pane";
+import { mergeSpans } from "../timeline";
 import { TimelineView } from "./timeline-view";
 
 type Tab = "timeline" | "agents" | "artifacts" | "metadata" | "conversation";
@@ -47,10 +48,16 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
     { value: "artifacts", label: "Artifacts", count: data.artifacts.prs.length + data.artifacts.receipts.length + data.artifacts.screenshots.length },
     { value: "metadata", label: "Metadata" },
   ];
+  // The timeline scrolls in its own area and loads earlier spans in place; its spans belong to this run and this end.
+  const timeline = (
+    <div className="flex min-h-0 flex-1 flex-col px-4 pb-2">
+      <UnavailableNote names={data.unavailable} />
+      <TimelineTab key={`${rootId}:${until ?? "latest"}`} detail={data} threadId={threadId} loading={loading} onLatest={() => setUntil(null)} selectedThreadId={agent.threadId} onSelectThread={select} />
+    </div>
+  );
   const panel = (
     <>
-      {tab === "timeline" || tab === "agents" ? <WindowBar detail={data} loading={loading} onPage={setUntil} /> : null}
-      {tab === "timeline" ? <TimelineView detail={data} selectedThreadId={agent.threadId} onSelectThread={select} /> : null}
+      {tab === "agents" ? <WindowBar detail={data} loading={loading} onPage={setUntil} /> : null}
       {tab === "agents" ? <AgentsTab agents={data.agents} quiet={data.window.quietAgents} selected={agent.threadId} onSelect={select} now={now} /> : null}
       {tab === "artifacts" ? <ArtifactsTab detail={data} /> : null}
       {tab === "metadata" ? <MetadataTab detail={data} /> : null}
@@ -82,7 +89,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
         <div className="flex min-w-0 items-center gap-2">
           <StatusGlyph status={summary.status} />
           <h1 className="min-w-0 truncate text-lg font-medium">{summary.title}</h1>
-          {summary.pr === null ? null : <PrChip pr={summary.pr} />}
+          {summary.pr === null ? null : <PrChip pr={summary.pr} onPlainClick={() => host.openUrl(summary.pr!.url)} />}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className={cn(summary.status === "waiting" ? "text-amber-700 dark:text-amber-300" : null)}>
@@ -108,12 +115,16 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
         </section>
         <section className="flex min-h-0 flex-col">
           <Tabs value={tab === "conversation" ? "timeline" : tab} tabs={tabs} onChange={setTab} className="px-4" />
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-            <div className="pt-2">
-              <UnavailableNote names={data.unavailable} />
+          {tab === "timeline" || tab === "conversation" ? (
+            timeline
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+              <div className="pt-2">
+                <UnavailableNote names={data.unavailable} />
+              </div>
+              {panel}
             </div>
-            {panel}
-          </div>
+          )}
         </section>
       </div>
       <div className="flex min-h-0 flex-1 flex-col lg:hidden">
@@ -125,6 +136,8 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
               <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
             </div>
           </div>
+        ) : tab === "timeline" ? (
+          timeline
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{panel}</div>
         )}
@@ -183,9 +196,81 @@ const THREAD_ICON: Record<string, { name: IconName; className: string }> = {
 };
 
 /**
- * Which span the timeline and agents show. A run page holds at most a day and
- * a fixed number of blocks, so a weeks-long coordinator opens as fast as a
- * small run; Earlier pages back a span at a time.
+ * The timeline tab: the page's span, and the spans before it loaded in place
+ * as the reader scrolls up (or presses Earlier). Only this tab holds them; a
+ * new run or a new end starts it afresh.
+ */
+function TimelineTab({
+  detail,
+  threadId,
+  loading,
+  onLatest,
+  selectedThreadId,
+  onSelectThread,
+}: {
+  detail: RunDetail;
+  threadId: string | null;
+  loading: boolean;
+  onLatest: () => void;
+  selectedThreadId: string;
+  onSelectThread: (threadId: string) => void;
+}) {
+  const host = useHost();
+  const [older, setOlder] = useState<RunDetail[]>([]);
+  const [state, setState] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
+  const busy = useRef(false);
+  const earliest = older.at(-1) ?? detail;
+  const merged = useMemo(() => mergeSpans([detail, ...older]), [detail, older]);
+  const next = earliest.window.earlier;
+  const load = useCallback(() => {
+    if (busy.current || next === null) return;
+    busy.current = true;
+    setState({ loading: true, error: null });
+    host.runDetail(detail.summary.rootId, { until: next, threadId, before: null }).then(
+      (span) => {
+        busy.current = false;
+        if (span !== null) setOlder((list) => [...list, span]);
+        setState({ loading: false, error: null });
+      },
+      (cause: unknown) => {
+        busy.current = false;
+        setState({ loading: false, error: cause instanceof Error ? cause.message : String(cause) });
+      },
+    );
+  }, [host, detail.summary.rootId, next, threadId]);
+  const { window } = detail;
+  const endsNow = window.latest && detail.now - window.until < 60_000;
+  return (
+    <>
+      <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1 text-xs text-muted-foreground">
+        <span className="min-w-0">
+          {dateTime(earliest.window.since)} to {endsNow ? "now" : dateTime(window.until)}
+          {older.length === 0 && window.clipped > 0 ? `, the latest ${plural(detail.blocks.length, "block")}` : ""}
+        </span>
+        <span className="ml-auto flex items-center gap-1">
+          {window.latest ? null : (
+            <Button size="sm" variant="ghost" disabled={loading} onClick={onLatest}>
+              Latest
+            </Button>
+          )}
+        </span>
+      </div>
+      <TimelineView
+        detail={detail}
+        blocks={merged.blocks}
+        gaps={merged.gaps}
+        earlier={{ available: next !== null, loading: state.loading, error: state.error, load }}
+        selectedThreadId={selectedThreadId}
+        onSelectThread={onSelectThread}
+      />
+    </>
+  );
+}
+
+/**
+ * Which span the Agents tab shows. A run page holds at most a day and a fixed
+ * number of blocks, so a weeks-long coordinator opens as fast as a small run;
+ * Earlier pages back a span at a time.
  */
 function WindowBar({ detail, loading, onPage }: { detail: RunDetail; loading: boolean; onPage: (until: number | null) => void }) {
   const { window } = detail;
@@ -271,11 +356,12 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
           <ul className="space-y-1">
             {prs.map((pr) => (
               <li key={pr.number}>
-                <button type="button" onClick={() => host.openUrl(pr.url)} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-left text-sm hover:bg-state-hover">
-                  <PrChip pr={pr} />
+                <PrLink block pr={pr} onPlainClick={() => host.openUrl(pr.url)} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                  <Icon name={pr.state === "merged" ? "GitMerge" : "GitPullRequest"} className={cn("size-4 shrink-0", pr.state === "merged" ? "text-violet-700 dark:text-violet-300" : "text-muted-foreground")} aria-hidden />
+                  <span className="shrink-0 font-mono text-xs">#{pr.number}</span>
                   <span className="min-w-0 flex-1 truncate">{pr.title}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{pr.inMergeQueue ? "In the merge queue" : pr.state === "draft" ? "Draft" : pr.state === "open" ? "Open" : pr.state === "merged" ? "Merged" : "Closed"}</span>
-                </button>
+                </PrLink>
               </li>
             ))}
           </ul>

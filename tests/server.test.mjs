@@ -12,6 +12,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
 const { createFactoryPlugin, createPacer, DEFAULT_TUNING } = await import("../server.ts");
 const { PAGE_MAX_BLOCKS, PAGE_SPAN_MS } = await import("../src/view.ts");
+const { mergeSpans } = await import("../src/timeline.ts");
 const FAST = { requestGapMs: 0, minPassGapMs: 60_000, passIntervalMs: 60_000 };
 
 const HOUR = 60 * 60_000;
@@ -608,16 +609,28 @@ test("a standing coordinator lists its children as work items, and its run page 
 
   // Earlier pages back a day at a time, down to the first day.
   let page = detail;
-  let pages = 1;
-  while (page.window.earlier !== null && pages < 40) {
+  const spans = [detail];
+  while (page.window.earlier !== null && spans.length < 40) {
     const earlier = await harness.callRpc("run_detail", { rootId: "thr_coordinat0r", until: page.window.earlier });
     assert.ok(earlier.window.until <= page.window.since + 1);
     assert.equal(earlier.window.latest, false);
     page = earlier;
-    pages += 1;
+    spans.push(earlier);
   }
-  assert.ok(pages >= 28 && pages < 40, `${pages} spans cover four weeks`);
+  assert.ok(spans.length >= 28 && spans.length < 40, `${spans.length} spans cover four weeks`);
   assert.equal(page.window.earlier, null);
+
+  // Loaded in place one after another, the spans make one timeline whose every
+  // quiet stretch is collapsed, the seams between spans included.
+  const merged = mergeSpans(spans);
+  const busy = merged.blocks.map((block) => [block.start, block.end ?? detail.now]).sort((left, right) => left[0] - right[0]);
+  let busyUntil = busy[0][1];
+  let open = 0;
+  for (const [start, end] of busy.slice(1)) {
+    if (start - busyUntil >= 15 * MIN && !merged.gaps.some((gap) => gap.start <= busyUntil && gap.end >= start)) open += 1;
+    busyUntil = Math.max(busyUntil, end);
+  }
+  assert.equal(open, 0, "no quiet stretch is left open between loaded spans");
 
   // A work item opens as its own run, inside the coordinator.
   const item = await harness.callRpc("run_detail", { rootId: "thr_item000000" });

@@ -1,11 +1,12 @@
 // Small pieces the three pages share.
 import { useState, type ReactNode } from "react";
 import { Icon, type IconName } from "./icon";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { COLUMN_LABELS, type Column, type RunStatus, type Starter } from "../model";
 import type { PrRef } from "../contract";
 import { initials } from "./format";
+import { PrAnchor } from "./links";
 
 export const STATUS_ICON: Record<RunStatus, { name: IconName; className: string; label: string }> = {
   waiting: { name: "Hand", className: "text-amber-600 dark:text-amber-400", label: "Waiting on Peter" },
@@ -68,12 +69,64 @@ export function Chip({ icon, children, title, className }: { icon?: IconName; ch
 }
 
 const PR_STATE: Record<PrRef["state"], string> = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" };
-export function PrChip({ pr }: { pr: PrRef }) {
+export function PrChip({ pr, onPlainClick }: { pr: PrRef; onPlainClick: () => void }) {
   const tone = pr.state === "merged" ? "text-violet-700 dark:text-violet-300" : pr.state === "closed" ? "text-muted-foreground line-through" : "text-foreground";
   return (
-    <Chip icon={pr.state === "merged" ? "GitMerge" : "GitPullRequest"} title={`${PR_STATE[pr.state]}${pr.inMergeQueue ? ", in the merge queue" : ""}: ${pr.title}`} className={tone}>
-      <span className="font-mono">#{pr.number}</span>
-    </Chip>
+    <PrLink pr={pr} onPlainClick={onPlainClick} className="rounded-md hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+      <Chip icon={pr.state === "merged" ? "GitMerge" : "GitPullRequest"} title={`${PR_STATE[pr.state]}${pr.inMergeQueue ? ", in the merge queue" : ""}: ${pr.title}`} className={tone}>
+        <span className="font-mono">#{pr.number}</span>
+      </Chip>
+    </PrLink>
+  );
+}
+
+/**
+ * A pull request as a real link (see links.ts): a plain click does
+ * `onPlainClick`, and the browser handles every other click. In BB's desktop
+ * app, which has no link menu, a right click opens a small one here.
+ */
+export function PrLink({ pr, onPlainClick, className, block = false, children }: { pr: PrRef; onPlainClick: () => void; className?: string; block?: boolean; children: ReactNode }) {
+  const [menu, setMenu] = useState<string | null>(null);
+  const close = () => setMenu(null);
+  return (
+    <Popover open={menu !== null} onOpenChange={(open) => (open ? null : close())}>
+      <PopoverAnchor asChild>
+        <span className={block ? "flex w-full min-w-0" : "relative z-10 inline-flex min-w-0"}>
+          <PrAnchor url={pr.url} className={cn(block ? "flex w-full min-w-0" : "inline-flex min-w-0", className)} onPlainClick={onPlainClick} onDesktopMenu={setMenu}>
+            {children}
+          </PrAnchor>
+        </span>
+      </PopoverAnchor>
+      <PopoverContent className="w-44 p-1" role="menu" aria-label={`Pull request #${pr.number}`}>
+        <MenuItem
+          icon="ExternalLink"
+          onSelect={() => {
+            window.open(menu!, "_blank", "noopener,noreferrer");
+            close();
+          }}
+        >
+          Open in browser
+        </MenuItem>
+        <MenuItem
+          icon="Copy"
+          onSelect={() => {
+            void navigator.clipboard?.writeText(menu!);
+            close();
+          }}
+        >
+          Copy link
+        </MenuItem>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function MenuItem({ icon, onSelect, children }: { icon: IconName; onSelect: () => void; children: ReactNode }) {
+  return (
+    <button type="button" role="menuitem" onClick={onSelect} className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none">
+      <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      {children}
+    </button>
   );
 }
 

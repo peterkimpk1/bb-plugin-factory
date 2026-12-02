@@ -240,41 +240,40 @@ function WorkGroup({
 function RunRow({ run, now, nested = false, onOpen }: { run: RunSummary; now: number; nested?: boolean; onOpen: () => void }) {
   const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
   const second = [run.status === "complete" && run.statusReason === null ? null : run.statusReason, plural(run.threadCount, "agent")].filter(Boolean).join(" · ");
+  // The whole row opens the run: its button stretches over the row. The pull
+  // request is a link of its own, never inside the button; the cluster it sits
+  // in rises above the button so its tooltips show, and opens the run too.
   return (
-    <li>
-      <button
-        type="button"
-        onClick={onOpen}
-        className={cn(
-          "grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 pr-3 text-left hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none",
-          nested ? "pl-10" : "pl-3",
-        )}
-      >
-        <StatusGlyph status={run.status} />
-        <span className="min-w-0">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-sm font-medium">{run.title}</span>
-            {run.taskKey === null || run.title.includes(run.taskKey) ? null : <span className="shrink-0 font-mono text-xs text-muted-foreground">{run.taskKey}</span>}
-          </span>
-          <span className={cn("block truncate text-xs", run.status === "waiting" ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>{second}</span>
+    <li
+      className={cn(
+        "relative grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 pr-3 hover:bg-state-hover has-[button:focus-visible]:bg-state-hover",
+        nested ? "pl-10" : "pl-3",
+      )}
+    >
+      <StatusGlyph status={run.status} />
+      <button type="button" onClick={onOpen} className="min-w-0 cursor-pointer text-left after:absolute after:inset-0 after:content-[''] focus-visible:outline-none">
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-sm font-medium">{run.title}</span>
+          {run.taskKey === null || run.title.includes(run.taskKey) ? null : <span className="shrink-0 font-mono text-xs text-muted-foreground">{run.taskKey}</span>}
         </span>
-        <span className="flex items-center gap-2">
-          {run.pr === null ? null : (
-            <span className="hidden sm:inline-flex">
-              <PrChip pr={run.pr} />
-            </span>
-          )}
-          {where === "" || nested ? null : (
-            <Chip icon="Monitor" title={`Runs in ${where}`} className="hidden md:inline-flex">
-              {where}
-            </Chip>
-          )}
-          {nested ? null : <StarterTile starter={run.starter} />}
-          <span className="w-20 text-right text-xs text-muted-foreground" title={`Started ${dateTime(run.startedAt)}`}>
-            {ago(run.startedAt, now)}
-          </span>
-        </span>
+        <span className={cn("block truncate text-xs", run.status === "waiting" ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>{second}</span>
       </button>
+      <span className="relative z-10 flex cursor-pointer items-center gap-2" onClick={onOpen}>
+        {run.pr === null ? null : (
+          <span className="hidden sm:inline-flex" onClick={(event) => event.stopPropagation()}>
+            <PrChip pr={run.pr} onPlainClick={onOpen} />
+          </span>
+        )}
+        {where === "" || nested ? null : (
+          <Chip icon="Monitor" title={`Runs in ${where}`} className="hidden md:inline-flex">
+            {where}
+          </Chip>
+        )}
+        {nested ? null : <StarterTile starter={run.starter} />}
+        <span className="w-20 text-right text-xs text-muted-foreground" title={`Started ${dateTime(run.startedAt)}`}>
+          {ago(run.startedAt, now)}
+        </span>
+      </span>
     </li>
   );
 }

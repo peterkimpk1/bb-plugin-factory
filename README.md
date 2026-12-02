@@ -19,8 +19,13 @@ It adds a **Factory** panel with three pages:
   view. The timeline has four
   columns (Lead, Build, Review, Qualify and merge), with turns and
   verification commands as blocks over time. Idle gaps collapse into a band
-  that names the wait. Tabs: Timeline, Agents, Artifacts, Metadata. It shows
-  one span of at most a day and 300 blocks; Earlier pages back.
+  that names the wait. Tabs: Timeline, Agents, Artifacts, Metadata. The
+  timeline draws at a fixed, readable scale in its own scrolling area, with
+  the column headers pinned, and opens at now. It loads one span of at most
+  a day and 300 blocks; scrolling to the top loads the span before in place.
+  Every pull request shown is a real link: a right, middle or modified click
+  does what the browser does with a link, and in BB's desktop app a right
+  click offers Open in browser and Copy link.
 - **Dashboard**: the JSON document a per-project metrics command prints, as
   charts and tables. The plugin computes no metric.
 

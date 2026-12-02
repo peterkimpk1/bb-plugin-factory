@@ -90,7 +90,7 @@ export function verificationBlock(row: VerificationRow, threadId: string): Block
  * when `trailing` is set and the run is idle now. Each takes its reason.
  */
 export function idleGaps(
-  blocks: readonly Block[],
+  blocks: readonly { start: number; end: number | null }[],
   signals: readonly WaitSignal[],
   options: { minGapMs: number; now: number; trailing: boolean },
 ): IdleGap[] {
@@ -129,7 +129,7 @@ export type TimelineLayout = {
 
 export type LayoutOptions = {
   now: number;
-  /** Pixels per minute of active time; `autoScale` picks one. */
+  /** Pixels per minute of active time. */
   pxPerMinute: number;
   gapPx: number;
   minBlockPx: number;
@@ -137,10 +137,25 @@ export type LayoutOptions = {
   tickSpacingPx: number;
 };
 
-/** A scale that fits a run's active time in about `targetPx`, within readable bounds. */
-export function autoScale(activeMs: number, targetPx = 720): number {
-  const minutes = Math.max(1, activeMs / 60_000);
-  return Math.min(6, Math.max(0.25, targetPx / minutes));
+/**
+ * The run page's scrolling timeline: a fixed time scale where a block is
+ * readable, a floor on block height, and quiet gaps still collapsed. The
+ * timeline scrolls; it never squeezes a long span into the pane.
+ */
+export const SCROLL_SCALE = { pxPerMinute: 2, minBlockPx: 14, gapPx: 32, tickSpacingPx: 44 } as const;
+
+/**
+ * Spans loaded one after another (the latest first, then each earlier one)
+ * as one timeline: every block and gap once, the later span's copy winning.
+ */
+export function mergeSpans<B extends { id: string }, G extends { start: number }>(spans: readonly { blocks: readonly B[]; gaps: readonly G[] }[]): { blocks: B[]; gaps: G[] } {
+  const blocks = new Map<string, B>();
+  const gaps = new Map<number, G>();
+  for (const span of spans) {
+    for (const block of span.blocks) if (!blocks.has(block.id)) blocks.set(block.id, block);
+    for (const gap of span.gaps) if (!gaps.has(gap.start)) gaps.set(gap.start, gap);
+  }
+  return { blocks: [...blocks.values()], gaps: [...gaps.values()].sort((left, right) => left.start - right.start) };
 }
 
 const TICK_STEPS_MIN = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440];
@@ -177,27 +192,30 @@ export function layoutTimeline(blocks: readonly Block[], gaps: readonly IdleGap[
     return at < first ? 0 : top;
   };
 
+  // Lanes go by drawn extent, not by time, so a short turn drawn at the
+  // floor height never covers the next one in its column.
   const laid: LaidOutBlock[] = [];
   for (const column of new Set(blocks.map((block) => block.column))) {
     const inColumn = blocks.filter((block) => block.column === column).sort((left, right) => left.start - right.start);
     let cluster: LaidOutBlock[] = [];
-    let clusterEnd = -Infinity;
-    const laneEnds: number[] = [];
+    let clusterBottom = -Infinity;
+    const laneBottoms: number[] = [];
     const flush = () => {
       const lanes = Math.max(1, ...cluster.map((block) => block.lane + 1));
       for (const block of cluster) block.lanes = lanes;
       cluster = [];
-      laneEnds.length = 0;
+      laneBottoms.length = 0;
     };
     for (const block of inColumn) {
       const end = block.end ?? options.now;
-      if (block.start >= clusterEnd) flush();
-      let lane = laneEnds.findIndex((laneEnd) => laneEnd <= block.start);
-      if (lane === -1) lane = laneEnds.length;
-      laneEnds[lane] = end;
-      clusterEnd = Math.max(clusterEnd, end);
       const blockTop = yAt(block.start);
-      const laidBlock: LaidOutBlock = { ...block, top: blockTop, height: Math.max(options.minBlockPx, yAt(end) - blockTop), lane, lanes: 1 };
+      const height = Math.max(options.minBlockPx, yAt(end) - blockTop);
+      if (blockTop >= clusterBottom) flush();
+      let lane = laneBottoms.findIndex((bottom) => bottom <= blockTop);
+      if (lane === -1) lane = laneBottoms.length;
+      laneBottoms[lane] = blockTop + height;
+      clusterBottom = Math.max(clusterBottom, blockTop + height);
+      const laidBlock: LaidOutBlock = { ...block, top: blockTop, height, lane, lanes: 1 };
       cluster.push(laidBlock);
       laid.push(laidBlock);
     }
