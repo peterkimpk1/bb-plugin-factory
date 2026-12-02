@@ -22,9 +22,12 @@ const OPUS: Model = { providerId: "claude-code", model: "claude-opus-5-5", reaso
 const SONNET: Model = { providerId: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" };
 const SOL: Model = { providerId: "codex", model: "gpt-6.2-sol", reasoning: "high" };
 
+export type Line = { who: "peter" | "agent" | "bb" | "automation" | "assistant"; at: number; text: string };
+
 const threads: ThreadFacts[] = [];
 const events = new Map<string, RawEvent[]>();
 const models = new Map<string, Model>();
+export const transcripts = new Map<string, Line[]>();
 let seq = 0;
 
 function thread(id: string, facts: Partial<ThreadFacts> & { title: string; createdAt: number }, model: Model = OPUS): string {
@@ -45,12 +48,13 @@ function thread(id: string, facts: Partial<ThreadFacts> & { title: string; creat
   });
   models.set(id, model);
   events.set(id, []);
+  transcripts.set(id, []);
   return id;
 }
 
 type From = "peter" | "agent" | "bb" | "automation";
-/** One turn: the request, its start and (unless still running) its end. */
-function turn(id: string, from: From, start: number, end: number | null, prompt: string, outcome = "completed") {
+/** One turn: the request, its start and (unless still running) its end, plus the lines the stand-in thread view shows. */
+function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
   const model = models.get(id)!;
   const list = events.get(id)!;
   const text = from === "automation" ? `[bb automation nightly-deps] ${prompt}` : prompt;
@@ -62,6 +66,9 @@ function turn(id: string, from: From, start: number, end: number | null, prompt:
   });
   list.push({ seq: ++seq, type: "turn/started", createdAt: ago(start) + 5_000, data: {} });
   if (end !== null) list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
+  const lines = transcripts.get(id)!;
+  lines.push({ who: from, at: ago(start), text: prompt });
+  if (reply !== "") lines.push({ who: "assistant", at: end === null ? ago(start) + MIN : ago(end), text: reply });
   const facts = threads.find((entry) => entry.id === id)!;
   facts.updatedAt = Math.max(facts.updatedAt, end === null ? NOW : ago(end));
 }
@@ -70,6 +77,7 @@ function question(id: string, asked: number, answered: number | null, prompt: st
   const interaction = (status: string) => ({ id: `int_${id}_${asked}`, status, payload: { kind: "user_question", questions: [{ prompt }] } });
   list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(asked), data: { interaction: interaction("pending") } });
   if (answered !== null) list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(answered), data: { interaction: interaction("resolved") } });
+  transcripts.get(id)!.push({ who: "assistant", at: ago(asked), text: `Question for Peter: ${prompt}` });
 }
 function usageLimit(id: string, at: number, until: number) {
   events.get(id)!.push({
@@ -78,6 +86,7 @@ function usageLimit(id: string, at: number, until: number) {
     createdAt: ago(at),
     data: { detail: `Request rejected (429) · No pooled account is eligible. The next one is available at ${new Date(ago(until)).toISOString()}.`, errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
   });
+  transcripts.get(id)!.push({ who: "bb", at: ago(at), text: "Usage limit reached (429). BB retries when an account frees up." });
 }
 
 // ---------- desks ----------
@@ -98,105 +107,105 @@ const Abuild = thread("thr_a3412build", { parentId: A, title: "Build: supplier i
 const Acopy = thread("thr_a3412copy0", { parentId: A, title: "Build: import error toast copy", createdAt: ago(289) }, SONNET);
 const Areview = thread("thr_a3412revw0", { parentId: A, title: "Review the NM-3412 diff", createdAt: ago(166) });
 const Aqual = thread("thr_a3412qual0", { parentId: A, title: "Qualify and merge NM-3412", createdAt: ago(121), status: "active" });
-turn(A, "peter", 300, 291, "Plan NM-3412. Supplier CSV imports fail with four different error shapes; make them one. Dispatch builders.");
-turn(Abuild, "agent", 289, 247, "Map every supplier import failure to one ImportError shape with a row number and a fix hint.");
-turn(Acopy, "agent", 288, 263, "Write the toast and inline copy for the new import errors.");
-turn(Abuild, "agent", 245, 229, "Cover the duplicate-row path with targeted tests.");
-turn(A, "bb", 226, 221, "Both builders finished.");
+turn(A, "peter", 300, 291, "Plan NM-3412. Supplier CSV imports fail with four different error shapes; make them one. Dispatch builders.", "Planned three slices. Spawned a builder for the error mapping and one for the toast copy.");
+turn(Abuild, "agent", 289, 247, "Map every supplier import failure to one ImportError shape with a row number and a fix hint.", "Mapped parse, schema, duplicate and permission failures. 14 files changed.");
+turn(Acopy, "agent", 288, 263, "Write the toast and inline copy for the new import errors.", "Wrote copy for four error kinds, with one fix per message.");
+turn(Abuild, "agent", 245, 229, "Cover the duplicate-row path with targeted tests.", "Added 9 targeted tests; all pass.");
+turn(A, "bb", 226, 221, "Both builders finished.", "");
 question(A, 221, 172, "Should a duplicate row (409) warn and skip, or fail the whole import?");
-turn(A, "peter", 172, 166, "Warn and skip, and list the skipped rows in the summary.");
-turn(Areview, "agent", 165, 141, "Review the NM-3412 diff against the acceptance criteria.");
-turn(Abuild, "agent", 138, 121, "Fix the two review findings.");
-turn(Aqual, "agent", 120, 64, "Qualify NM-3412: run the verification receipt and open the PR.");
-turn(A, "bb", 62, 58, "Qualifier finished; main moved.");
-turn(Aqual, "agent", 57, null, "Rebase onto main and re-run verification.");
+turn(A, "peter", 172, 166, "Warn and skip, and list the skipped rows in the summary.", "Sent the decision to the builder and spawned a reviewer.");
+turn(Areview, "agent", 165, 141, "Review the NM-3412 diff against the acceptance criteria.", "Two findings: the skipped-row list is unbounded, and one hint names the wrong column.");
+turn(Abuild, "agent", 138, 121, "Fix the two review findings.", "Capped the skipped-row list at 50 with a count, fixed the hint.");
+turn(Aqual, "agent", 120, 64, "Qualify NM-3412: run the verification receipt and open the PR.", "Receipt passed on 9d03e7a after one targeted-test failure. Opened PR #2871.");
+turn(A, "bb", 62, 58, "Qualifier finished; main moved.", "Asked the qualifier to rebase and re-run verification.");
+turn(Aqual, "agent", 57, null, "Rebase onto main and re-run verification.", "");
 
 // ---------- B: waiting on a decision task ----------
 
 const B = thread("thr_b3430lead0", { title: "NM-3430: Factory views for BB", createdAt: ago(560), projectId: "proj_bbf", hostId: "host_mbp", branch: "peter/NM-3430-factory-views" });
 const Bbuild = thread("thr_b3430build", { parentId: B, title: "Build the run index and the three pages", createdAt: ago(540), projectId: "proj_bbf", hostId: "host_mbp" });
 const Breview = thread("thr_b3430revw0", { parentId: B, title: "Review the Factory views diff", createdAt: ago(150), projectId: "proj_bbf", hostId: "host_mbp" });
-turn(B, "peter", 559, 548, "Build FV-1: Runs, the run page and the dashboard, read-only.");
-turn(Bbuild, "agent", 540, 372, "Build the run index, its tests and the three pages.");
-turn(Bbuild, "agent", 360, 214, "Build the demo and the dashboard charts.");
-turn(Breview, "agent", 149, 118, "Review the Factory views diff.");
-turn(B, "agent", 110, 96, "Open the publishing decision for Peter.");
+turn(B, "peter", 559, 548, "Build FV-1: Runs, the run page and the dashboard, read-only.", "Fit check passed. Spawned a builder.");
+turn(Bbuild, "agent", 540, 372, "Build the run index, its tests and the three pages.", "51 tests pass; typecheck and plugin build pass.");
+turn(Bbuild, "agent", 360, 214, "Build the demo and the dashboard charts.", "Demo attached to the task.");
+turn(Breview, "agent", 149, 118, "Review the Factory views diff.", "No blocking findings.");
+turn(B, "agent", 110, 96, "Open the publishing decision for Peter.", "Opened NM-3456.");
 
 // ---------- C: waiting on a Trail gate, started by the Merge desk ----------
 
 const C = thread("thr_c3398lead0", { parentId: "thr_mergedesk0", title: "NM-3398: Deploy pricing migration 0142", createdAt: ago(205) });
-turn(C, "agent", 204, 151, "Deploy migration 0142 (pricing tiers) through the deploy workflow.");
-turn(C, "agent", 149, 61, "Run the deploy preflight and the dry run.");
+turn(C, "agent", 204, 151, "Deploy migration 0142 (pricing tiers) through the deploy workflow.", "Classified as additive. Preflight passed.");
+turn(C, "agent", 149, 61, "Run the deploy preflight and the dry run.", "Dry run clean on a production snapshot. Gate opened.");
 
 // ---------- D: running in Build, after a usage limit ----------
 
 const D = thread("thr_d3420lead0", { title: "NM-3420: Vendor scorecard page", createdAt: ago(250), hostId: "host_mbp" });
 const Dtable = thread("thr_d3420table", { parentId: D, title: "Build: scorecard table and filters", createdAt: ago(236), hostId: "host_mbp", status: "active" }, SOL);
 const Dapi = thread("thr_d3420api00", { parentId: D, title: "Build: scorecard API route", createdAt: ago(235), hostId: "host_mbp" });
-turn(D, "peter", 249, 238, "Build the vendor scorecard page from the NM-3420 design.");
-turn(Dapi, "agent", 235, 183, "Add GET /api/vendors/:id/scorecard.");
-turn(Dtable, "agent", 236, 142, "Build the scorecard table, filters and empty state.");
+turn(D, "peter", 249, 238, "Build the vendor scorecard page from the NM-3420 design.", "Spawned two builders.");
+turn(Dapi, "agent", 235, 183, "Add GET /api/vendors/:id/scorecard.", "Route and tests done.");
+turn(Dtable, "agent", 236, 142, "Build the scorecard table, filters and empty state.", "Table and filters done; empty state next.");
 usageLimit(Dtable, 141, 94);
-turn(Dtable, "bb", 94, null, "Resume after the usage limit.");
+turn(Dtable, "bb", 94, null, "Resume after the usage limit.", "");
 
 // ---------- E: an automation, running ----------
 
 const E = thread("thr_e0000auto0", { title: "Nightly dependency audit", createdAt: ago(36), originPluginId: "automations", status: "active" }, SONNET);
-turn(E, "automation", 35, null, "Audit outdated and vulnerable dependencies and open one PR per fix.");
+turn(E, "automation", 35, null, "Audit outdated and vulnerable dependencies and open one PR per fix.", "");
 
 // ---------- F: blocked ----------
 
 const F = thread("thr_f3377lead0", { title: "NM-3377: Supplier SSO with Okta", createdAt: ago(60 * 22) });
 const Fbuild = thread("thr_f3377build", { parentId: F, title: "Build: Okta SAML handshake", createdAt: ago(60 * 22 - 8) }, SOL);
-turn(F, "peter", 60 * 22, 60 * 22 - 7, "Start NM-3377.");
-turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake against the Okta sandbox.");
+turn(F, "peter", 60 * 22, 60 * 22 - 7, "Start NM-3377.", "Spawned a builder.");
+turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake against the Okta sandbox.", "Blocked: the sandbox tenant needs an admin to approve the app.");
 
 // ---------- G: failed, started by the Chief desk ----------
 
 const G = thread("thr_g0000fail0", { parentId: "thr_chiefdesk0", title: "Rebuild the verification cache", createdAt: ago(470), status: "error" });
-turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "failed");
+turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed");
 
 // ---------- H–M: complete ----------
 
 const H = thread("thr_h3401lead0", { title: "NM-3401: Fix the login copy", createdAt: ago(60 * 7), hostId: "host_mbp" });
 const Hbuild = thread("thr_h3401build", { parentId: H, title: "Build: login copy", createdAt: ago(60 * 7 - 4), hostId: "host_mbp" }, SONNET);
-turn(H, "peter", 60 * 7, 60 * 7 - 3, "Fix the login copy from the support ticket.");
-turn(Hbuild, "agent", 60 * 7 - 4, 60 * 7 - 31, "Change the copy and its tests.");
+turn(H, "peter", 60 * 7, 60 * 7 - 3, "Fix the login copy from the support ticket.", "Spawned a builder.");
+turn(Hbuild, "agent", 60 * 7 - 4, 60 * 7 - 31, "Change the copy and its tests.", "Done; PR #2859.");
 
 const I = thread("thr_i3395lead0", { parentId: "thr_chiefdesk0", title: "NM-3395: Audit RLS policies on supplier tables", createdAt: ago(60 * 9) });
-turn(I, "agent", 60 * 9, 60 * 8 - 10, "Audit row-level security on the supplier tables.");
+turn(I, "agent", 60 * 9, 60 * 8 - 10, "Audit row-level security on the supplier tables.", "No gaps; one redundant policy noted on the task.");
 
 const J = thread("thr_j0000deck0", { title: "Weekly PR deck", createdAt: ago(60 * 26), originPluginId: "automations" }, SONNET);
-turn(J, "automation", 60 * 26, 60 * 25 - 20, "Build and email the weekly PR deck.");
+turn(J, "automation", 60 * 26, 60 * 25 - 20, "Build and email the weekly PR deck.", "Deck sent.");
 
 const K = thread("thr_k3388lead0", { parentId: "thr_mergedesk0", title: "NM-3388: Order history CSV export", createdAt: ago(190) });
-turn(K, "agent", 189, 121, "Qualify NM-3388 and queue PR #2861.");
+turn(K, "agent", 189, 121, "Qualify NM-3388 and queue PR #2861.", "Receipt passed; PR #2861 is in the merge queue.");
 
 const L = thread("thr_l3360lead0", { parentId: "thr_gone000000", title: "NM-3360: Backfill supplier ratings", createdAt: ago(60 * 30) });
-turn(L, "agent", 60 * 30, 60 * 29 - 15, "Backfill supplier ratings from the 2025 export.");
+turn(L, "agent", 60 * 30, 60 * 29 - 15, "Backfill supplier ratings from the 2025 export.", "Backfilled 4,212 ratings.");
 
 const M = thread("thr_m0000sent0", { title: "Triage Sentry spikes from the weekend", createdAt: ago(60 * 28), hostId: "host_mbp" });
-turn(M, "peter", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.");
+turn(M, "peter", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.", "Two spikes, both from one bad deploy; already fixed by NM-3366.");
 
 // ---------- N: a standing coordinator with three weeks of work items ----------
 
 const N = thread("thr_n1788coord", { parentId: "thr_chiefdesk0", title: "Coordinate the merge queue (NM-1788)", createdAt: ago(60 * 24 * 21), status: "active" });
-for (let hour = 21 * 24; hour >= 3; hour -= 3) turn(N, "agent", hour * 60, hour * 60 - 12, "Check the queue and start the next qualification.");
-turn(N, "agent", 20, null, "Check the queue and start the next qualification.");
+for (let hour = 21 * 24; hour >= 3; hour -= 3) turn(N, "agent", hour * 60, hour * 60 - 12, "Check the queue and start the next qualification.", "");
+turn(N, "agent", 20, null, "Check the queue and start the next qualification.", "");
 /** Work item starts, minutes ago: the newest four by hand, the rest spread over three weeks. */
 const itemStarts = [35, 150, 420, 900, ...Array.from({ length: 20 }, (_, index) => 60 * 20 + index * 60 * 24)];
 const workItems = itemStarts.map((start, index) => {
   const key = `NM-${3340 - index}`;
   const id = thread(`thr_nitem${String(index).padStart(3, "0")}`, { parentId: N, title: `Qualify PR #${2900 - index} for ${key}`, createdAt: ago(start), status: index === 0 ? "active" : index === 3 ? "error" : "idle" }, index % 3 === 0 ? SOL : OPUS);
-  if (index === 0) turn(id, "agent", start - 1, null, `Qualify PR #${2900 - index} for ${key}.`);
-  else if (index === 3) turn(id, "agent", start - 1, start - 30, `Qualify PR #${2900 - index} for ${key}.`, "failed");
+  if (index === 0) turn(id, "agent", start - 1, null, `Qualify PR #${2900 - index} for ${key}.`, "");
+  else if (index === 3) turn(id, "agent", start - 1, start - 30, `Qualify PR #${2900 - index} for ${key}.`, "The receipt failed: two RLS tests regressed.", "failed");
   else {
-    turn(id, "agent", start - 1, start - 28, `Qualify PR #${2900 - index} for ${key}.`);
+    turn(id, "agent", start - 1, start - 28, `Qualify PR #${2900 - index} for ${key}.`, "Receipt passed; queued for merge.");
     if (index === 1) question(id, start - 30, null, `Approve production migration 0151 for ${key}?`);
   }
   if (index % 5 === 4) {
     const reviewer = thread(`thr_nrev${String(index).padStart(3, "0")}`, { parentId: id, title: `Review PR #${2900 - index}`, createdAt: ago(start - 10) }, SONNET);
-    turn(reviewer, "agent", start - 10, start - 24, `Review PR #${2900 - index}.`);
+    turn(reviewer, "agent", start - 10, start - 24, `Review PR #${2900 - index}.`, "No blocking findings.");
   }
   return id;
 });

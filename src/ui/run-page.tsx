@@ -1,7 +1,8 @@
-// The run page: the run's timeline, agents, artifacts and metadata. A
-// conversation opens in BB's own thread view, beside the panel, only when
-// asked: embedding it made every run page load a whole thread.
-import { useState, type ReactNode } from "react";
+// The run page: the selected agent's conversation in BB's own thread view on
+// the left, and beside it the run's timeline, agents, artifacts and metadata.
+// The timeline draws from the background index first; the conversation mounts
+// after that, in its own pane (see conversation.ts).
+import { Suspense, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,9 +12,10 @@ import type { AgentRow, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { ColumnChip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
+import { ConversationBoundary, useConversationMount } from "./conversation";
 import { TimelineView } from "./timeline-view";
 
-type Tab = "timeline" | "agents" | "artifacts" | "metadata";
+type Tab = "timeline" | "agents" | "artifacts" | "metadata" | "conversation";
 
 export function RunPage({ rootId, threadId }: { rootId: string; threadId: string | null }) {
   const host = useHost();
@@ -93,19 +95,84 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
         </div>
       </header>
 
-      <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
-      <Tabs value={tab} tabs={tabs} onChange={setTab} className="overflow-x-auto px-4" />
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <div className="pt-2">
-          <UnavailableNote names={data.unavailable} />
-        </div>
-        {panel}
+      {/* Wide: conversation beside the panel. Narrow: the conversation is one more tab. */}
+      <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(400px,40%)]">
+        <section className="flex min-h-0 flex-col border-r border-border">
+          <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
+          <div className="min-h-0 flex-1">
+            <ConversationPane threadId={agent.threadId} />
+          </div>
+        </section>
+        <section className="flex min-h-0 flex-col">
+          <Tabs value={tab === "conversation" ? "timeline" : tab} tabs={tabs} onChange={setTab} className="px-4" />
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+            <div className="pt-2">
+              <UnavailableNote names={data.unavailable} />
+            </div>
+            {panel}
+          </div>
+        </section>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col lg:hidden">
+        <Tabs value={tab} tabs={[{ value: "conversation", label: "Conversation" }, ...tabs]} onChange={setTab} className="overflow-x-auto px-4" />
+        {tab === "conversation" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
+            <div className="min-h-0 flex-1">
+              <ConversationPane threadId={agent.threadId} />
+            </div>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{panel}</div>
+        )}
       </div>
     </div>
   );
 }
 
-/** The selected agent: a control with its list in a popover, and Open thread for its conversation in BB. */
+/**
+ * The selected agent's conversation, in BB's own thread view. It mounts after
+ * the page's first paint and only while on screen, one thread at a time, and
+ * a failure or a slow load stays inside this pane.
+ */
+function ConversationPane({ threadId }: { threadId: string }) {
+  const host = useHost();
+  const pane = useRef<HTMLDivElement>(null);
+  const mounted = useConversationMount(threadId, pane);
+  const loading = <PaneNote icon="LoaderCircle" spin>Loading the conversation</PaneNote>;
+  return (
+    <div ref={pane} className="h-full min-h-0" data-conversation={mounted === null ? "deferred" : "mounted"}>
+      {mounted === null ? (
+        loading
+      ) : (
+        <ConversationBoundary
+          key={mounted}
+          fallback={(error, retry) => (
+            <PaneNote icon="CloudOff" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
+              The conversation could not load: {error.message || "unknown error"}. The timeline is unaffected.
+            </PaneNote>
+          )}
+        >
+          <Suspense fallback={loading}>
+            <host.ThreadView threadId={mounted} />
+          </Suspense>
+        </ConversationBoundary>
+      )}
+    </div>
+  );
+}
+
+function PaneNote({ icon, spin = false, action, children }: { icon: IconName; spin?: boolean; action?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex h-full min-h-40 flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground" role="status">
+      <Icon name={icon} className={cn("size-5", spin ? "animate-spin" : null)} aria-hidden />
+      <p className="max-w-sm">{children}</p>
+      {action}
+    </div>
+  );
+}
+
+/** Which agent's conversation shows: a control with its list in a popover on it. */
 function AgentBar({ agents, agent, onSelect, onOpen }: { agents: AgentRow[]; agent: AgentRow; onSelect: (threadId: string) => void; onOpen: () => void }) {
   const [open, setOpen] = useState(false);
   return (
