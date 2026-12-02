@@ -654,11 +654,18 @@ try {
     }
     out.bundleLoaded = await ev((h) => window.__fv.bundleLoaded(h), SPEC.bundle);
     await ev(() => window.__fv.startQuiet());
+    // The page stays open between batches; only what starts inside this
+    // batch, between its two load and head checks, is this batch's.
+    const startAt = await ev(() => {
+      window.__fv.takeWindows();
+      window.__fv.takeQuiet();
+      return performance.now();
+    });
     const stop = Date.now() + SPEC.liveMs;
     while (Date.now() < stop) await sleep(1000);
     await sleep(1500);
-    out.live = await ev(() => window.__fv.takeWindows());
-    out.quiet = await ev(() => window.__fv.takeQuiet());
+    out.live = (await ev(() => window.__fv.takeWindows())).filter((update) => update.t >= startAt);
+    out.quiet = (await ev(() => window.__fv.takeQuiet())).filter((window) => window.t >= startAt);
     out.route = await ev(() => location.pathname);
   } else {
     while (left() > SPEC.docMs && out.docs.length < SPEC.maxDocs) {
