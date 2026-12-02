@@ -3,7 +3,7 @@
 // reaches GitHub.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -452,6 +452,24 @@ test("the defaults: the minimum BB covers the Factory's own engines, and --ref m
     "git:https://github.com/peterkimpk1/bb-plugin-factory.git@feat/NM-3456-bootstrap",
     "git:https://github.com/peterkimpk1/bb-plugin-discord-notifications.git@main",
   ]);
+});
+
+test("the setup starts when Node is given its path through a symlink or with a doubled slash, as macOS's $TMPDIR gives it", () => {
+  const source = fileURLToPath(new URL("../setup/bootstrap.mjs", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "factory-setup-start-"));
+  try {
+    mkdirSync(join(dir, "real"));
+    copyFileSync(source, join(dir, "real", "bootstrap.mjs"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    for (const path of [join(dir, "real", "bootstrap.mjs"), `${dir}//real/bootstrap.mjs`, join(dir, "link", "bootstrap.mjs")]) {
+      // --ref without a branch is refused by main() before it reads anything.
+      const result = spawnSync(process.execPath, [path, "--ref"], { encoding: "utf8" });
+      assert.equal(result.status, 2, `main() ran for ${path}`);
+      assert.match(result.stderr, /--ref needs a branch name\./);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the shell entry stops off the stack and explains a missing gh or Node.js in plain words", (t) => {

@@ -15,8 +15,8 @@
 // From a clone: node setup/bootstrap.mjs [--ref <branch>]. --ref installs
 // the Factory from that branch; the other plugins keep their own ref.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const GUIDE = "the Factory setup guide";
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -588,6 +588,18 @@ export function main(argv = process.argv.slice(2), { defaultsUrl = new URL("./de
   return setup({ defaults });
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main();
+/**
+ * Whether Node was started on this file. Node names the module by its real
+ * path, while argv keeps the path as typed: on macOS the setup runs from
+ * $TMPDIR, which is under the /var symlink and ends in a slash.
+ */
+function startedDirectly() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
+
+if (startedDirectly()) process.exitCode = main();
