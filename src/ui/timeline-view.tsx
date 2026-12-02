@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { COLUMNS, COLUMN_LABELS } from "../model";
 import type { RunDetail } from "../contract";
-import { SCROLL_SCALE, layoutTimeline, type IdleGap, type LaidOutBlock, type TimelineLayout } from "../timeline";
+import { SCROLL_SCALE, layoutTimeline, scrollShift, type IdleGap, type LaidOutBlock, type TimelineLayout } from "../timeline";
 import { WAIT_REASON_LABELS } from "../waits";
 import { clock, dateTime, duration, modelName, plural, zoneName } from "./format";
 import { COLUMN_STYLE } from "./parts";
@@ -47,21 +47,29 @@ export function TimelineView({
   const layout = useMemo(() => (laidOut.current = shareEqual(laidOut.current, layoutTimeline(blocks, gaps, { now: detail.now, ...SCROLL_SCALE }))), [blocks, gaps, detail.now]);
   const running = blocks.some((block) => block.end === null);
   const scroller = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
-  const seen = useRef<{ rootId: string; first: number; height: number } | null>(null);
-  const first = blocks.length === 0 ? 0 : Math.min(...blocks.map((block) => block.start));
+  const seen = useRef<{ rootId: string; layout: TimelineLayout } | null>(null);
+  const rootId = detail.summary.rootId;
 
-  // Opens at now. An earlier span arriving above keeps what was on screen in
-  // place; new turns below keep the view at now if it was there.
+  // Opens at now, and new turns keep the view at now if it was there.
+  // Otherwise the block at the top of the view stays where it was on screen
+  // (see scrollShift); the browser's own scroll anchoring skips these
+  // absolutely placed blocks, so the area turns it off.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) return;
     const before = seen.current;
-    if (before === null || before.rootId !== detail.summary.rootId) element.scrollTop = element.scrollHeight;
-    else if (first < before.first) element.scrollTop += layout.height - before.height;
-    else if (atBottom.current) element.scrollTop = element.scrollHeight;
-    seen.current = { rootId: detail.summary.rootId, first, height: layout.height };
-  }, [layout.height, first, detail.summary.rootId]);
+    seen.current = { rootId, layout };
+    if (before === null || before.rootId !== rootId || atBottom.current) {
+      element.scrollTop = element.scrollHeight;
+      return;
+    }
+    if (before.layout === layout || canvas.current === null) return;
+    const offset = canvas.current.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
+    const shift = scrollShift(before.layout, layout, element.scrollTop - offset);
+    if (shift !== 0) element.scrollTop += shift;
+  }, [layout, rootId]);
 
   const onScroll = () => {
     const element = scroller.current;
@@ -74,7 +82,7 @@ export function TimelineView({
     return <div className="px-2 py-12 text-center text-sm text-muted-foreground">No turns recorded for this run yet.</div>;
   }
   return (
-    <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto text-xs" data-timeline="scroll">
+    <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto text-xs [overflow-anchor:none]" data-timeline="scroll">
       <div className="sticky top-0 z-10 grid border-b border-border bg-background" style={{ gridTemplateColumns: `${TIME_COL_PX}px repeat(4, minmax(0, 1fr))` }}>
         <div className="flex min-h-9 items-center justify-end pr-2 text-muted-foreground">{zoneName()}</div>
         {COLUMNS.map((column) => (
@@ -102,7 +110,7 @@ export function TimelineView({
           <span>Start of the run</span>
         )}
       </div>
-      <div className="relative" style={{ height: layout.height + 16 }}>
+      <div ref={canvas} className="relative" style={{ height: layout.height + 16 }}>
         <div className="absolute inset-y-0 grid w-full" style={{ gridTemplateColumns: `${TIME_COL_PX}px repeat(4, minmax(0, 1fr))` }} aria-hidden>
           <div />
           {COLUMNS.map((column) => (

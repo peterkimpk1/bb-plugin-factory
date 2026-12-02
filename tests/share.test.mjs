@@ -9,7 +9,7 @@ import { MIN, T0 } from "./fixtures.mjs";
 
 const { shareEqual } = await import("../src/ui/share.ts");
 const { forgetReads, openRead, settleRead } = await import("../src/ui/reads.ts");
-const { SCROLL_SCALE, layoutTimeline, mergeSpans } = await import("../src/timeline.ts");
+const { SCROLL_SCALE, layoutTimeline, mergeSpans, scrollShift } = await import("../src/timeline.ts");
 const { createComposer } = await import("../src/ui/composer.ts");
 
 const HOUR = 60 * MIN;
@@ -60,6 +60,25 @@ test("a change signal that moves only the clock re-renders no timeline block: it
   const before = layoutTimeline(shown.data.blocks, shown.data.gaps, { now: shown.data.now, ...SCROLL_SCALE });
   const later = shareEqual(before, layoutTimeline(after.data.blocks, after.data.gaps, { now: after.data.now, ...SCROLL_SCALE }));
   assert.equal(later, before);
+});
+
+test("a refresh keeps the block at the top of the view where it was when the span moves on", () => {
+  const blocks = Array.from({ length: 40 }, (_, n) => block(n, T0 + n * 30 * MIN));
+  const before = layoutTimeline(blocks, [], { now: T0 + 40 * 30 * MIN, ...SCROLL_SCALE });
+  const reading = before.blocks.find((entry) => entry.id === "thr_a:20");
+  // The oldest two blocks leave the span and two new ones arrive: everything below moves up.
+  const moved = [...blocks.slice(2), block(40, T0 + 40 * 30 * MIN), block(41, T0 + 41 * 30 * MIN)];
+  const after = layoutTimeline(moved, [], { now: T0 + 42 * 30 * MIN, ...SCROLL_SCALE });
+  const shift = scrollShift(before, after, reading.top);
+  const now = after.blocks.find((entry) => entry.id === "thr_a:20");
+  assert.ok(shift < 0, "the content moved up");
+  assert.equal(reading.top + shift, now.top, "scrolling by the shift leaves the block being read where it was");
+  // An earlier span loading above moves it down instead, by the height it adds.
+  const earlier = [block(-2, T0 - 60 * MIN), block(-1, T0 - 30 * MIN), ...blocks];
+  const loaded = layoutTimeline(earlier, [], { now: T0 + 40 * 30 * MIN, ...SCROLL_SCALE });
+  assert.equal(reading.top + scrollShift(before, loaded, reading.top), loaded.blocks.find((entry) => entry.id === "thr_a:20").top);
+  // Nothing changed: nothing moves.
+  assert.equal(scrollShift(before, before, reading.top), 0);
 });
 
 test("a draft in the message box survives a refresh of the data", async () => {
