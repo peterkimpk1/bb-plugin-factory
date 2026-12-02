@@ -7,7 +7,11 @@
 // before and after each batch, and the bundle the page itself loaded.
 //
 //   node perf/harness.mjs --config <file> --out <file.json> [--samples 20]
-//     [--phases nav,live] [--live-seconds 100] [--max-docs 6] [--label text]
+//     [--phases nav,live] [--live-seconds 100] [--max-docs 6] [--max-load 15]
+//     [--label text] [--resume]
+//
+// Every batch reads the serving machine's load1 before and after. Over
+// --max-load it waits before a batch, and drops a batch that ends over it.
 //   node perf/harness.mjs --report <file.json> [<file.json>]
 //
 // The config names the browser session, its machine, the BB web app's origin
@@ -58,7 +62,7 @@ const PATH_NOTE = {
 };
 
 function args(argv) {
-  const out = { samples: 20, phases: "nav,live", liveSeconds: 100, label: "", maxDocs: 6 };
+  const out = { samples: 20, phases: "nav,live", liveSeconds: 100, label: "", maxDocs: 6, maxLoad: 15, loadWaitSeconds: 300 };
   for (let index = 0; index < argv.length; index += 1) {
     const key = argv[index];
     const value = argv[index + 1];
@@ -68,7 +72,12 @@ function args(argv) {
     else if (key === "--phases") out.phases = value;
     else if (key === "--live-seconds") out.liveSeconds = Number(value);
     else if (key === "--label") out.label = value;
+    else if (key === "--max-load") out.maxLoad = Number(value);
     else if (key === "--max-docs") out.maxDocs = Number(value);
+    else if (key === "--resume") {
+      out.resume = true;
+      continue;
+    }
     else if (key === "--report") {
       out.report = argv.slice(index + 1);
       break;
@@ -115,6 +124,14 @@ async function head(config) {
   const plugins = JSON.parse(await bb(["plugin", "list", "--json"]));
   const plugin = (Array.isArray(plugins) ? plugins : (plugins.plugins ?? [])).find((entry) => entry.id === PLUGIN);
   return { commit, bundle: plugin?.app?.bundle?.hash ?? null, status: plugin?.status ?? null };
+}
+
+/** The serving machine's one-minute load average, from a single sysctl. */
+async function load1(config) {
+  const text = await bb(["terminal", "run", "--machine", config.machine, "--timeout", "30s", "--title", "perf load check", "--", "sysctl", "-n", "vm.loadavg"]);
+  const value = Number(/\{\s*([\d.]+)/.exec(text)?.[1]);
+  if (!Number.isFinite(value)) throw new Error(`no load average in ${text.slice(0, 200)}`);
+  return value;
 }
 
 async function rpc(method, input) {
@@ -690,6 +707,7 @@ function summarize(samples) {
       timeouts: list.filter((sample) => sample.ms === null).length,
       jumps: combo.endsWith(".live") ? list.filter((sample) => sample.jump >= 2).length : undefined,
       heads: [...new Set(list.map((sample) => `${sample.head.commit.slice(0, 7)}/${sample.head.bundle}`))],
+      load1: list.some((sample) => sample.load1 !== undefined) ? [Math.min(...list.map((sample) => sample.load1)), Math.max(...list.map((sample) => sample.load1))] : null,
     });
   }
   const order = Object.keys(TARGETS);
@@ -702,7 +720,7 @@ function printTable(rows, title) {
   console.log(["combination".padEnd(28), "n".padStart(4), "p50".padStart(7), "p95".padStart(7), "max".padStart(7), "target".padStart(7), "  head"].join(""));
   for (const row of rows) {
     const flag = row.under === null ? " " : row.under ? " " : "*";
-    const extra = row.jumps === undefined ? "" : `  jumps ${row.jumps}`;
+    const extra = (row.jumps === undefined ? "" : `  jumps ${row.jumps}`) + (row.load1 === null ? "" : `  load1 ${row.load1[0]}-${row.load1[1]}`);
     console.log([row.combo.padEnd(28), String(row.n).padStart(4), fmt(row.p50).padStart(7), fmt(row.p95).padStart(7), fmt(row.max).padStart(7), (fmt(row.target) + flag).padStart(7), `  ${row.heads.join(",")}${row.timeouts ? `  timeouts ${row.timeouts}` : ""}${extra}`].join(""));
   }
   console.log("* over target. live rows: the longest stretch an update held the main thread (a task over 50 ms with its frame's rendering), 0 when none did; quiet rows are the same measure with no update. cold rows run from navigation start in a fresh document.");
@@ -720,7 +738,10 @@ async function main() {
   const config = JSON.parse(readFileSync(options.config, "utf8"));
   const phases = new Set(options.phases.split(","));
   const runs = await resolveRuns(config);
-  const result = { label: options.label, startedAt: new Date().toISOString(), path: PATH_NOTE, viewport: config.viewport, runs, targets: TARGETS, samples: [], heads: [], batches: [] };
+  // --resume carries on into --out: a batch lost to a dropped connection costs only that batch.
+  const result = options.resume
+    ? JSON.parse(readFileSync(options.out, "utf8"))
+    : { label: options.label, startedAt: new Date().toISOString(), path: PATH_NOTE, viewport: config.viewport, runs, targets: TARGETS, samples: [], heads: [], batches: [] };
   const save = () => writeFileSync(options.out, JSON.stringify(result, null, 1));
   const counts = () => {
     const map = new Map();
@@ -728,17 +749,30 @@ async function main() {
     return map;
   };
   const withHead = async (spec, collect) => {
+    // The serving machine runs BB and agents: no sample while it is over its load cap.
+    let loadBefore = await load1(config);
+    while (loadBefore > options.maxLoad) {
+      console.log(`  load1 ${loadBefore} over ${options.maxLoad}; waiting`);
+      await new Promise((resolve) => setTimeout(resolve, options.loadWaitSeconds * 1000));
+      loadBefore = await load1(config);
+    }
     const before = await head(config);
     const data = await batch(config, { ...spec, bundle: before.bundle });
     const after = await head(config);
+    const loadAfter = await load1(config);
     const same = before.commit === after.commit && before.bundle === after.bundle;
-    result.heads.push({ at: new Date().toISOString(), before, after });
-    result.batches.push({ kind: spec.kind, ms: data.ms, same, notes: (data.docs ?? []).map((doc) => doc.notes), setup: data.setup ?? null, bundleLoaded: data.bundleLoaded ?? null });
+    const calm = loadAfter <= options.maxLoad;
+    result.heads.push({ at: new Date().toISOString(), before, after, load1: [loadBefore, loadAfter] });
+    result.batches.push({ kind: spec.kind, ms: data.ms, same, load1: [loadBefore, loadAfter], kept: same && calm, notes: (data.docs ?? []).map((doc) => doc.notes), setup: data.setup ?? null, bundleLoaded: data.bundleLoaded ?? null });
     if (!same) {
       console.log(`  head changed during the batch (${before.commit.slice(0, 7)}/${before.bundle} -> ${after.commit.slice(0, 7)}/${after.bundle}); dropped`);
-      return;
+      return save();
     }
-    collect(data, before);
+    if (!calm) {
+      console.log(`  load1 rose to ${loadAfter} during the batch; dropped`);
+      return save();
+    }
+    collect(data, { ...before, load1: Math.max(loadBefore, loadAfter) });
     save();
   };
 
@@ -754,7 +788,7 @@ async function main() {
         if (!needed(kind)) continue;
         const spec = { kind, base: config.base, viewport: config.viewport, budgetMs: 95_000, docMs: 30_000, maxDocs: options.maxDocs, run: runs[kind] ?? null, cold: true };
         await withHead(spec, (data, at) => {
-          for (const doc of data.docs) for (const sample of doc.samples) result.samples.push({ ...sample, head: { commit: at.commit, bundle: at.bundle, loaded: doc.bundleLoaded ?? null }, at: new Date().toISOString() });
+          for (const doc of data.docs) for (const sample of doc.samples) result.samples.push({ ...sample, head: { commit: at.commit, bundle: at.bundle, loaded: doc.bundleLoaded ?? null }, load1: at.load1, at: new Date().toISOString() });
         });
         const map = counts();
         console.log(`round ${round} ${kind}: ${[...map].map(([combo, count]) => `${combo}=${count}`).join(" ")}`);
@@ -774,11 +808,11 @@ async function main() {
         await withHead(spec, (data, at) => {
           for (const update of data.live ?? []) {
             if (update.route !== page.path) continue;
-            result.samples.push({ combo: page.combo, ms: update.frames.blocked, longestFrame: update.frames.max, blocking: update.frames.blocking, jump: update.jump, before: update.before, after: update.after, calls: update.calls, frames: update.frames, version: update.version, end: update.end, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, at: new Date().toISOString() });
+            result.samples.push({ combo: page.combo, ms: update.frames.blocked, longestFrame: update.frames.max, blocking: update.frames.blocking, jump: update.jump, before: update.before, after: update.after, calls: update.calls, frames: update.frames, version: update.version, end: update.end, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, load1: at.load1, at: new Date().toISOString() });
           }
           for (const window of data.quiet ?? []) {
             if (window.route !== page.path) continue;
-            result.samples.push({ combo: page.combo.replace(".live", ".quiet"), ms: window.frames.blocked, longestFrame: window.frames.max, frames: window.frames, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, at: new Date().toISOString() });
+            result.samples.push({ combo: page.combo.replace(".live", ".quiet"), ms: window.frames.blocked, longestFrame: window.frames.max, frames: window.frames, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, load1: at.load1, at: new Date().toISOString() });
           }
         });
         console.log(`live ${page.combo}: ${counts().get(page.combo) ?? 0}`);
