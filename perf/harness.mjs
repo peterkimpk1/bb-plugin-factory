@@ -869,6 +869,7 @@ async function main() {
         console.log(`  opened browser session ${opened.id} in place of ${config.session}`);
         result.sessions = [...(result.sessions ?? []), { at: new Date().toISOString(), replaced: config.session, by: opened.id }];
         config.session = opened.id;
+        writeFileSync(options.config, JSON.stringify(config, null, 2));
       }
       return save();
     }
