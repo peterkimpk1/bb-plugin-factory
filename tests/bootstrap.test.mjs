@@ -33,9 +33,18 @@ const SCHEMAS = {
   },
 };
 const IDS = { [FACTORY]: "factory-views", [DISCORD]: "discord-notifications" };
+/** Stack commands the rest of the setup never runs. */
+const STACK_ONLY = ["brew", "supabase", "psql", "deno", "jq", "docker"];
+const existsIn = (world) => (path) => (path === "/opt/homebrew/bin/brew" ? world.brewOnDisk : !world.missingApps.has(path));
 
 function newWorld(changes = {}) {
   return {
+    // The Mac: null for a computer without sw_vers, that is not a Mac.
+    mac: { version: "26.5.2", arm64: true },
+    nodeVersion: "25.2.0",
+    missingCommands: new Set(),
+    missingApps: new Set(),
+    brewOnDisk: false,
     bbCli: true,
     bbVersion: "0.50.1",
     bbLatest: "0.50.1",
@@ -68,6 +77,12 @@ function fakeRun(world) {
   return (command, args) => {
     world.calls.push([command, ...args]);
     const line = args.join(" ");
+    const missing = { missing: true, code: null, stdout: "", stderr: "" };
+    if (command === "sw_vers") return world.mac === null ? missing : ok(`${world.mac.version}\n`);
+    if (command === "sysctl") return world.mac?.arm64 ? ok("1\n") : fail("sysctl: unknown oid 'hw.optional.arm64'");
+    if (line === "--version" && world.missingCommands.has(command)) return missing;
+    if (line === "--version" && command === "node") return ok(`v${world.nodeVersion}\n`);
+    if (line === "--version" && STACK_ONLY.includes(command)) return ok(`${command} 1.0.0\n`);
     if (command === "bb") {
       if (!world.bbCli) return { missing: true, code: null, stdout: "", stderr: "" };
       if (line === "--version") return ok(`${world.bbVersion}\n`);
@@ -143,7 +158,7 @@ function fakeRun(world) {
 
 function runSetup(world, defaults = DEFAULTS) {
   const lines = [];
-  const code = setup({ defaults, run: fakeRun(world), print: (line) => lines.push(line) });
+  const code = setup({ defaults, run: fakeRun(world), exists: existsIn(world), print: (line) => lines.push(line) });
   const output = lines.join("\n");
   const next = lines.filter((line) => line.startsWith("Next: "));
   assert.equal(next.length, 1, `exactly one next step:\n${output}`);
@@ -170,7 +185,7 @@ test("a first run on a new BB installs both plugins from GitHub, writes the repo
   assert.deepEqual(writes(first.calls).map((call) => call.slice(3)), [["discord-notifications", "set", "notifyStops", "false"]]);
   assert.equal(world.values["discord-notifications"].notifyStops, false);
   assert.ok(first.calls.some((call) => call.join(" ") === "gh auth setup-git --hostname github.com"), "git learns to use the gh sign-in");
-  assert.match(first.output, /✓ BB 0\.50\.1 is running\./);
+  assert.match(first.output, /^✓ This Mac is on the Factory's stack: macOS 26\.5\.2 on Apple silicon, Node\.js 25\.2\.0, and all 12 apps and commands\.\n✓ BB 0\.50\.1 is running\./m);
   assert.match(first.output, /✓ Signed in to GitHub as alice\. You can open both repositories\./);
   assert.match(first.output, /✓ Factory installed\./);
   assert.match(first.output, /✓ Discord Notifications installed\./);
@@ -228,7 +243,7 @@ test("when BB cannot check for updates, an installed plugin is still reported as
   runSetup(world);
   const run = fakeRun(world);
   const lines = [];
-  setup({ defaults: DEFAULTS, run: (command, args, options) => (args.join(" ") === "plugin outdated --json" ? fail("bb did not respond") : run(command, args, options)), print: (line) => lines.push(line) });
+  setup({ defaults: DEFAULTS, run: (command, args, options) => (args.join(" ") === "plugin outdated --json" ? fail("bb did not respond") : run(command, args, options)), exists: existsIn(world), print: (line) => lines.push(line) });
   assert.match(lines.join("\n"), /✓ Factory was already installed\. BB could not check it for updates this time\./);
   assert.deepEqual(updates(world.calls.splice(0)), []);
 });
@@ -244,6 +259,61 @@ test("a setting the person changed is kept; one still at the plugin's own defaul
   assert.match(again.output, /kept your learningMode \(yours: "off"; the repository's: "propose"\)/);
 });
 
+test("a computer outside the stack stops at the first check and is told so plainly", () => {
+  for (const [change, problem, next] of [
+    [{ mac: null }, "✗ This computer is outside the Factory's stack: it is not a Mac.", "Next: Use a Mac with Apple silicon"],
+    [{ mac: { version: "15.7.1", arm64: false } }, "✗ This Mac is outside the Factory's stack: it has an Intel chip.", "Next: Use a Mac with Apple silicon"],
+    [{ mac: { version: "13.7.4", arm64: true } }, "✗ This Mac runs macOS 13.7.4, and the Factory's stack needs macOS 14 or newer.", "Next: Update macOS"],
+  ]) {
+    const result = runSetup(newWorld(change));
+    assert.equal(result.code, 1);
+    assert.ok(result.output.includes(`\n${problem}\n`), result.output);
+    assert.equal(result.next, next);
+    assert.deepEqual(result.calls.filter((call) => !["sw_vers", "sysctl"].includes(call[0])), [], "nothing else is asked");
+  }
+  const intel = runSetup(newWorld({ mac: { version: "15.7.1", arm64: false } }));
+  assert.match(intel.output, /a Mac with Apple silicon \(M1 or newer\) on macOS 14 or newer, set up like Peter's/);
+});
+
+test("a Mac missing parts of the stack is told every missing part and the Homebrew lines that add them", () => {
+  const world = newWorld({
+    nodeVersion: "20.11.1",
+    missingCommands: new Set(["supabase", "psql", "deno", "docker"]),
+    missingApps: new Set(["/Applications/Docker.app", "/Applications/Google Chrome.app"]),
+  });
+  const result = runSetup(world);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /✗ This Mac is outside the Factory's stack\. Missing: Docker Desktop, Google Chrome, Node\.js 22 or newer \(this Mac has v20\.11\.1\), Supabase CLI, PostgreSQL client, Deno and the docker command\./);
+  assert.equal(result.next, "Next: Install what is missing from the stack");
+  const detail = result.output.split("Next: Install what is missing from the stack\n")[1].split("\n");
+  assert.deepEqual(detail, [
+    "  In Terminal, run: brew install node supabase/tap/supabase postgresql@17 deno",
+    "  Then run: brew link --force postgresql@17",
+    "  In Terminal, run: brew install --cask docker-desktop google-chrome",
+    "  Open Docker Desktop once and accept its terms. That adds the docker command.",
+    "  “What you need before you start” in the Factory setup guide lists the whole stack.",
+    "  Then run the setup command again.",
+  ]);
+  assert.ok(!result.calls.some((call) => call[0] === "bb"), "BB is not asked until the Mac is on the stack");
+});
+
+test("Homebrew missing sends the person to the guide, and Homebrew off the PATH says so", () => {
+  const notInstalled = runSetup(newWorld({ missingCommands: new Set(["brew", "git"]) }));
+  assert.match(notInstalled.output, /Missing: Homebrew and git\./);
+  assert.match(notInstalled.output, /\n  Follow “Install Homebrew” in the Factory setup guide\.\n/);
+  const offPath = runSetup(newWorld({ missingCommands: new Set(["brew"]), brewOnDisk: true }));
+  assert.match(offPath.output, /Homebrew is installed, but Terminal cannot find it\. Do the last part of “Install Homebrew” in the Factory setup guide\./);
+});
+
+test("the stack in defaults.json says how each part is installed", () => {
+  assert.equal(DEFAULTS.stack.macos, 14);
+  assert.deepEqual(DEFAULTS.stack.apps.map((app) => app.name), ["BB", "Docker Desktop", "Google Chrome"]);
+  assert.deepEqual(DEFAULTS.stack.commands.map((entry) => entry.command), ["brew", "git", "gh", "node", "supabase", "psql", "deno", "jq", "docker"]);
+  const broken = structuredClone(DEFAULTS_JSON);
+  delete broken.stack.commands[2].formula;
+  assert.throws(() => parseDefaults(broken), /stack\.commands\[2\] must say how it is installed/);
+});
+
 test("without a working BB it stops before installing anything, and says what to do", () => {
   for (const [change, next, detail] of [
     [{ bbCli: false }, "Next: Install the bb command", /Settings → General → Command line/],
@@ -255,7 +325,7 @@ test("without a working BB it stops before installing anything, and says what to
     assert.equal(result.next, next);
     assert.match(result.output, detail);
     assert.deepEqual(installs(result.calls), []);
-    assert.ok(!result.calls.some((call) => call[0] === "gh"), "GitHub is not asked before BB answers");
+    assert.ok(!result.calls.some((call) => call[0] === "gh" && call[1] !== "--version"), "GitHub is not asked before BB answers");
   }
 });
 
@@ -271,7 +341,9 @@ test("without GitHub access it stops and names what is missing", () => {
   assert.match(signedOut.output, /gh auth login/);
 
   const noGh = runSetup(newWorld({ gh: false }));
-  assert.equal(noGh.next, "Next: Install the GitHub command");
+  assert.equal(noGh.next, "Next: Install what is missing from the stack");
+  assert.match(noGh.output, /✗ This Mac is outside the Factory's stack\. Missing: GitHub CLI\.\n/);
+  assert.match(noGh.output, /In Terminal, run: brew install gh\n/);
 
   const closed = runSetup(newWorld({ readable: new Set([FACTORY]) }));
   assert.equal(closed.code, 1);
@@ -292,7 +364,7 @@ test("git that still cannot use the GitHub sign-in after gh auth setup-git stops
     return run(command, args, options);
   };
   const lines = [];
-  const code = setup({ defaults: DEFAULTS, run: stubborn, print: (line) => lines.push(line) });
+  const code = setup({ defaults: DEFAULTS, run: stubborn, exists: existsIn(world), print: (line) => lines.push(line) });
   assert.equal(code, 1);
   assert.match(lines.join("\n"), /✗ Git cannot download peterkimpk1\/bb-plugin-factory \(main\) and peterkimpk1\/bb-plugin-discord-notifications \(main\)\./);
   assert.ok(lines.includes("Next: Let git use your GitHub sign-in"));
@@ -382,7 +454,7 @@ test("the defaults: the minimum BB covers the Factory's own engines, and --ref m
   ]);
 });
 
-test("the shell entry explains a missing gh or Node.js in plain words", (t) => {
+test("the shell entry stops off the stack and explains a missing gh or Node.js in plain words", (t) => {
   if (existsSync("/usr/bin/node") || existsSync("/bin/node") || existsSync("/usr/bin/gh")) {
     t.skip("this machine has node or gh in /usr/bin");
     return;
@@ -390,15 +462,21 @@ test("the shell entry explains a missing gh or Node.js in plain words", (t) => {
   const script = fileURLToPath(new URL("../setup/bootstrap.sh", import.meta.url));
   const bin = mkdtempSync(join(tmpdir(), "factory-setup-test-"));
   try {
-    const noGh = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: bin } });
+    const noGh = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: bin } });
     assert.equal(noGh.status, 1);
-    assert.match(noGh.stderr, /The GitHub command \(gh\) is not installed/);
+    assert.match(noGh.stderr, /This Mac is outside the Factory's stack: the GitHub CLI \(gh\) is not installed\. Follow “What you need before you start”/);
 
     writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 0\n");
     chmodSync(join(bin, "gh"), 0o755);
-    const noNode = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: bin } });
+    const noNode = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: bin } });
     assert.equal(noNode.status, 1);
-    assert.match(noNode.stderr, /Node\.js is not installed/);
+    assert.match(noNode.stderr, /This Mac is outside the Factory's stack: Node\.js is not installed/);
+
+    writeFileSync(join(bin, "sysctl"), "#!/bin/sh\necho 'sysctl: unknown oid' >&2\nexit 1\n");
+    chmodSync(join(bin, "sysctl"), 0o755);
+    const intel = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: bin } });
+    assert.equal(intel.status, 1);
+    assert.match(intel.stderr, /This computer is outside the Factory's stack: the setup runs only on a Mac with Apple silicon \(M1 or newer\)/);
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }

@@ -3,6 +3,75 @@
   "bb": {
     "minimumVersion": "0.47.0"
   },
+  "stack": {
+    "macos": 14,
+    "apps": [
+      {
+        "name": "BB",
+        "path": "/Applications/bb.app",
+        "guide": "Install BB"
+      },
+      {
+        "name": "Docker Desktop",
+        "path": "/Applications/Docker.app",
+        "cask": "docker-desktop"
+      },
+      {
+        "name": "Google Chrome",
+        "path": "/Applications/Google Chrome.app",
+        "cask": "google-chrome"
+      }
+    ],
+    "commands": [
+      {
+        "name": "Homebrew",
+        "command": "brew",
+        "guide": "Install Homebrew"
+      },
+      {
+        "name": "git",
+        "command": "git",
+        "guide": "Install Homebrew"
+      },
+      {
+        "name": "GitHub CLI",
+        "command": "gh",
+        "formula": "gh"
+      },
+      {
+        "name": "Node.js",
+        "command": "node",
+        "formula": "node",
+        "minimumMajor": 22
+      },
+      {
+        "name": "Supabase CLI",
+        "command": "supabase",
+        "formula": "supabase/tap/supabase"
+      },
+      {
+        "name": "PostgreSQL client",
+        "command": "psql",
+        "formula": "postgresql@17",
+        "link": true
+      },
+      {
+        "name": "Deno",
+        "command": "deno",
+        "formula": "deno"
+      },
+      {
+        "name": "jq",
+        "command": "jq",
+        "formula": "jq"
+      },
+      {
+        "name": "the docker command",
+        "command": "docker",
+        "openApp": "Docker Desktop"
+      }
+    ]
+  },
   "plugins": [
     {
       "id": "factory-views",

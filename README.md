@@ -39,8 +39,11 @@ the command formats.
 [`docs/collaborator-setup.md`](docs/collaborator-setup.md) takes a person from
 a new Mac to their own BB with the Factory, the Discord Notifications plugin
 and their own Discord bot. Its one setup command is
-[`setup/bootstrap.sh`](setup/bootstrap.sh): it checks BB, GitHub and the
-Claude login, installs or updates both plugins from GitHub, writes the
+[`setup/bootstrap.sh`](setup/bootstrap.sh). It first checks that the Mac is
+on the one supported stack (the `stack` list in `setup/defaults.json`: Apple
+silicon, macOS 14 or newer, Docker Desktop, Chrome, BB and Peter's command
+line tools) and stops, naming what is missing, when it is not. Then it checks
+BB, GitHub and the Claude login, installs or updates both plugins from GitHub, writes the
 settings in [`setup/defaults.json`](setup/defaults.json) through
 `bb plugin config`, and prints the one next step. It never reads or writes a
 secret, and running it again only does what is not done yet.

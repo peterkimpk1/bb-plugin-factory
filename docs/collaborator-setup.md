@@ -13,32 +13,108 @@ It takes about an hour. Do the steps in order. Each step ends with what you
 should see when it worked. If you see something else, stop there and look at
 [If something goes wrong](#if-something-goes-wrong).
 
-## What you need
+## What you need before you start
 
-- **A Mac with Apple silicon** (M1 or newer). To check: Apple menu → About
-  This Mac. The line "Chip" should say "Apple M…".
-- **Your own Claude account** with a Pro or Max plan. Each person pays for
-  their own.
-- **A GitHub account.** Free is fine. Make one at [github.com](https://github.com)
-  if you do not have one.
-- **A Discord account**, and a Discord server where you are allowed to add a
-  bot. Your own server is simplest; step 10 shows how to make one.
+The Factory is set up one way only, on the same stack as Peter's Macs:
+
+- **A Mac with Apple silicon** (M1 or newer) on **macOS 14 or newer**. To
+  check: Apple menu → About This Mac. "Chip" should say "Apple M…", and
+  "macOS" should show version 14 or higher.
+- **Apps:** BB, Docker Desktop and Google Chrome.
+- **Command line tools:** Homebrew; git (Apple's command line tools); the
+  GitHub CLI (`gh`); Node.js 22 or newer; the Supabase CLI; the PostgreSQL 17
+  client (`psql`); Deno; and `jq`. Claude Code comes through BB.
+- **Accounts:**
+  - Your own **Claude** account with a Pro or Max plan. Each person pays for
+    their own.
+  - A **GitHub** account. Free is fine; make one at
+    [github.com](https://github.com) if you need to.
+  - A **Discord** account, and a Discord server where you may add a bot. Your
+    own server is simplest; step 10 shows how to make one.
+
+Part 1 installs every app and tool in this list. If your Mac already has some
+of them, keep them. The setup command checks the whole stack first, and if
+anything is missing it stops and names it.
 
 You will type a few commands into **Terminal**, the Mac's command window. To
 open it: press Command (⌘) and Space, type `Terminal`, and press Return. To
 run a command from this guide, copy it, paste it into Terminal, and press
 Return.
 
-> **One rule for the whole guide.** You never type a password or a token into
-> Terminal, and you never send one to anyone, Peter included. Sign-ins happen
-> in your browser. The one token you handle, your Discord bot's, goes only
-> into BB's settings (step 14).
+> **One rule for the whole guide.** The only password you ever type into
+> Terminal is your Mac's own login password, when Homebrew asks for it in
+> step 1. Terminal shows nothing while you type it; that is normal. You never
+> type a token into Terminal, and you never send a password or token to
+> anyone, Peter included. Other sign-ins happen in your browser. The one token
+> you handle, your Discord bot's, goes only into BB's settings (step 14).
 
 ---
 
-## Part 1. BB and Claude Code
+## Part 1. Install the stack
 
-### 1. Install BB
+### 1. Install Homebrew
+
+Homebrew installs the command line tools. It also installs Apple's command
+line tools, which include git.
+
+1. In Terminal, run:
+
+   ```sh
+   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+   ```
+
+2. When it asks, type your Mac's login password and press Return. Then press
+   Return again to continue. Installing takes 5 to 15 minutes.
+3. When it finishes, it prints **Next steps**. Run this line, which does what
+   those steps say:
+
+   ```sh
+   echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile && eval "$(/opt/homebrew/bin/brew shellenv)"
+   ```
+
+**You should see:** `brew --version` prints a version such as
+`Homebrew 5.0.3`, and `git --version` prints one such as `git version 2.50.1`.
+
+### 2. Install the command line tools
+
+In Terminal, run these two lines, one at a time:
+
+```sh
+brew install gh node supabase/tap/supabase postgresql@17 deno jq
+```
+
+```sh
+brew link --force postgresql@17
+```
+
+The first line takes a few minutes. The second makes `psql` available in
+Terminal.
+
+**You should see:** this line prints six version numbers and no error. The
+Node.js number must start with `v22` or higher.
+
+```sh
+gh --version && node --version && supabase --version && psql --version && deno --version && jq --version
+```
+
+### 3. Install Docker Desktop and Google Chrome
+
+1. In Terminal, run:
+
+   ```sh
+   brew install --cask docker-desktop google-chrome
+   ```
+
+   If it asks for your Mac's login password, type it and press Return.
+2. Open **Docker** from Applications once. Accept its agreement, keep the
+   recommended settings, and skip signing in to Docker. If macOS asks for your
+   password so Docker can finish setting up, give it.
+
+**You should see:** the Docker whale in the menu bar at the top of the screen,
+and `docker --version` printing a version such as
+`Docker version 29.9.3`. Google Chrome is in Applications.
+
+### 4. Install BB
 
 1. Open [BB's download page](https://github.com/get-bb/bb/releases/tag/desktop-latest).
 2. Under **Assets**, download the file that ends in `arm64.dmg`.
@@ -49,7 +125,11 @@ Return.
 **You should see:** BB's window with a setup guide whose first page is titled
 **Connect a coding agent**, with Codex, Claude Code, Pi and Cursor listed.
 
-### 2. Install Claude Code and sign in
+---
+
+## Part 2. BB and Claude Code
+
+### 5. Install Claude Code and sign in
 
 On **Connect a coding agent**:
 
@@ -66,15 +146,14 @@ On **Connect a coding agent**:
 If you closed the setup guide early, open it again: Settings → General →
 **Show setup guide**.
 
-### 3. Install the bb command
+### 6. Install the bb command
 
 The setup command talks to BB through a small command called `bb`.
 
 1. In BB, open **Settings** (the gear at the bottom left, or ⌘ and comma).
 2. In **General**, scroll to **Command line**. Next to **bb CLI**, choose
    **Install**.
-3. Quit Terminal if it is open (⌘ Q) and open it again, so it finds the new
-   command.
+3. Quit Terminal (⌘ Q) and open it again, so it finds the new command.
 
 **You should see:** in Terminal, this command prints a version number such as
 `0.50.1`:
@@ -85,45 +164,7 @@ bb --version
 
 ---
 
-## Part 2. Your Mac's tools and GitHub
-
-### 4. Install Apple's command line tools
-
-In Terminal, run:
-
-```sh
-xcode-select --install
-```
-
-A window asks to install the command line developer tools. Choose
-**Install**, accept the license, and wait until it says the software was
-installed. This can take 10 minutes or more.
-
-**You should see:** `git --version` prints a version such as
-`git version 2.50.1`. If the first command instead said the tools are
-"already installed", you are done with this step.
-
-### 5. Install Node.js
-
-1. Go to [nodejs.org](https://nodejs.org) and download the **macOS
-   Installer (.pkg)** for the version marked **LTS**.
-2. Open the downloaded file and click through the installer.
-3. Quit Terminal (⌘ Q) and open it again.
-
-**You should see:** `node --version` prints `v22` or a higher number, such
-as `v24.11.0`.
-
-### 6. Install the GitHub command
-
-GitHub's own command, `gh`, signs you in to GitHub and downloads the setup.
-
-1. Open [the latest GitHub command release](https://github.com/cli/cli/releases/latest).
-2. Under **Assets**, download the file that ends in `_macOS_universal.pkg`.
-3. Open it and click through the installer.
-4. Quit Terminal (⌘ Q) and open it again.
-
-**You should see:** `gh --version` prints a version such as
-`gh version 2.106.0`.
+## Part 3. GitHub
 
 ### 7. Sign in to GitHub in Terminal
 
@@ -174,7 +215,7 @@ open in your browser instead of showing "404".
 
 ---
 
-## Part 3. The setup command
+## Part 4. The setup command
 
 ### 9. Run the setup command
 
@@ -184,7 +225,7 @@ Keep BB open. In Terminal, paste this one line and press Return:
 gh api -H "Accept: application/vnd.github.raw" repos/peterkimpk1/bb-plugin-factory/contents/setup/bootstrap.sh | sh
 ```
 
-It checks BB, GitHub and Claude Code, installs both plugins into your BB,
+It checks your Mac's stack, BB, GitHub and Claude Code, installs both plugins into your BB,
 writes their starting settings, and tells you the one thing to do next. The
 first time, installing takes a few minutes.
 
@@ -193,6 +234,7 @@ first time, installing takes a few minutes.
 ```text
 Setting up the Factory in your BB.
 
+✓ This Mac is on the Factory's stack: macOS 26.5.2 on Apple silicon, Node.js 26.14.0, and all 12 apps and commands.
 ✓ BB 0.50.1 is running.
 ✓ Signed in to GitHub as your-name. You can open both repositories.
 ✓ Git can download both plugins. Git now uses your GitHub sign-in.
@@ -223,7 +265,7 @@ what is not done yet.
 
 ---
 
-## Part 4. Create your Discord bot
+## Part 5. Create your Discord bot
 
 Your bot is your own. Nobody else's BB uses it, and it reads only the Discord
 channels you add in your BB.
@@ -329,7 +371,7 @@ into BB. The old one stops working at once.
 
 ---
 
-## Part 5. Your channel
+## Part 6. Your channel
 
 ### 15. Copy two IDs from Discord
 
@@ -363,7 +405,7 @@ set" warning is gone.
 
 ### 17. Add your channel
 
-A channel in BB needs a BB project. If you added none in step 2, add one now:
+A channel in BB needs a BB project. If you added none in step 5, add one now:
 Settings → **Projects** → **Add a project**, and choose a folder. Any folder
 works for this first test, such as a new folder named `Factory` in Documents.
 
@@ -400,7 +442,7 @@ Your bot answers only people it knows, so add yourself.
 
 ---
 
-## Part 6. The first message
+## Part 7. The first message
 
 ### 19. Send your bot a first message
 
@@ -437,15 +479,22 @@ You are set up.
 - **Terminal printed only "To get started with GitHub CLI, please run: gh
   auth login".** Terminal is not signed in to GitHub. Do step 7, then run the
   setup command again.
-- **"command not found: gh"** or **"The GitHub command (gh) is not
-  installed".** Do step 6, quit and reopen Terminal, and try again.
-- **"Node.js is not installed"** or **"the setup needs version 22 or
-  newer".** Do step 5.
+- **"This computer is outside the Factory's stack"** or **"it has an Intel
+  chip".** The Factory is set up only on a Mac with Apple silicon. Ask Peter
+  before you go further.
+- **"This Mac is outside the Factory's stack. Missing: …".** Run the lines
+  under **Next:**; they install what is missing. Then run the setup command
+  again. [What you need before you start](#what-you-need-before-you-start)
+  lists the whole stack.
+- **"Homebrew is installed, but Terminal cannot find it".** Run the line in
+  step 1, part 3, then quit and reopen Terminal.
+- **"command not found: gh".** Do step 2, quit and reopen Terminal, and try
+  again.
 - **"Could not download setup/bootstrap.sh"** or **"Ask Peter for access".**
   Your GitHub account cannot open the repositories yet. Check that you
   accepted both invitations (step 8). If you have, send Peter the lines it
   printed.
-- **"The bb command is not installed".** Do step 3.
+- **"The bb command is not installed".** Do step 6.
 - **"BB is not answering".** Open BB and wait for its window, then run the
   command again.
 - **Anything else with a `✗`.** Do what **Next:** says. If the same thing
@@ -539,6 +588,17 @@ you press Reset Token, and crop out email addresses and private server names.
 | D6 | 14 | Bot → Token section before Reset Token is pressed (no token visible) |
 | D7 | 15 | Discord User Settings → Advanced, Developer Mode on |
 | D8 | 15 | Right-click menu on a channel showing Copy Channel ID |
+
+### The stack
+
+The stack in [What you need before you start](#what-you-need-before-you-start)
+is the `stack` list in `setup/defaults.json`: the macOS floor, the apps and the
+commands, each with how it is installed. The setup command checks it first and
+stops a Mac outside it. Change the list there, and this section of the guide
+with it. It holds the tools on your MacBook that npi-manager's own scripts
+call. It leaves out Codex (a separate paid account), Vercel (deploys, which
+only you run), and ffmpeg and bun, which few scripts call. Add any of them to
+the list if collaborators need them.
 
 ### Placeholders in this guide
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Sets up the Factory in a person's own BB. It checks BB, GitHub and git,
+// Sets up the Factory in a person's own BB. It first checks that the Mac is on
+// the one stack the Factory supports (setup/defaults.json `stack`: a Mac with
+// Apple silicon set up like Peter's), then checks BB, GitHub and git,
 // installs the Factory and Discord Notifications plugins from their GitHub
 // repositories, writes the settings this repository gives them through BB's
 // own settings command, and checks the Claude login through BB. It prints
@@ -13,7 +15,7 @@
 // From a clone: node setup/bootstrap.mjs [--ref <branch>]. --ref installs
 // the Factory from that branch; the other plugins keep their own ref.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const GUIDE = "the Factory setup guide";
@@ -37,6 +39,7 @@ export function parseDefaults(value, ref = null) {
   if (typeof value.repository !== "string" || !REPOSITORY.test(value.repository)) fail("repository must be owner/name");
   const minimumVersion = value.bb?.minimumVersion;
   if (parseVersion(minimumVersion) === null) fail("bb.minimumVersion must be a version such as 0.47.0");
+  const stack = parseStack(value.stack, fail);
   if (!Array.isArray(value.plugins) || value.plugins.length === 0) fail("plugins must list at least one plugin");
   const plugins = value.plugins.map((plugin, index) => {
     const at = `plugins[${index}]`;
@@ -54,7 +57,44 @@ export function parseDefaults(value, ref = null) {
     const ownRef = ref !== null && plugin.repository === value.repository ? ref : plugin.ref;
     return { id: plugin.id, name: plugin.name, repository: plugin.repository, ref: ownRef, settings };
   });
-  return { repository: value.repository, minimumVersion, plugins };
+  return { repository: value.repository, minimumVersion, stack, plugins };
+}
+
+/**
+ * The one stack the Factory is set up on: a macOS version floor, apps that
+ * must be in /Applications, and commands that must answer `--version`. Each
+ * says how it is installed: a Homebrew formula or cask, a section of the
+ * guide, or an app to open once.
+ */
+function parseStack(stack, fail) {
+  if (!isObject(stack)) fail("stack is missing");
+  if (!Number.isInteger(stack.macos)) fail("stack.macos must be a macOS major version such as 14");
+  const text = (entry, at, key, optional = false) => {
+    if (entry[key] === undefined && optional) return undefined;
+    if (typeof entry[key] !== "string" || entry[key] === "") fail(`${at}.${key} must be text`);
+    return entry[key];
+  };
+  const list = (key) => {
+    if (!Array.isArray(stack[key]) || stack[key].length === 0) fail(`stack.${key} must list at least one`);
+    return stack[key].map((entry, index) => {
+      const at = `stack.${key}[${index}]`;
+      if (!isObject(entry)) fail(`${at} is not an object`);
+      const how = ["formula", "cask", "guide", "openApp"].filter((way) => entry[way] !== undefined);
+      if (how.length !== 1) fail(`${at} must say how it is installed: one of formula, cask, guide or openApp`);
+      return {
+        name: text(entry, at, "name"),
+        path: key === "apps" ? text(entry, at, "path") : undefined,
+        command: key === "commands" ? text(entry, at, "command") : undefined,
+        formula: text(entry, at, "formula", true),
+        cask: text(entry, at, "cask", true),
+        guide: text(entry, at, "guide", true),
+        openApp: text(entry, at, "openApp", true),
+        link: entry.link === true,
+        minimumMajor: Number.isInteger(entry.minimumMajor) ? entry.minimumMajor : null,
+      };
+    });
+  };
+  return { macos: stack.macos, apps: list("apps"), commands: list("commands") };
 }
 
 export function gitSource(plugin) {
@@ -141,6 +181,73 @@ function todo(problem, title, detail) {
   return { problem, stop: false, next: { title, detail } };
 }
 
+const STACK_GUIDE = `“What you need before you start” in ${GUIDE} lists the whole stack.`;
+const and = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/**
+ * The one early check: is this a Mac with Apple silicon, on the macOS floor,
+ * with every app and command of the stack? A machine outside the stack stops
+ * here, told plainly what is missing and how to get it.
+ */
+function checkStack(run, exists, stack) {
+  const outside = (why, title, detail) => stop(`This ${why}`, title, detail);
+  const appleSilicon = `a Mac with Apple silicon (M1 or newer) on macOS ${stack.macos} or newer, set up like Peter's`;
+  const version = run("sw_vers", ["-productVersion"]);
+  if (version.missing || version.code !== 0) {
+    return outside("computer is outside the Factory's stack: it is not a Mac.", "Use a Mac with Apple silicon", [`The Factory is set up one way only: ${appleSilicon}.`, "Ask Peter before you go further."]);
+  }
+  if (run("sysctl", ["-n", "hw.optional.arm64"]).stdout?.trim() !== "1") {
+    return outside("Mac is outside the Factory's stack: it has an Intel chip.", "Use a Mac with Apple silicon", [`The Factory is set up one way only: ${appleSilicon}.`, "Ask Peter before you go further."]);
+  }
+  const macos = version.stdout.trim();
+  if (Number.parseInt(macos, 10) < stack.macos) {
+    return outside(`Mac runs macOS ${macos}, and the Factory's stack needs macOS ${stack.macos} or newer.`, "Update macOS", [
+      "Apple menu → System Settings → General → Software Update.",
+      "Then run the setup command again.",
+    ]);
+  }
+
+  const missing = [];
+  for (const app of stack.apps) if (!exists(app.path)) missing.push({ ...app, label: app.name });
+  let node = null;
+  for (const entry of stack.commands) {
+    const result = run(entry.command, ["--version"]);
+    if (result.missing || result.code !== 0) {
+      missing.push({ ...entry, label: entry.name });
+      continue;
+    }
+    if (entry.minimumMajor !== null) {
+      const have = parseVersion(result.stdout);
+      if (entry.command === "node") node = result.stdout.trim().replace(/^v/, "");
+      if (have === null || have[0] < entry.minimumMajor) missing.push({ ...entry, label: `${entry.name} ${entry.minimumMajor} or newer (this Mac has ${result.stdout.trim()})` });
+    }
+  }
+  if (missing.length === 0) {
+    const nodeNote = node === null ? "" : `, Node.js ${node}`;
+    return { done: `This Mac is on the Factory's stack: macOS ${macos} on Apple silicon${nodeNote}, and all ${stack.apps.length + stack.commands.length} apps and commands.` };
+  }
+
+  const detail = [];
+  const guides = [...new Set(missing.filter((entry) => entry.guide !== undefined).map((entry) => entry.guide))];
+  const homebrewOffPath = missing.some((entry) => entry.command === "brew") && exists("/opt/homebrew/bin/brew");
+  for (const guide of guides) {
+    detail.push(guide === "Install Homebrew" && homebrewOffPath
+      ? `Homebrew is installed, but Terminal cannot find it. Do the last part of “Install Homebrew” in ${GUIDE}.`
+      : `Follow “${guide}” in ${GUIDE}.`);
+  }
+  const formulas = missing.filter((entry) => entry.formula !== undefined);
+  if (formulas.length > 0) detail.push(`In Terminal, run: brew install ${formulas.map((entry) => entry.formula).join(" ")}`);
+  for (const entry of formulas.filter((entry) => entry.link)) detail.push(`Then run: brew link --force ${entry.formula}`);
+  const casks = missing.filter((entry) => entry.cask !== undefined);
+  if (casks.length > 0) detail.push(`In Terminal, run: brew install --cask ${casks.map((entry) => entry.cask).join(" ")}`);
+  for (const app of new Set(missing.filter((entry) => entry.openApp !== undefined).map((entry) => entry.openApp))) {
+    const commands = missing.filter((entry) => entry.openApp === app).map((entry) => entry.command);
+    detail.push(`Open ${app} once and accept its terms. That adds the ${and(commands)} command${commands.length === 1 ? "" : "s"}.`);
+  }
+  detail.push(STACK_GUIDE, "Then run the setup command again.");
+  return outside(`Mac is outside the Factory's stack. Missing: ${and(missing.map((entry) => entry.label))}.`, "Install what is missing from the stack", detail);
+}
+
 function checkBb(run, minimumVersion) {
   const cli = run("bb", ["--version"]);
   if (cli.missing) {
@@ -163,7 +270,7 @@ function checkBb(run, minimumVersion) {
 
 function checkGitHub(run, repositories) {
   if (run("gh", ["--version"]).missing) {
-    return stop("The GitHub command (gh) is not installed.", "Install the GitHub command", [`Follow “Install the GitHub command” in ${GUIDE}.`, "Then run the setup command again."]);
+    return stop("The GitHub command (gh) is not installed.", "Install what is missing from the stack", ["In Terminal, run: brew install gh", STACK_GUIDE, "Then run the setup command again."]);
   }
   if (run("gh", ["auth", "status", "--hostname", "github.com"]).code !== 0) {
     return stop("You are not signed in to GitHub in Terminal.", "Sign in to GitHub", [
@@ -421,7 +528,7 @@ function checkDiscord(run) {
 // ---------- the run ----------
 
 /** Runs the setup. Returns the process exit code: 0 unless a step failed or could not start. */
-export function setup({ defaults, run = systemRun, print = (line) => console.log(line) }) {
+export function setup({ defaults, run = systemRun, exists = existsSync, print = (line) => console.log(line) }) {
   print("Setting up the Factory in your BB.");
   print("");
   let next = null;
@@ -445,6 +552,7 @@ export function setup({ defaults, run = systemRun, print = (line) => console.log
     return code;
   };
 
+  if (show(checkStack(run, exists, defaults.stack)).stop) return finish(1);
   if (show(checkBb(run, defaults.minimumVersion)).stop) return finish(1);
   const repositories = [...new Set(defaults.plugins.map((plugin) => plugin.repository))];
   if (show(checkGitHub(run, repositories)).stop) return finish(1);
