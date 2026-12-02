@@ -269,6 +269,45 @@ function pageInit() {
     return out;
   };
 
+  // What the reader sees: in each scrolling area, the first item at or below
+  // the top of its view, and where it sits on screen. A jump is that item
+  // moving on screen while nobody scrolled; scrollTop alone misses content
+  // that moves under an unchanged scrollTop.
+  const SCROLLERS = {
+    timeline: { area: () => q("[data-timeline=scroll]"), items: "[data-block]", id: (element) => element.getAttribute("data-block") },
+    conversation: { area: () => q("[data-conversation=summary] > div"), items: "[data-row]", id: null },
+    page: { area: () => factoryNav()?.nextElementSibling ?? null, items: "ul > li", id: null },
+  };
+  P.anchors = () => {
+    const out = {};
+    for (const [name, scroller] of Object.entries(SCROLLERS)) {
+      const area = scroller.area();
+      if (area === null || area.scrollHeight <= area.clientHeight) continue;
+      const top = area.getBoundingClientRect().top;
+      let best = null;
+      for (const element of area.querySelectorAll(scroller.items)) {
+        const at = element.getBoundingClientRect().top - top;
+        if (at >= 0 && (best === null || at < best.at)) best = { element, at };
+      }
+      if (best !== null) out[name] = { element: best.element, id: scroller.id?.(best.element) ?? null, at: best.at, area };
+    }
+    return out;
+  };
+  P.anchorMoves = (before) => {
+    const out = {};
+    for (const [name, anchor] of Object.entries(before)) {
+      const area = SCROLLERS[name].area();
+      if (area === null) continue;
+      const element = anchor.element.isConnected ? anchor.element : anchor.id !== null ? area.querySelector(`[data-block="${anchor.id}"]`) : null;
+      if (element === null) {
+        out[name] = null;
+        continue;
+      }
+      out[name] = Math.round(element.getBoundingClientRect().top - area.getBoundingClientRect().top - anchor.at);
+    }
+    return out;
+  };
+
   // What "painted" means for each page: its content, not its spinner.
   P.conditions = {
     runs: () => current() === "Runs" && qa("ul > li", factoryNav().nextElementSibling).length >= 10,
@@ -501,6 +540,7 @@ function pageInit() {
     P.sig.push(t);
     cap(P.sig, 400);
     const update = { t, version: (data.match(/"version":(\d+)/) || [])[1] ?? null, before: P.scrolls(), route: location.pathname, closed: false };
+    const anchors = P.anchors();
     P.windows.push(update);
     cap(P.windows, 300);
     const started = now();
@@ -511,13 +551,15 @@ function pageInit() {
       const end = (calls.length > 0 ? Math.max(...calls.map((rec) => rec.be ?? now())) : t) + 500;
       setTimeout(() => {
         update.after = P.scrolls();
+        update.moved = P.anchorMoves(anchors);
         update.calls = callsIn(t, end);
         update.end = Math.round(end - t);
         setTimeout(() => {
           const frames = framesIn(t, end);
           update.frames = frameSummary(frames, t);
           const keys = new Set([...Object.keys(update.before), ...Object.keys(update.after)]);
-          update.jump = Math.max(0, ...[...keys].map((key) => Math.abs((update.after[key] ?? 0) - (update.before[key] ?? 0))));
+          update.scrollTopChange = Math.max(0, ...[...keys].map((key) => Math.abs((update.after[key] ?? 0) - (update.before[key] ?? 0))));
+          update.jump = Math.max(0, ...Object.values(update.moved).filter((value) => value !== null).map(Math.abs));
           update.closed = true;
         }, 300);
       }, Math.max(0, end - now()));
@@ -808,7 +850,7 @@ async function main() {
         await withHead(spec, (data, at) => {
           for (const update of data.live ?? []) {
             if (update.route !== page.path) continue;
-            result.samples.push({ combo: page.combo, ms: update.frames.blocked, longestFrame: update.frames.max, blocking: update.frames.blocking, jump: update.jump, before: update.before, after: update.after, calls: update.calls, frames: update.frames, version: update.version, end: update.end, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, load1: at.load1, at: new Date().toISOString() });
+            result.samples.push({ combo: page.combo, ms: update.frames.blocked, longestFrame: update.frames.max, blocking: update.frames.blocking, jump: update.jump, moved: update.moved, scrollTopChange: update.scrollTopChange, before: update.before, after: update.after, calls: update.calls, frames: update.frames, version: update.version, end: update.end, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, load1: at.load1, at: new Date().toISOString() });
           }
           for (const window of data.quiet ?? []) {
             if (window.route !== page.path) continue;
