@@ -16,6 +16,12 @@ import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Unavailabl
 /** Peter's attention first, then the rest in the order a run moves through them. */
 const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
 
+// The list holds every run, a few hundred rows of which a screen shows a
+// dozen: rows out of view skip layout and paint until they near it. Each
+// keeps its last laid-out height once seen; the sizes here are first guesses.
+const OFFSCREEN_ROW = "[content-visibility:auto] [contain-intrinsic-size:auto_60px]";
+const OFFSCREEN_GROUP = "[content-visibility:auto] [contain-intrinsic-size:auto_390px]";
+
 export function RunsPage() {
   const host = useHost();
   const now = useNow();
@@ -199,7 +205,7 @@ const WorkGroup = memo(function WorkGroup({
   const where = [coordinator.projectName, coordinator.hostLabel].filter((part): part is string => part !== null).join(" · ");
   const visible = expanded ? items : items.slice(0, GROUP_PREVIEW);
   return (
-    <li>
+    <li className={OFFSCREEN_GROUP}>
       <button
         type="button"
         onClick={() => onOpen(coordinator.rootId)}
@@ -253,7 +259,7 @@ const RunRow = memo(function RunRow({ run, now, nested = false, onOpen: openRun 
     <li
       className={cn(
         "relative grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 pr-3 hover:bg-state-hover has-[button:focus-visible]:bg-state-hover",
-        nested ? "pl-10" : "pl-3",
+        nested ? "pl-10" : cn("pl-3", OFFSCREEN_ROW),
       )}
     >
       <StatusGlyph status={run.status} />
