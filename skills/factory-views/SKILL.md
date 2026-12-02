@@ -27,7 +27,9 @@ Factory is a BB plugin that reads, except for one message box. It adds a
     fixed scale (2 px a minute, a turn at least 14 px tall) in its own
     scrolling area, with the column headers pinned, and opens at now.
     Scrolling to the top, or **Load the span before** there, loads the span
-    before in place above what is on screen.
+    before in place above what is on screen. One agent's back-to-back quick
+    turns in a column, closer than a block's least height, draw as one block
+    showing the worst outcome; its popover lists them.
   - Agents.
   - Artifacts: pull requests, verification receipts and task screenshots.
   - Metadata.
