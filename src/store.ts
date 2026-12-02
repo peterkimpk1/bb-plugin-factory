@@ -2,9 +2,12 @@
 //
 // Threads are upserted from `threads.list`. Each thread's slim events are
 // appended past a per-thread sequence cursor, so a pass reads only what is new.
+// Each turn's closing reply, or the fact that it has none, is kept by the
+// sequence of the event that ended the turn, so it is read once.
 // Verification rows and the last result of each per-project command are kept
 // here too. Everything is derived from BB or a command, so it can be rebuilt.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { StoredReply } from "./messages";
 import type { SlimEvent, ThreadFacts, VerificationRow } from "./model";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -27,6 +30,13 @@ export const STORE_MIGRATIONS = [
      ran_at INTEGER NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
      error TEXT, output TEXT,
      PRIMARY KEY (project_id, kind, host_id));`,
+  // Closing replies; and every thread is read again from its first event, so
+  // the message text stored before this (cut at 160 characters) is replaced
+  // by the longer, redacted text.
+  `CREATE TABLE turn_replies (
+     thread_id TEXT NOT NULL, end_seq INTEGER NOT NULL, payload TEXT NOT NULL,
+     PRIMARY KEY (thread_id, end_seq));
+   UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
 ];
 
 export type CommandKind = "metrics" | "verification";
@@ -49,7 +59,14 @@ export function createStore(db: Database) {
     `INSERT INTO threads (id, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
   );
-  const insertEvent = db.prepare(`INSERT OR IGNORE INTO thread_events (thread_id, seq, payload) VALUES (?, ?, ?)`);
+  const insertEvent = db.prepare(
+    `INSERT INTO thread_events (thread_id, seq, payload) VALUES (?, ?, ?)
+     ON CONFLICT(thread_id, seq) DO UPDATE SET payload = excluded.payload`,
+  );
+  const upsertReply = db.prepare(
+    `INSERT INTO turn_replies (thread_id, end_seq, payload) VALUES (?, ?, ?)
+     ON CONFLICT(thread_id, end_seq) DO UPDATE SET payload = excluded.payload`,
+  );
   const setCursor = db.prepare(
     `INSERT INTO thread_cursors (thread_id, last_seq, read_updated_at) VALUES (?, ?, ?)
      ON CONFLICT(thread_id) DO UPDATE SET last_seq = excluded.last_seq, read_updated_at = excluded.read_updated_at`,
@@ -100,6 +117,25 @@ export function createStore(db: Database) {
         result.set(id, (select.all(id) as { payload: string }[]).map((row) => JSON.parse(row.payload) as SlimEvent));
       }
       return result;
+    },
+    /**
+     * One thread's latest events before `before` (all of them when null), at
+     * most `limit`, and whether older ones exist. Feeds one page of the
+     * conversation pane without reading the whole thread.
+     */
+    latestEvents(threadId: string, before: number | null, limit: number): { events: SlimEvent[]; more: boolean } {
+      const rows = db
+        .prepare(`SELECT payload FROM thread_events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
+        .all(threadId, before ?? Number.MAX_SAFE_INTEGER, limit + 1) as { payload: string }[];
+      return { events: rows.slice(0, limit).map((row) => JSON.parse(row.payload) as SlimEvent), more: rows.length > limit };
+    },
+    /** What the service read of one thread's closing replies, by the turn's end sequence. */
+    replies(threadId: string): Map<number, StoredReply> {
+      const rows = db.prepare(`SELECT end_seq, payload FROM turn_replies WHERE thread_id = ?`).all(threadId) as { end_seq: number; payload: string }[];
+      return new Map(rows.map((row) => [row.end_seq, JSON.parse(row.payload) as StoredReply]));
+    },
+    putReply(threadId: string, endSeq: number, reply: StoredReply): void {
+      upsertReply.run(threadId, endSeq, JSON.stringify(reply));
     },
     putVerificationRows(projectId: string, rows: readonly VerificationRow[]): void {
       transaction(() => {
@@ -153,10 +189,12 @@ export function createStore(db: Database) {
         const stale = db.prepare(`SELECT id FROM threads WHERE updated_at < ?`).all(cutoff) as { id: string }[];
         const dropEvents = db.prepare(`DELETE FROM thread_events WHERE thread_id = ?`);
         const dropCursor = db.prepare(`DELETE FROM thread_cursors WHERE thread_id = ?`);
+        const dropReplies = db.prepare(`DELETE FROM turn_replies WHERE thread_id = ?`);
         const dropThread = db.prepare(`DELETE FROM threads WHERE id = ?`);
         for (const { id } of stale) {
           dropEvents.run(id);
           dropCursor.run(id);
+          dropReplies.run(id);
           dropThread.run(id);
         }
         db.prepare(`DELETE FROM verification_rows WHERE started_at < ?`).run(cutoff);

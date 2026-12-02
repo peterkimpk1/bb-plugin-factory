@@ -32,7 +32,7 @@ export function FactoryPage({ subPath }: { subPath: string }) {
             {link.label}
           </button>
         ))}
-        <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">Read-only</span>
+        <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">Reads everything; sends only what you type in a message box</span>
       </nav>
       {route.page === "run" ? (
         <div className="min-h-0 flex-1">

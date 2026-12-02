@@ -35,7 +35,7 @@ export type Requester = (typeof REQUESTERS)[number];
 
 /** A thread event the index keeps, cut down to the fields it reads. */
 export type SlimEvent =
-  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; text: string }
+  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; permission?: string | null; senderThreadId?: string | null; text: string }
   | { seq: number; at: number; type: "turn-started" }
   | { seq: number; at: number; type: "turn-completed"; outcome: TurnOutcome; error: string | null }
   | { seq: number; at: number; type: "interaction"; interactionId: string; status: string; kind: string; prompt: string }
@@ -49,6 +49,8 @@ export type Turn = {
   startSeq: number;
   startedAt: number;
   endedAt: number | null;
+  /** The sequence of the event that ended it; null while it runs. */
+  endSeq: number | null;
   outcome: TurnOutcome | "running";
   requester: Requester;
   model: string | null;
@@ -65,6 +67,8 @@ export type ThreadActivity = {
   usageLimits: (Interval & { detail: string })[];
   model: string | null;
   reasoning: string | null;
+  /** The permission mode of the thread's latest request, such as "full"; null when no request said. */
+  permission: string | null;
 };
 
 /** One verification command from the per-project verification command. */

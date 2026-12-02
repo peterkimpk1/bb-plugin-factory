@@ -12,7 +12,8 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { CHANGED_CHANNEL, rpcContract, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
-import { INDEXED_EVENT_TYPES, deriveActivity, slimEvent, type RawEvent } from "./src/events";
+import { INDEXED_EVENT_TYPES, REPLY_SCAN, closingReply, deriveActivity, slimEvent, type RawEvent } from "./src/events";
+import { EVENT_WINDOW, conversationPage, type Conversation, type MissingReply } from "./src/messages";
 import { hostContract } from "./src/host-contract";
 import { METRICS_COMMAND_EXAMPLE, parseMetrics } from "./src/metrics";
 import type { ThreadActivity, ThreadFacts } from "./src/model";
@@ -68,6 +69,10 @@ const PAGE_IDLE_MS = 60_000;
 const PAGE_TRAIL_THREADS = 40;
 const PAGE_TASK_KEYS = 6;
 const PAGE_MAX_SCREENSHOTS = 24;
+/** Closing replies read per pass for recent turns; a page's own are read when it asks. */
+const REPLIES_PER_PASS = 60;
+/** Threads whose page asked for closing replies, waiting for the service. */
+const REPLY_QUEUE_MAX = 8;
 /** Handlers this slow are logged. */
 const SLOW_HANDLER_MS = 250;
 type Screenshot = RunDetail["artifacts"]["screenshots"][number];
@@ -554,6 +559,51 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     changed();
   }
 
+  // ---------- closing replies ----------
+
+  /** Reads one turn's closing reply (or that it has none) and stores it. */
+  async function readReply(threadId: string, turn: MissingReply, signal: AbortSignal): Promise<void> {
+    await pace(signal);
+    const items = (await bb.sdk.threads.events.list({
+      threadId,
+      beforeSeq: String(turn.endSeq),
+      types: ["item/completed"],
+      order: "desc",
+      limit: String(REPLY_SCAN),
+      signal,
+    })) as RawEvent[];
+    const reply = closingReply(items, turn.startSeq);
+    store.putReply(threadId, turn.endSeq, reply ?? { at: 0, text: null });
+  }
+  /** Recent finished turns with no stored reply, newest first, across the threads touched lately. */
+  function unreadRecentReplies(now: number): { threadId: string; turn: MissingReply }[] {
+    const result: { threadId: string; turn: MissingReply; endedAt: number }[] = [];
+    for (const [threadId, entry] of activities) {
+      const recent = entry.activity.turns.filter((turn) => turn.endSeq !== null && turn.endedAt !== null && now - turn.endedAt < HOT_MS);
+      if (recent.length === 0) continue;
+      const stored = store.replies(threadId);
+      for (const turn of recent) {
+        if (!stored.has(turn.endSeq!)) result.push({ threadId, turn: { startSeq: turn.startSeq, endSeq: turn.endSeq! }, endedAt: turn.endedAt! });
+      }
+    }
+    return result.sort((left, right) => right.endedAt - left.endedAt);
+  }
+  async function readRecentReplies(signal: AbortSignal): Promise<void> {
+    const failures: string[] = [];
+    let read = 0;
+    for (const { threadId, turn } of unreadRecentReplies(Date.now()).slice(0, REPLIES_PER_PASS)) {
+      try {
+        await readReply(threadId, turn, signal);
+        read += 1;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        failures.push(`${threadId}: ${String(error)}`);
+      }
+    }
+    if (failures.length > 0) bb.log.warn(`closing replies: ${failures.length} could not be read; first: ${failures[0]!.slice(0, 300)}`);
+    if (read > 0) changed();
+  }
+
   // ---------- the pass ----------
 
   /** One index pass. Returns the backlog: threads whose events are not read up to date yet. */
@@ -611,6 +661,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     await source("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
     facts.pendingThreads = backlog;
     await rebuild(signal);
+    await source("Closing replies", signal, () => readRecentReplies(signal));
     facts.indexedAt = Date.now();
     changed();
     return backlog;
@@ -688,8 +739,43 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     while (pageExtras.size > PAGE_EXTRAS_MAX) pageExtras.delete(pageExtras.keys().next().value!);
     await rebuild(signal);
   }
+  /** The turns a page shows without their closing reply, by thread; the service reads them first. */
+  const wantedReplies = new Map<string, MissingReply[]>();
+  /** A reply that failed to read is not asked for again for a while, so a broken thread cannot loop. */
+  const replyFailedAt = new Map<string, number>();
+  const replyKey = (threadId: string, turn: MissingReply) => `${threadId}@${turn.endSeq}`;
+  function wantReplies(threadId: string, turns: MissingReply[]): void {
+    wantedReplies.delete(threadId);
+    wantedReplies.set(threadId, turns);
+    while (wantedReplies.size > REPLY_QUEUE_MAX) wantedReplies.delete(wantedReplies.keys().next().value!);
+    pageWake.wake();
+  }
+  async function readWantedReplies(threadId: string, turns: MissingReply[], signal: AbortSignal): Promise<void> {
+    const stored = store.replies(threadId);
+    for (const turn of turns) {
+      if (stored.has(turn.endSeq)) continue;
+      try {
+        await readReply(threadId, turn, signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        bb.log.warn(`closing reply ${replyKey(threadId, turn)} failed: ${String(error).slice(0, 300)}`);
+        replyFailedAt.set(replyKey(threadId, turn), Date.now());
+        while (replyFailedAt.size > 500) replyFailedAt.delete(replyFailedAt.keys().next().value!);
+        break;
+      }
+    }
+    changed();
+  }
   async function pageLoop(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
+      const replies = wantedReplies.entries().next();
+      if (!replies.done) {
+        wantedReplies.delete(replies.value[0]);
+        await readWantedReplies(replies.value[0], replies.value[1], signal).catch((error: unknown) => {
+          if (!signal.aborted) bb.log.warn(`closing replies for ${replies.value[0]} failed: ${String(error)}`);
+        });
+        continue;
+      }
       const next = wantedPages.values().next();
       if (next.done) {
         await pageWake.wait(PAGE_IDLE_MS, signal);
@@ -856,6 +942,27 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     }
   }
 
+  /**
+   * One page of an agent's conversation, from the store alone: its latest
+   * events before `before`, and the closing replies the service has read. Turns
+   * whose reply is not read yet go to the service, and the page refetches.
+   */
+  function conversationOf(index: Index, threadId: string, before: number | null): Conversation {
+    const thread = index.byId.get(threadId);
+    const { events, more } = store.latestEvents(threadId, before, EVENT_WINDOW);
+    const { conversation, missing } = conversationPage(threadId, events, store.replies(threadId), {
+      parentId: thread?.parentId ?? null,
+      titleOf: (id) => index.byId.get(id)?.title ?? null,
+      working: thread !== undefined && isWorking(thread),
+      before,
+      moreBefore: more,
+    });
+    const now = Date.now();
+    const wanted = missing.filter((turn) => now - (replyFailedAt.get(replyKey(threadId, turn)) ?? 0) > PAGE_EXTRAS_TTL_MS);
+    if (wanted.length > 0) wantReplies(threadId, wanted);
+    return conversation;
+  }
+
   bb.rpc.register(rpcContract, {
     runs_list: () =>
       timed("runs_list", "", () => ({
@@ -868,7 +975,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           unavailable: [...facts.unavailable.keys()],
         },
       })),
-    run_detail: ({ rootId, until, threadId }) =>
+    run_detail: ({ rootId, until, threadId, before }) =>
       timed("run_detail", rootId, () => {
         if (built === null) throw new Error("Factory is still loading its index. This page fills in when it is ready.");
         const { index } = built;
@@ -876,7 +983,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         if (members === undefined) return null;
         const extras = pageExtras.get(rootId);
         if (extras === undefined || Date.now() - extras.at > PAGE_EXTRAS_TTL_MS) wantPage(rootId);
-        return runDetail(
+        const selected = threadId ?? rootId;
+        const detail = runDetail(
           index,
           rootId,
           {
@@ -888,6 +996,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           },
           { until: until ?? null, threadId: threadId ?? null },
         );
+        if (detail === null) return null;
+        return { ...detail, conversation: members.includes(selected) ? conversationOf(index, selected, before ?? null) : null };
       }),
     dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => dashboard(projectId)),
     // Starts the metrics command and returns at once; the page refetches when it lands.

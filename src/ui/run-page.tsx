@@ -1,8 +1,8 @@
-// The run page: the selected agent's conversation in BB's own thread view on
-// the left, and beside it the run's timeline, agents, artifacts and metadata.
-// The timeline draws from the background index first; the conversation mounts
-// after that, in its own pane (see conversation.ts).
-import { Suspense, useRef, useState, type ReactNode } from "react";
+// The run page: the selected agent's conversation on the left, as a plain
+// list from the index with a message box under it (summary-pane.tsx), and
+// beside it the run's timeline, agents, artifacts and metadata. Everything on
+// the page comes from one read of the background index.
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,7 +12,7 @@ import type { AgentRow, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { ColumnChip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
-import { ConversationBoundary, useConversationMount } from "./conversation";
+import { SummaryPane } from "./summary-pane";
 import { TimelineView } from "./timeline-view";
 
 type Tab = "timeline" | "agents" | "artifacts" | "metadata" | "conversation";
@@ -21,9 +21,12 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
   const host = useHost();
   const now = useNow();
   const [until, setUntil] = useState<number | null>(null);
-  const { data, error, loading } = useLoad(() => host.runDetail(rootId, { until, threadId }), [rootId, until, threadId]);
-  const [tab, setTab] = useState<Tab>("timeline");
   const selected = threadId ?? rootId;
+  // The conversation's page belongs to one agent; choosing another opens at its latest.
+  const [page, setPage] = useState<{ threadId: string; before: number | null }>({ threadId: selected, before: null });
+  const before = page.threadId === selected ? page.before : null;
+  const { data, error, loading } = useLoad(() => host.runDetail(rootId, { until, threadId, before }), [rootId, until, threadId, before]);
+  const [tab, setTab] = useState<Tab>("timeline");
   const select = (next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next });
 
   if (data === undefined) {
@@ -100,7 +103,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
         <section className="flex min-h-0 flex-col border-r border-border">
           <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
           <div className="min-h-0 flex-1">
-            <ConversationPane threadId={agent.threadId} />
+            <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
           </div>
         </section>
         <section className="flex min-h-0 flex-col">
@@ -119,55 +122,13 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
           <div className="flex min-h-0 flex-1 flex-col">
             <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
             <div className="min-h-0 flex-1">
-              <ConversationPane threadId={agent.threadId} />
+              <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
             </div>
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{panel}</div>
         )}
       </div>
-    </div>
-  );
-}
-
-/**
- * The selected agent's conversation, in BB's own thread view. It mounts after
- * the page's first paint and only while on screen, one thread at a time, and
- * a failure or a slow load stays inside this pane.
- */
-function ConversationPane({ threadId }: { threadId: string }) {
-  const host = useHost();
-  const pane = useRef<HTMLDivElement>(null);
-  const mounted = useConversationMount(threadId, pane);
-  const loading = <PaneNote icon="LoaderCircle" spin>Loading the conversation</PaneNote>;
-  return (
-    <div ref={pane} className="h-full min-h-0" data-conversation={mounted === null ? "deferred" : "mounted"}>
-      {mounted === null ? (
-        loading
-      ) : (
-        <ConversationBoundary
-          key={mounted}
-          fallback={(error, retry) => (
-            <PaneNote icon="CloudOff" action={<Button size="sm" variant="outline" onClick={retry}>Try again</Button>}>
-              The conversation could not load: {error.message || "unknown error"}. The timeline is unaffected.
-            </PaneNote>
-          )}
-        >
-          <Suspense fallback={loading}>
-            <host.ThreadView threadId={mounted} />
-          </Suspense>
-        </ConversationBoundary>
-      )}
-    </div>
-  );
-}
-
-function PaneNote({ icon, spin = false, action, children }: { icon: IconName; spin?: boolean; action?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex h-full min-h-40 flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground" role="status">
-      <Icon name={icon} className={cn("size-5", spin ? "animate-spin" : null)} aria-hidden />
-      <p className="max-w-sm">{children}</p>
-      {action}
     </div>
   );
 }

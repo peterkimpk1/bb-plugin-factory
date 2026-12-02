@@ -84,6 +84,23 @@ function eventsAfter(threadId, afterSeq, limit) {
   return (EVENTS[threadId] ?? []).filter((event) => Number(event.seq) > Number(afterSeq)).slice(0, Number(limit));
 }
 
+/** The root's first turn ends on a reply, after a working note and a subagent's report. */
+const rootStart = Number(EVENTS.thr_root000001[1].seq);
+const ITEMS = {
+  thr_root000001: [
+    { seq: String(rootStart + 0.25), type: "item/completed", createdAt: now - 2 * HOUR - 20 * MIN, data: { item: { type: "agentMessage", id: "i1", text: "Reading the indexer first." } } },
+    { seq: String(rootStart + 0.5), type: "item/completed", createdAt: now - 2 * HOUR - 10 * MIN, data: { item: { type: "agentMessage", id: "i2", text: "Index rebuilt in 40 ms." }, parentToolCallId: "tool_1" } },
+    { seq: String(rootStart + 0.75), type: "item/completed", createdAt: now - 2 * HOUR - MIN, data: { item: { type: "agentMessage", id: "i3", text: "The run index is built.\n\nDetails: 6 threads, 2 runs." } } },
+  ],
+};
+/** `item/completed` events before `beforeSeq`, newest first, as the reply reads ask for them. */
+function itemsBefore(threadId, beforeSeq, limit) {
+  return (ITEMS[threadId] ?? []).filter((event) => Number(event.seq) < Number(beforeSeq)).sort((left, right) => Number(right.seq) - Number(left.seq)).slice(0, Number(limit));
+}
+/** The pass's own event reads, past a cursor; closing-reply reads look back from a turn's end instead. */
+const eventReads = (harness) => harness.sdk.callsTo("threads.events.list").filter(([input]) => input.afterSeq !== undefined);
+const replyReads = (harness) => harness.sdk.callsTo("threads.events.list").filter(([input]) => input.beforeSeq !== undefined);
+
 const TASKS = [
   { id: "task_3430", key: "NM-3430", title: "Build Factory views", status: "in_progress", parentTaskId: null, createdAt: at(3 * HOUR), updatedAt: at(HOUR), labelIds: [] },
   { id: "task_3500", key: "NM-3500", title: "Fix the login copy", status: "in_progress", parentTaskId: null, createdAt: at(5 * HOUR), updatedAt: at(HOUR), labelIds: ["lbl_blocked"] },
@@ -126,7 +143,11 @@ function pluginRpc({ pluginId, method, input }) {
   }
 }
 
-async function start(settings = {}, tuning = {}, world = { threads: THREADS, events: (threadId, afterSeq, limit) => eventsAfter(threadId, afterSeq, limit) }) {
+async function start(
+  settings = {},
+  tuning = {},
+  world = { threads: THREADS, events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)) },
+) {
   const hostCalls = [];
   const fake = createFakePluginHost({
     pluginId: "factory-views",
@@ -134,7 +155,7 @@ async function start(settings = {}, tuning = {}, world = { threads: THREADS, eve
     sdk: {
       threads: {
         list: async ({ archived, limit, offset }) => (archived ? [] : world.threads.slice(offset ?? 0, (offset ?? 0) + (limit ?? 200))),
-        events: { list: async ({ threadId, afterSeq, limit }) => world.events(threadId, afterSeq, limit) },
+        events: { list: async (input) => world.events(input.threadId, input.afterSeq, input.limit, input) },
       },
       projects: {
         list: async () => [{ id: "proj_npi", name: "npi-manager" }],
@@ -234,13 +255,13 @@ test("the run page lists every agent, its turns on the timeline and the wait", a
 test("a second pass reads only events past each thread's cursor", async () => {
   const { harness } = await start();
   await indexOnce(harness);
-  const firstReads = harness.sdk.callsTo("threads.events.list").length;
+  const firstReads = eventReads(harness).length;
   assert.ok(firstReads >= 6);
 
   // Only the running thread is read again, and only past its last sequence.
   EVENTS.thr_child00001.push(completed(5 * MIN));
   await indexOnce(harness);
-  const again = harness.sdk.callsTo("threads.events.list").slice(firstReads).map(([input]) => input);
+  const again = eventReads(harness).slice(firstReads).map(([input]) => input);
   assert.deepEqual(
     again.map((input) => input.threadId),
     ["thr_child00001"],
@@ -249,6 +270,40 @@ test("a second pass reads only events past each thread's cursor", async () => {
   const detail = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
   assert.notEqual(detail.blocks.find((block) => block.threadId === "thr_child00001").end, null);
   EVENTS.thr_child00001.pop();
+  await harness.dispose();
+});
+
+test("a run page carries the selected agent's conversation from the index, with closing replies the service read", async () => {
+  const { harness } = await start();
+  await indexOnce(harness);
+  // The pass read each recent finished turn's reply with one small look back from its end.
+  const reads = replyReads(harness).map(([input]) => input);
+  assert.ok(reads.length >= 3);
+  for (const input of reads) {
+    assert.deepEqual(input.types, ["item/completed"]);
+    assert.equal(input.order, "desc");
+    assert.ok(Number(input.limit) <= 8);
+  }
+  const callsBefore = harness.sdk.callsTo("threads.events.list").length;
+  const detail = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
+  assert.equal(harness.sdk.callsTo("threads.events.list").length, callsBefore, "the handler reads only the store");
+  assert.equal(detail.conversation.threadId, "thr_root000001");
+  assert.deepEqual(
+    detail.conversation.rows.map((row) => [row.kind, row.preview ?? null]),
+    [
+      ["message", "go"],
+      ["reply", "The run index is built."],
+    ],
+  );
+  assert.equal(detail.conversation.rows[1].text, "The run index is built.\n\nDetails: 6 threads, 2 runs.");
+  assert.equal(detail.conversation.rows[0].from.label, "Peter");
+
+  // Another agent of the run: its own conversation, with the open turn working.
+  const child = await harness.callRpc("run_detail", { rootId: "thr_root000001", threadId: "thr_child00001" });
+  assert.deepEqual(child.conversation.rows.map((row) => row.kind), ["message", "working"]);
+  assert.equal(child.conversation.rows[0].from.label, "Parent agent");
+  // A thread outside the run has no conversation on this page.
+  assert.equal((await harness.callRpc("run_detail", { rootId: "thr_root000001", threadId: "thr_failed0001" })).conversation, null);
   await harness.dispose();
 });
 
@@ -306,7 +361,7 @@ test("the first backfill reads a bounded number of pages per pass, newest thread
   const { harness } = await start({}, { eventPagesPerPass: 10 }, world);
 
   await indexOnce(harness);
-  const first = harness.sdk.callsTo("threads.events.list").map(([input]) => input);
+  const first = eventReads(harness).map(([input]) => input);
   assert.equal(first.length, 10, "one pass reads at most its page budget");
   assert.deepEqual(
     first.map((input) => input.threadId),
@@ -317,7 +372,7 @@ test("the first backfill reads a bounded number of pages per pass, newest thread
   assert.equal((await harness.callRpc("runs_list", null)).sources.pendingThreads, 33);
 
   await indexOnce(harness);
-  const second = harness.sdk.callsTo("threads.events.list").slice(10).map(([input]) => input.threadId);
+  const second = eventReads(harness).slice(10).map(([input]) => input.threadId);
   assert.deepEqual(second, many.slice(7, 17).map((thread) => thread.id), "the next pass continues the backlog and rereads nothing");
   assert.equal((await harness.callRpc("runs_list", null)).sources.pendingThreads, 23);
   await harness.dispose();
@@ -330,7 +385,7 @@ test("a thread cut off mid-way resumes from its saved cursor", async () => {
   const { harness } = await start({}, { eventPagesPerPass: 2 }, world);
   await indexOnce(harness);
   await indexOnce(harness);
-  assert.deepEqual(harness.sdk.callsTo("threads.events.list").map(([input]) => input.afterSeq), ["0", "100", "200"]);
+  assert.deepEqual(eventReads(harness).map(([input]) => input.afterSeq), ["0", "100", "200"]);
   assert.equal((await harness.callRpc("runs_list", null)).sources.pendingThreads, 0);
   await harness.dispose();
 });

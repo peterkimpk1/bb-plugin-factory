@@ -1,17 +1,15 @@
-// Factory: three read-only pages in one BB nav panel. Runs lists what was
-// started, by whom and where it stands; a run page shows BB's own thread view
-// beside a timeline; the dashboard renders the project's metrics command.
+// Factory: three pages in one BB nav panel. Runs lists what was started, by
+// whom and where it stands; a run page shows the selected agent's
+// conversation from the index beside a timeline; the dashboard renders the
+// project's metrics command. The pages read; the one thing the panel sends is
+// what a person types in a run page's message box (`sendMessage` below).
 import { useCallback, useMemo, useRef } from "react";
-import { ThreadChat, definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, useBbNavigate, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL, type rpcContract } from "./src/contract";
 import { FactoryPage } from "./src/ui/factory-page";
 import { HostProvider, routePath, type FactoryHost } from "./src/ui/host";
 
 const PANEL_PATH = "factory";
-
-function BbThreadView({ threadId }: { threadId: string }) {
-  return <ThreadChat threadId={threadId} variant="full" layout="contained" permissionPolicy="inherit" className="h-full" />;
-}
 
 function FactoryPanel({ subPath }: { subPath: string }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -20,6 +18,9 @@ function FactoryPanel({ subPath }: { subPath: string }) {
   rpcRef.current = rpc;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const sdk = useSdk();
+  const sdkRef = useRef(sdk);
+  sdkRef.current = sdk;
 
   const useChanged = useCallback((handler: () => void) => {
     // Called inside the pages' own hooks, so it follows the rules of hooks.
@@ -30,16 +31,22 @@ function FactoryPanel({ subPath }: { subPath: string }) {
   const host = useMemo<FactoryHost>(
     () => ({
       runsList: () => rpcRef.current.call("runs_list", null),
-      runDetail: (rootId, view) => rpcRef.current.call("run_detail", { rootId, until: view.until, threadId: view.threadId }),
+      runDetail: (rootId, view) => rpcRef.current.call("run_detail", { rootId, until: view.until, threadId: view.threadId, before: view.before }),
       dashboardGet: (projectId) => rpcRef.current.call("dashboard_get", { projectId }),
       dashboardRefresh: (projectId) => rpcRef.current.call("dashboard_refresh", { projectId }),
       useChanged,
-      ThreadView: BbThreadView,
+      // The person's own message, through BB's thread send, with their session.
+      // BB decides whether it starts a turn, steers the running one or queues.
+      sendMessage: async ({ threadId, text }) => {
+        const answer = await sdkRef.current.threads.send({ threadId, input: [{ type: "text", text, mentions: [] }], mode: "auto" });
+        return { delivery: answer.delivery };
+      },
       go: (route) => navigateRef.current.toPluginPanel(PANEL_PATH, { subPath: routePath(route) }),
       openUrl: (url) => {
         navigateRef.current.openUrl(url);
       },
-      openThread: (threadId) => navigateRef.current.toThread(threadId, { split: true }),
+      // BB's full thread view, not a split beside the panel.
+      openThread: (threadId) => navigateRef.current.toThread(threadId),
     }),
     [useChanged],
   );

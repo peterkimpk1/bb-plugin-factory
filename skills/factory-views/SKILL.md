@@ -5,18 +5,24 @@ description: Read the Factory panel (Runs, run page, Dashboard) and configure it
 
 # Factory views
 
-Factory is a read-only BB plugin. It adds a **Factory** panel with three pages:
+Factory is a BB plugin that reads, except for one message box. It adds a
+**Factory** panel with three pages:
 
 - **Runs**: one row per run. A run is a root thread plus all its descendants.
   Each row shows who started it, when, where it runs, its status and its
   pull request. Filters: Mine, Waiting on you, Running, Blocked, Failed,
   Complete. A standing coordinator (below) is a group: its row heads its
   work items.
-- **Run page**: the selected agent's conversation in BB's own thread view
-  on the left (on a narrow panel, the Conversation tab), with **Open thread**
-  to open it in BB. The conversation loads after the timeline, only while
-  its pane is on screen, one agent at a time, and a failure shows in its own
-  pane. On the right are four tabs:
+- **Run page**: the selected agent's conversation on the left (on a narrow
+  panel, the Conversation tab). It lists each message sent to the agent
+  (from Peter, BB, an automation or another thread) and each turn's closing
+  reply, oldest to newest, with the turn in progress as a "Working" line. No
+  tool calls, thinking or intermediate messages. A row is the message's own
+  first paragraph, clipped to a few lines; **Show more** shows the rest the
+  index kept (up to 2,000 characters, credentials redacted). It comes from
+  the index with the rest of the page; **Earlier** pages back. **Open
+  thread** opens BB's full thread view. Under the list is the message box
+  (below). On the right are four tabs:
   - Timeline: columns Lead, Build, Review, Qualify and merge.
   - Agents.
   - Artifacts: pull requests, verification receipts and task screenshots.
@@ -28,12 +34,32 @@ Factory is a read-only BB plugin. It adds a **Factory** panel with three pages:
 - **Dashboard**: renders the JSON printed by the project's metrics command.
   It computes no metric itself.
 
-## What it never does
+## The message box, and what it never does
 
-It spawns no thread, sends no message and posts no review. It merges
-nothing, edits no task and adds no scheduled agent turn. Every BB SDK and
-plugin RPC call it makes is a read; `tests/server.test.mjs` asserts this.
-The only process it starts is a command you set in its settings (below).
+The run page's message box is the one thing the plugin sends. What a person
+types there and submits goes, as their own message, through BB's thread
+send to the agent named beside the box: "Sends to <agent> · <model> ·
+<permission mode>", all from the index ("model unknown" or "permission
+unknown" when the index has not seen a request that says). The panel's
+header says the same in short: it reads everything and sends only what is
+typed in a message box. Enter sends; Shift+Enter starts a new line. BB decides whether it starts a turn, steers the running one or
+queues; the sent row says Sent or Queued until the index shows the message.
+
+- A draft belongs to the agent it was typed for. Choosing another agent
+  shows that agent's own box; a draft never goes to another thread.
+- One submit is one send, and the box is locked while it sends.
+- A send BB refuses (an archived or deleted thread, a disconnected machine)
+  says why and keeps the draft.
+- BB's send takes no idempotency key. When no answer comes back, the
+  outcome reads as unknown: the draft stays, the plugin never resends it by
+  itself, and it clears once the index shows the message arrived.
+
+Apart from that box it spawns no thread, sends no message and posts no
+review. It merges nothing, edits no task and adds no scheduled agent turn.
+Every BB SDK and plugin RPC call the server makes is a read;
+`tests/server.test.mjs` asserts this, and `tests/composer.test.mjs` asserts
+that only the message box can reach the send. The only process it starts is
+a command you set in its settings (below).
 
 ## How a run gets its status
 
@@ -119,6 +145,11 @@ milliseconds and never reads events or calls another plugin. A run page's
 older Trail views, decision tasks and screenshots are read by the service
 after the page asks for them; the page fills them in on its next refresh.
 Pages refresh on a change signal sent at most every 2 seconds.
+
+A turn's closing reply is read once, by one small request that looks back
+at most 8 items from the turn's end, and kept. Each pass reads up to 60 for
+turns that ended in the last 3 days; a page's own turns are read first when
+it shows one whose reply is not read yet ("Reply ... not read yet").
 
 The indexer reads thread events one request at a time, at most four a
 second, newest threads first. One pass reads at most 120 event pages and

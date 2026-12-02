@@ -1,23 +1,32 @@
 // What the pages need from their surroundings. In BB, app.tsx supplies the
-// plugin RPC, realtime signals, navigation and BB's own ThreadChat. The demo
+// plugin RPC, realtime signals, navigation and BB's thread send. The demo
 // supplies the same from a synthetic fixture, so it renders these same pages.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentType } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
+import type { SendMessage } from "./composer";
 
 export type Route = { page: "runs" } | { page: "run"; rootId: string; threadId: string | null } | { page: "dashboard"; projectId: string | null };
 
 export type FactoryHost = {
   runsList(): Promise<{ now: number; runs: RunSummary[]; sources: SourceHealth }>;
-  /** One span of a run: the latest when `until` is null. `threadId` is listed even when quiet in the span. */
-  runDetail(rootId: string, view: { until: number | null; threadId: string | null }): Promise<RunDetail | null>;
+  /**
+   * One span of a run: the latest when `until` is null. `threadId` is listed
+   * even when quiet in the span, and its conversation comes with the page:
+   * the latest rows, or those before `before`.
+   */
+  runDetail(rootId: string, view: { until: number | null; threadId: string | null; before: number | null }): Promise<RunDetail | null>;
   dashboardGet(projectId: string | null): Promise<DashboardView>;
   dashboardRefresh(projectId: string): Promise<DashboardView>;
   /** Calls `handler` whenever the index or a command result changes. */
   useChanged(handler: () => void): void;
-  /** BB's thread view for one thread: the conversation stays BB's own. */
-  ThreadView: ComponentType<{ threadId: string }>;
+  /**
+   * Sends what a person typed in the message box to one thread, as their
+   * message. The only send in the plugin; only the composer calls it.
+   */
+  sendMessage: SendMessage;
   go(route: Route): void;
   openUrl(url: string): void;
+  /** Opens the thread in BB's full thread view. */
   openThread(threadId: string): void;
 };
 
