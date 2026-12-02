@@ -4,6 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
 import type { SendMessage } from "./composer";
+import { failRead, openRead, settleRead, type ReadState } from "./reads";
 
 export type Route = { page: "runs" } | { page: "run"; rootId: string; threadId: string | null } | { page: "dashboard"; projectId: string | null };
 
@@ -55,36 +56,41 @@ export function routePath(route: Route): string {
   return "";
 }
 
-/** One read, refetched when the server signals a change. Keeps the last good data through a failed refetch. */
-export function useLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): { data: T | undefined; error: string | null; loading: boolean; reload: () => void } {
+/**
+ * One read, kept for this viewer (reads.ts). A page seen before paints its
+ * last answer at once and asks the server again; it asks again whenever the
+ * server signals a change. An answer that would change nothing on screen
+ * changes nothing, and the last good data stays through a failed refetch.
+ * `key` names the read: the same key is the same question to the server.
+ */
+export function useLoad<T>(key: string, load: () => Promise<T>): { data: T | undefined; error: string | null; loading: boolean; reload: () => void } {
   const host = useHost();
-  const [data, setData] = useState<T | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const latest = useRef(0);
+  const [state, setState] = useState<ReadState<T>>(() => openRead<T>(key, null));
+  let shown = state;
+  if (state.key !== key) {
+    shown = openRead(key, state);
+    setState(shown);
+  }
+  const keyRef = useRef(key);
+  keyRef.current = key;
   const loadRef = useRef(load);
   loadRef.current = load;
+  const latest = useRef(0);
   const reload = useCallback(() => {
     const ticket = ++latest.current;
-    setLoading(true);
+    const asked = keyRef.current;
     loadRef.current().then(
       (value) => {
-        if (ticket !== latest.current) return;
-        setData(value);
-        setError(null);
-        setLoading(false);
+        if (ticket === latest.current) setState((previous) => settleRead(previous, asked, value));
       },
       (cause: unknown) => {
-        if (ticket !== latest.current) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-        setLoading(false);
+        if (ticket === latest.current) setState((previous) => failRead(previous, asked, cause));
       },
     );
   }, []);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(reload, deps);
+  useEffect(reload, [key, reload]);
   host.useChanged(reload);
-  return { data, error, loading, reload };
+  return { data: shown.data, error: shown.error, loading: shown.loading, reload };
 }
 
 /** Re-renders every `ms` so relative times stay true. */

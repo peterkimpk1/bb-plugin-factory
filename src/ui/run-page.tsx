@@ -26,7 +26,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
   // The conversation's page belongs to one agent; choosing another opens at its latest.
   const [page, setPage] = useState<{ threadId: string; before: number | null }>({ threadId: selected, before: null });
   const before = page.threadId === selected ? page.before : null;
-  const { data, error, loading } = useLoad(() => host.runDetail(rootId, { until, threadId, before }), [rootId, until, threadId, before]);
+  const { data, error, loading } = useLoad(`run_detail:${rootId}:${until}:${threadId}:${before}`, () => host.runDetail(rootId, { until, threadId, before }));
   const [tab, setTab] = useState<Tab>("timeline");
   const select = (next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next });
 

@@ -19,7 +19,7 @@ const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "c
 export function RunsPage() {
   const host = useHost();
   const now = useNow();
-  const { data, error, loading } = useLoad(() => host.runsList(), []);
+  const { data, error, loading } = useLoad("runs_list", () => host.runsList());
   const [mine, setMine] = useState(false);
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [query, setQuery] = useState("");

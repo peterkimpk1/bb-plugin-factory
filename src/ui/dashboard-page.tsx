@@ -26,7 +26,7 @@ type View = "charts" | "tables";
 export function DashboardPage({ projectId }: { projectId: string | null }) {
   const host = useHost();
   const now = useNow();
-  const { data, error, loading, reload } = useLoad(() => host.dashboardGet(projectId), [projectId]);
+  const { data, error, loading, reload } = useLoad(`dashboard_get:${projectId}`, () => host.dashboardGet(projectId));
   const [tab, setTab] = useState<"productivity" | "spending">("productivity");
   const [view, setView] = useState<View>("charts");
   const [hostId, setHostId] = useState<string | null>(null);
