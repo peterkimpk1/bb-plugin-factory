@@ -237,28 +237,29 @@ function notRunning(plugin, installed) {
   return todo(`${plugin.name} is installed but ${installed.status}${why}.`, `Check ${plugin.name} in BB`, [fix, "Then run the setup command again."]);
 }
 
-/** Installs each plugin that is not installed. Returns one outcome per plugin, in order. */
-function installPlugins(run, plugins, say) {
+/** Installs each plugin that is not installed, showing each outcome as it comes. Returns them in order. */
+function installPlugins(run, plugins, say, show) {
   const before = listPlugins(run);
-  if (before === null) return [stop("BB did not list its plugins.", "Open BB", ["Open the BB app and wait until its window shows.", "Then run the setup command again."])];
+  if (before === null) return [show(stop("BB did not list its plugins.", "Open BB", ["Open the BB app and wait until its window shows.", "Then run the setup command again."]))];
   const outcomes = [];
+  const add = (outcome) => outcomes.push(show(outcome));
   for (const plugin of plugins) {
     const installed = before.find((entry) => entry.id === plugin.id);
     if (installed !== undefined) {
       const from = installed.source === gitSource(plugin) ? "" : ` (from ${installed.sourceDisplay ?? installed.source})`;
-      outcomes.push(installed.status === "running" ? { done: `${plugin.name} was already installed${from}.`, plugin } : { ...notRunning(plugin, installed), plugin });
+      add(installed.status === "running" ? { done: `${plugin.name} was already installed${from}.`, plugin } : { ...notRunning(plugin, installed), plugin });
       continue;
     }
     say(`  Installing ${plugin.name} from github.com/${plugin.repository} (${plugin.ref}). This can take a few minutes.`);
     const result = run("bb", ["plugin", "install", gitSource(plugin), "--yes", "--json"], { timeoutMs: INSTALL_TIMEOUT_MS });
     if (result.code !== 0) {
-      outcomes.push({ ...stop(`${plugin.name} did not install: ${failure(result)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]), plugin });
+      add({ ...stop(`${plugin.name} did not install: ${failure(result)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]), plugin });
       continue;
     }
     const after = (listPlugins(run) ?? []).find((entry) => entry.id === plugin.id);
-    if (after === undefined) outcomes.push({ ...stop(`${plugin.name} installed, but BB does not list it as ${plugin.id}.`, "Send Peter the lines above", []), plugin });
-    else if (after.status !== "running") outcomes.push({ ...notRunning(plugin, after), plugin });
-    else outcomes.push({ done: `${plugin.name} installed.`, plugin, installed: true });
+    if (after === undefined) add({ ...stop(`${plugin.name} installed, but BB does not list it as ${plugin.id}.`, "Send Peter the lines above", []), plugin });
+    else if (after.status !== "running") add({ ...notRunning(plugin, after), plugin });
+    else add({ done: `${plugin.name} installed.`, plugin });
   }
   return outcomes;
 }
@@ -409,7 +410,7 @@ export function setup({ defaults, run = systemRun, print = (line) => console.log
   if (show(checkGitHub(run, repositories)).stop) return finish(1);
   if (show(checkGit(run, defaults.plugins)).stop) return finish(1);
 
-  const installs = installPlugins(run, defaults.plugins, print).map(show);
+  const installs = installPlugins(run, defaults.plugins, print, show);
   if (installs.some((outcome) => outcome.stop)) return finish(1);
   for (const outcome of installs) if ("done" in outcome) show(applySettings(run, outcome.plugin));
 
