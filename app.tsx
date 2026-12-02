@@ -1,14 +1,17 @@
 // Factory: three read-only pages in one BB nav panel. Runs lists what was
-// started, by whom and where it stands; a run page shows a run's timeline and
-// opens a conversation in BB's own thread view on request; the dashboard
-// renders the project's metrics command.
+// started, by whom and where it stands; a run page shows BB's own thread view
+// beside a timeline; the dashboard renders the project's metrics command.
 import { useCallback, useMemo, useRef } from "react";
-import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { ThreadChat, definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL, type rpcContract } from "./src/contract";
 import { FactoryPage } from "./src/ui/factory-page";
 import { HostProvider, routePath, type FactoryHost } from "./src/ui/host";
 
 const PANEL_PATH = "factory";
+
+function BbThreadView({ threadId }: { threadId: string }) {
+  return <ThreadChat threadId={threadId} variant="full" layout="contained" permissionPolicy="inherit" className="h-full" />;
+}
 
 function FactoryPanel({ subPath }: { subPath: string }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -31,6 +34,7 @@ function FactoryPanel({ subPath }: { subPath: string }) {
       dashboardGet: (projectId) => rpcRef.current.call("dashboard_get", { projectId }),
       dashboardRefresh: (projectId) => rpcRef.current.call("dashboard_refresh", { projectId }),
       useChanged,
+      ThreadView: BbThreadView,
       go: (route) => navigateRef.current.toPluginPanel(PANEL_PATH, { subPath: routePath(route) }),
       openUrl: (url) => {
         navigateRef.current.openUrl(url);
