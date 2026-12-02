@@ -344,11 +344,15 @@ function applySettings(run, plugin) {
   return { done: `${plugin.name} settings: ${parts.join("; ")}.` };
 }
 
+// BB installs Claude Code and signs it in from its setup guide; Settings →
+// Providers only orders and turns providers on or off.
+const SETUP_GUIDE = "In BB, open Settings → General and choose Show setup guide.";
+
 function checkClaude(run) {
   const usage = run("bb", ["settings", "usage", "--refresh", "--json"], { timeoutMs: 3 * 60_000 });
-  if (usage.code !== 0) return todo(`BB could not check the Claude login: ${failure(usage)}`, "Check Claude Code in BB", ["In BB, open Settings → Providers → Claude Code.", "Then run the setup command again."]);
+  if (usage.code !== 0) return todo(`BB could not check the Claude login: ${failure(usage)}`, "Check Claude Code in BB", [SETUP_GUIDE, "Look at what it says next to Claude Code.", "Then run the setup command again."]);
   const claude = parseJson(usage)?.["claude-code"];
-  if (!isObject(claude)) return todo("BB does not list Claude Code.", "Turn on Claude Code in BB", ["In BB, open Settings → Providers and turn on Claude Code.", "Then run the setup command again."]);
+  if (!isObject(claude)) return todo("BB does not list Claude Code.", "Turn on Claude Code in BB", ["In BB, open Settings → Providers, open the menu next to Claude Code and turn it on.", "Then run the setup command again."]);
   switch (claude.status) {
     case "ok": {
       const who = typeof claude.accountEmail === "string" ? ` as ${claude.accountEmail}` : "";
@@ -357,19 +361,20 @@ function checkClaude(run) {
     }
     case "unauthenticated":
       return todo("Claude Code is installed but not signed in.", "Sign in to Claude Code", [
-        "In Terminal, run: claude auth login",
-        "Sign in with your own Claude account in the browser window that opens.",
+        SETUP_GUIDE,
+        "Next to Claude Code, choose Sign in, and sign in with your own Claude account.",
         "Then run the setup command again.",
       ]);
     case "not_installed":
       return todo("Claude Code is not installed.", "Install Claude Code", [
-        "In BB, open Settings → Providers, find Claude Code and choose Install.",
-        "Then, in Terminal, run: claude auth login",
+        SETUP_GUIDE,
+        "Next to Claude Code, choose Install. When it shows Sign in, choose that and sign in with your own Claude account.",
         "Then run the setup command again.",
       ]);
     default:
       return todo(`BB could not read the Claude login${typeof claude.message === "string" ? `: ${firstLine(claude.message)}` : "."}`, "Check Claude Code in BB", [
-        "In BB, open Settings → Providers → Claude Code.",
+        SETUP_GUIDE,
+        "Look at what it says next to Claude Code.",
         "Then run the setup command again.",
       ]);
   }

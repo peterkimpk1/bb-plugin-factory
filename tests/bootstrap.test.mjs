@@ -322,8 +322,8 @@ test("a plugin that is installed but turned off is named, with where to turn it 
 
 test("the Claude login, as BB reports it, decides the next step before the Discord bot", () => {
   for (const [claude, next, detail] of [
-    [{ status: "unauthenticated" }, "Next: Sign in to Claude Code", /claude auth login/],
-    [{ status: "not_installed" }, "Next: Install Claude Code", /Settings → Providers, find Claude Code and choose Install/],
+    [{ status: "unauthenticated" }, "Next: Sign in to Claude Code", /Settings → General and choose Show setup guide\.\n  Next to Claude Code, choose Sign in/],
+    [{ status: "not_installed" }, "Next: Install Claude Code", /Settings → General and choose Show setup guide\.\n  Next to Claude Code, choose Install\./],
     [{ status: "error", message: "Claude Code could not read this account's plan usage." }, "Next: Check Claude Code in BB", /could not read this account's plan usage/],
   ]) {
     const result = runSetup(newWorld({ claude }));
