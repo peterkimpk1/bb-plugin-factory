@@ -31,17 +31,24 @@ export function compactDuration(ms: number | null): string {
   return hours < 10 ? `${hours.toFixed(1)}h` : `${Math.round(hours)}h`;
 }
 
+// One formatter each, built once. toLocaleTimeString with options builds a
+// new Intl.DateTimeFormat on every call, and a run page formats thousands of
+// times per render.
+const CLOCK = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const DATE_TIME = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const SHORT_DAY = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+
 export function clock(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return CLOCK.format(at);
 }
 
 export function dateTime(at: number): string {
-  return new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return DATE_TIME.format(at);
 }
 
 export function shortDay(day: string): string {
   const date = new Date(`${day}T12:00:00`);
-  return Number.isNaN(date.getTime()) ? day : date.toLocaleDateString([], { month: "short", day: "numeric" });
+  return Number.isNaN(date.getTime()) ? day : SHORT_DAY.format(date);
 }
 
 /** The local time zone's short name, such as "EST", for the timeline's corner. */
