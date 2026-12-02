@@ -48,7 +48,14 @@ export type Conversation = {
 /** Turns in a page whose closing reply has not been read: what the service should read next. */
 export type MissingReply = { startSeq: number; endSeq: number };
 
-const BB_MESSAGE_PREFIX = /^\[bb message from thread:[^\]\n]*\]\s*/;
+/** BB's own markers at the head of a message; the row's sender label already says who sent it. */
+const BB_MARKER = /^\[(?:bb message from thread:[^\]\n]*|bb system)\]\s*/;
+const THREAD_MENTION = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=\d+)?/g;
+
+/** A message as a row reads it: no BB marker, and a mentioned thread by its title when the index knows it. */
+export function messageBody(text: string, titleOf: (threadId: string) => string | null): string {
+  return text.replace(BB_MARKER, "").replace(THREAD_MENTION, (mention: string, threadId: string) => titleOf(threadId) ?? mention);
+}
 
 export function clip(raw: string): RowText {
   const text = raw.replace(/\r\n?/g, "\n").trim();
@@ -111,7 +118,7 @@ export function conversationPage(
       rows.push({ kind: "reply-pending", seq: endSeq, at });
       missing.push({ startSeq, endSeq });
     } else if (reply.text !== null) {
-      rows.push({ kind: "reply", seq: endSeq, at: reply.at, ...clip(reply.text) });
+      rows.push({ kind: "reply", seq: endSeq, at: reply.at, ...clip(messageBody(reply.text, context.titleOf)) });
     } else if (outcome !== "completed") {
       rows.push({ kind: "ended", seq: endSeq, at, outcome, error });
     }
@@ -119,7 +126,7 @@ export function conversationPage(
   for (const event of ordered) {
     if (event.type === "request") {
       if (event.text.trim() === "") continue;
-      rows.push({ kind: "message", seq: event.seq, at: event.at, from: senderOf(event, context), ...clip(event.text.replace(BB_MESSAGE_PREFIX, "")) });
+      rows.push({ kind: "message", seq: event.seq, at: event.at, from: senderOf(event, context), ...clip(messageBody(event.text, context.titleOf)) });
     } else if (event.type === "turn-started") {
       if (open !== null) endTurn(event.seq, event.at, "interrupted", null);
       open = { seq: event.seq, at: event.at };

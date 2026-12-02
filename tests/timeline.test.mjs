@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 
 const { reasonFor, waitSignals, openSignals } = await import("../src/waits.ts");
-const { autoScale, idleGaps, layoutTimeline, stepAt, turnBlock, verificationBlock } = await import("../src/timeline.ts");
+const { idleGaps, layoutTimeline, stepAt, turnBlock, verificationBlock } = await import("../src/timeline.ts");
 const { parseVerificationRows, receiptSessions } = await import("../src/verification.ts");
 const { METRICS_COMMAND_EXAMPLE, dashboardSources, parseMetrics } = await import("../src/metrics.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
@@ -121,12 +121,6 @@ test("a tiny block still gets a visible height, and ticks keep their spacing", (
   const tops = layout.ticks.map((tick) => tick.top);
   for (let index = 1; index < tops.length; index += 1) assert.ok(tops[index] - tops[index - 1] >= 48);
   assert.equal(tops[0], 0);
-});
-
-test("the scale fits active time into a readable height within bounds", () => {
-  assert.equal(autoScale(60 * MIN), 6);
-  assert.equal(autoScale(3 * HOUR), 4);
-  assert.equal(autoScale(400 * HOUR), 0.25);
 });
 
 test("an empty run lays out to nothing", () => {
@@ -396,4 +390,31 @@ test("a pull request in the merge queue keeps an idle run in flight and names th
   const merged = buildIndex(snapshot({ threads: [root], activities, prs: new Map([["env_thr_root00002", { ...queued, state: "merged" }]]) }));
   assert.equal(summarize(merged, "thr_root00002").status, "complete");
   assert.equal(summarize(merged, "thr_root00002").statusReason, "PR #3790 merged");
+});
+
+// ---------- the scrolling timeline ----------
+
+test("spans loaded one after another merge into one timeline, each block and gap once", async () => {
+  const { mergeSpans } = await import("../src/timeline.ts");
+  const block = (id, start) => ({ id, start });
+  const latest = { blocks: [block("b3", 300), block("b2", 200)], gaps: [{ start: 250, end: 260, detail: "latest" }] };
+  const earlier = { blocks: [block("b2", 200), block("b1", 100)], gaps: [{ start: 150, end: 160, detail: null }, { start: 250, end: 260, detail: "earlier" }] };
+  const merged = mergeSpans([latest, earlier]);
+  assert.deepEqual(merged.blocks.map((entry) => entry.id).sort(), ["b1", "b2", "b3"]);
+  assert.deepEqual(merged.gaps.map((gap) => [gap.start, gap.detail]), [[150, null], [250, "latest"]], "the later span's copy wins, in time order");
+});
+
+test("at the scroll scale a short turn is readable and never covers the next one in its column", async () => {
+  const { SCROLL_SCALE, layoutTimeline } = await import("../src/timeline.ts");
+  const turn = (id, startMin, endMin) => ({ id, threadId: "thr_q", column: "qualify", kind: "turn", start: T0 + startMin * MIN, end: T0 + endMin * MIN, tone: "done", title: id, detail: "", leaseWaitMs: null });
+  // Three one-minute turns two minutes apart: by time they never overlap, but each is drawn at the floor height.
+  const layout = layoutTimeline([turn("a", 0, 1), turn("b", 2, 3), turn("c", 4, 5)], [], { now: T0 + 10 * MIN, ...SCROLL_SCALE });
+  for (const block of layout.blocks) assert.ok(block.height >= SCROLL_SCALE.minBlockPx);
+  const drawn = layout.blocks.map((block) => ({ id: block.id, lane: block.lane, top: block.top, bottom: block.top + block.height }));
+  for (const left of drawn) {
+    for (const right of drawn) {
+      if (left.id < right.id && left.lane === right.lane) assert.ok(left.bottom <= right.top, `${left.id} and ${right.id} share a lane and overlap`);
+    }
+  }
+  assert.ok(Math.max(...layout.blocks.map((block) => block.lanes)) > 1, "overlapping drawn blocks take lanes side by side");
 });

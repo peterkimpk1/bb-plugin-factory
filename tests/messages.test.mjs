@@ -137,3 +137,16 @@ test("credentials are redacted from anything the index stores", () => {
   const reply = closingReply([item(5, T0, { type: "agentMessage", id: "i", text: `password=${"p".repeat(12)} is set` })], 0);
   assert.equal(reply.text, "password=[redacted] is set");
 });
+
+test("a BB system message drops its marker, and a mentioned thread reads as its title", () => {
+  resetSeq();
+  const { conversation } = page([
+    raw.request(T0, { initiator: "system", input: [{ type: "text", text: "[bb system]\n\n@thread:thr_peer failed.\n\nReview the thread before deciding next steps." }] }),
+    raw.request(T0 + MIN, { initiator: "system", input: [{ type: "text", text: "[bb system]\n\n@thread:thr_gone#msg=12 needs help." }] }),
+  ]);
+  const [failed, help] = conversation.rows;
+  assert.equal(failed.from.label, "BB");
+  assert.equal(failed.preview, "Review the NM-3412 diff failed.");
+  assert.equal(failed.text, "Review the NM-3412 diff failed.\n\nReview the thread before deciding next steps.");
+  assert.equal(help.preview, "@thread:thr_gone#msg=12 needs help.", "an unknown thread keeps its mention");
+});

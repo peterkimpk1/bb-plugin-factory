@@ -263,6 +263,13 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
   for (const row of rows) if (row.startedAt < end) lastBefore = Math.max(lastBefore, Math.min(row.finishedAt ?? now, end));
   if (lastBefore !== Number.NEGATIVE_INFINITY && lastBefore < end - PAGE_SPAN_MS) end = lastBefore;
   const dayStart = end - PAGE_SPAN_MS;
+  let nextAfter: number | null = null;
+  if (end < now) {
+    for (const thread of members) {
+      for (const turn of activityOf(index, thread.id).turns) if (turn.startedAt >= end) nextAfter = Math.min(nextAfter ?? Number.POSITIVE_INFINITY, turn.startedAt);
+    }
+    for (const row of rows) if (row.startedAt >= end) nextAfter = Math.min(nextAfter ?? Number.POSITIVE_INFINITY, row.startedAt);
+  }
 
   // Candidates in the span, newest first; only the kept ones become blocks.
   const candidates: { start: number; make: () => Block }[] = [];
@@ -331,9 +338,13 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
     decisions: extras.decisions,
     verification: rows,
     inMergeQueueSince: prs.some((pr) => pr.inMergeQueue) ? summary.lastActiveAt : null,
-  }).filter((signal) => (signal.end ?? now) > since && signal.start < end);
+  }).filter((signal) => (signal.end ?? now) > since && signal.start < (nextAfter ?? end));
   const settled = summary.status === "complete" || summary.status === "failed";
-  const gaps = idleGaps(blocks, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled && view.until === null && end === now });
+  // A span that ends before now also collapses the quiet stretch up to the
+  // next activity after it, so spans loaded one after another join with no
+  // open seam between them.
+  const busy = nextAfter === null ? blocks : [...blocks, { start: nextAfter, end: nextAfter }];
+  const gaps = idleGaps(busy, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled && view.until === null && end === now });
 
   const root = index.byId.get(rootId)!;
   const models = [...new Set(members.map((thread) => activityOf(index, thread.id).model).filter((model): model is string => model !== null))];
