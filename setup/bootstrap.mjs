@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+// Sets up the Factory in a person's own BB. It checks BB, GitHub and git,
+// installs the Factory and Discord Notifications plugins from their GitHub
+// repositories, writes the settings this repository gives them through BB's
+// own settings command, and checks the Claude login through BB. It prints
+// what is done and the one thing to do next. Running it again only does what
+// is not done yet.
+//
+// It never asks for, reads, prints or stores a password or a token. BB
+// reports a secret setting to it as set or not set, never its value.
+//
+// A person runs it through setup/bootstrap.sh (docs/collaborator-setup.md).
+// From a clone: node setup/bootstrap.mjs [--ref <branch>]. --ref installs
+// the Factory from that branch; the other plugins keep their own ref.
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const GUIDE = "the setup guide";
+const COMMAND_TIMEOUT_MS = 2 * 60_000;
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
+/** Setting names that look like credentials. The repository never sets one. */
+const CREDENTIAL_NAME = /token|secret|password|webhook|api.?key/i;
+const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
+
+// ---------- the repository's defaults ----------
+
+/**
+ * Reads setup/defaults.json. `ref` replaces the ref of the plugin that lives
+ * in the same repository as this setup.
+ */
+export function parseDefaults(value, ref = null) {
+  const fail = (why) => {
+    throw new Error(`setup/defaults.json: ${why}`);
+  };
+  if (!isObject(value)) fail("is not an object");
+  if (typeof value.repository !== "string" || !REPOSITORY.test(value.repository)) fail("repository must be owner/name");
+  const minimumVersion = value.bb?.minimumVersion;
+  if (parseVersion(minimumVersion) === null) fail("bb.minimumVersion must be a version such as 0.47.0");
+  if (!Array.isArray(value.plugins) || value.plugins.length === 0) fail("plugins must list at least one plugin");
+  const plugins = value.plugins.map((plugin, index) => {
+    const at = `plugins[${index}]`;
+    if (!isObject(plugin)) fail(`${at} is not an object`);
+    for (const key of ["id", "name", "repository", "ref"]) {
+      if (typeof plugin[key] !== "string" || plugin[key] === "") fail(`${at}.${key} must be text`);
+    }
+    if (!REPOSITORY.test(plugin.repository)) fail(`${at}.repository must be owner/name`);
+    const settings = plugin.settings ?? {};
+    if (!isObject(settings)) fail(`${at}.settings must be an object`);
+    for (const [key, setting] of Object.entries(settings)) {
+      if (CREDENTIAL_NAME.test(key)) fail(`${at}.settings.${key} looks like a credential, and the repository never sets one`);
+      if (!["string", "number", "boolean"].includes(typeof setting)) fail(`${at}.settings.${key} must be text, a number or true/false`);
+    }
+    const ownRef = ref !== null && plugin.repository === value.repository ? ref : plugin.ref;
+    return { id: plugin.id, name: plugin.name, repository: plugin.repository, ref: ownRef, settings };
+  });
+  return { repository: value.repository, minimumVersion, plugins };
+}
+
+export function gitSource(plugin) {
+  return `git:https://github.com/${plugin.repository}.git@${plugin.ref}`;
+}
+
+// ---------- small helpers ----------
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseVersion(text) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(typeof text === "string" ? text.trim() : "");
+  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function atLeast(version, minimum) {
+  const have = parseVersion(version);
+  const need = parseVersion(minimum);
+  if (have === null || need === null) return false;
+  for (let part = 0; part < 3; part += 1) if (have[part] !== need[part]) return have[part] > need[part];
+  return true;
+}
+
+const SECRET_SHAPES = [
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+];
+/** Anything shaped like a credential, in text a command printed, before it is shown. */
+export function redact(text) {
+  let out = String(text);
+  for (const shape of SECRET_SHAPES) out = out.replace(shape, "[hidden]");
+  return out.replace(/(https?:\/\/)[^\s/@]+@/g, "$1[hidden]@");
+}
+
+function parseJson(result) {
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    return null;
+  }
+}
+
+function firstLine(text) {
+  return redact(String(text ?? "").trim().split("\n").find((line) => line.trim() !== "") ?? "");
+}
+
+/** What a failed command said, in one line. */
+function failure(result) {
+  if (result.missing) return "the command is not installed";
+  const message = parseJson(result)?.error?.message;
+  return typeof message === "string" && message !== "" ? firstLine(message) : firstLine(result.stderr) || firstLine(result.stdout) || `it stopped with code ${result.code}`;
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const every = (count, one, many) => (count === 1 ? `the ${one}` : count === 2 ? `both ${many}` : `all ${count} ${many}`);
+const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+/** Runs one command and returns its output. Nothing it prints reaches the person unfiltered. */
+export function systemRun(command, args, { timeoutMs = COMMAND_TIMEOUT_MS, env = {} } = {}) {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (result.error?.code === "ENOENT") return { missing: true, code: null, stdout: "", stderr: "" };
+  if (result.error) return { code: null, stdout: result.stdout ?? "", stderr: String(result.error.message) };
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+// ---------- the checks ----------
+// Each returns { done } or { problem, next: { title, detail } }. A problem
+// whose `stop` is true ends the run: nothing after it can work.
+
+function stop(problem, title, detail) {
+  return { problem, stop: true, next: { title, detail } };
+}
+function todo(problem, title, detail) {
+  return { problem, stop: false, next: { title, detail } };
+}
+
+function checkBb(run, minimumVersion) {
+  const cli = run("bb", ["--version"]);
+  if (cli.missing) {
+    return stop("The bb command is not installed.", "Install the bb command", [
+      "In BB, open Settings → General → Command line and choose Install.",
+      "Then open a new Terminal window and run the setup command again.",
+    ]);
+  }
+  const version = run("bb", ["settings", "version", "--json"]);
+  const info = version.code === 0 ? parseJson(version) : null;
+  if (info === null || typeof info.currentVersion !== "string") {
+    return stop("BB is not answering.", "Open BB", ["Open the BB app and wait until its window shows.", "Then run the setup command again."]);
+  }
+  if (!atLeast(info.currentVersion, minimumVersion)) {
+    return stop(`This BB is ${info.currentVersion}; the Factory needs ${minimumVersion} or newer.`, "Update BB", ["In BB, open Settings → Updates and choose Update.", "Then run the setup command again."]);
+  }
+  const newer = info.updateAvailable === true && typeof info.latestVersion === "string" ? ` BB ${info.latestVersion} is available in Settings → Updates.` : "";
+  return { done: `BB ${info.currentVersion} is running.${newer}` };
+}
+
+function checkGitHub(run, repositories) {
+  if (run("gh", ["--version"]).missing) {
+    return stop("The GitHub command (gh) is not installed.", "Install the GitHub command", [`Follow “Install the GitHub command” in ${GUIDE}.`, "Then run the setup command again."]);
+  }
+  if (run("gh", ["auth", "status", "--hostname", "github.com"]).code !== 0) {
+    return stop("You are not signed in to GitHub in Terminal.", "Sign in to GitHub", [
+      "In Terminal, run: gh auth login",
+      "Choose GitHub.com, then HTTPS, then sign in with your browser.",
+      "Then run the setup command again.",
+    ]);
+  }
+  const user = run("gh", ["api", "user", "--jq", ".login"]);
+  const login = user.code === 0 ? user.stdout.trim() : "";
+  const unreachable = [];
+  const closed = [];
+  for (const repository of repositories) {
+    const read = run("gh", ["api", `repos/${repository}`, "--jq", ".full_name"]);
+    if (read.code === 0) continue;
+    if (/HTTP 404|Not Found/i.test(read.stderr)) closed.push(repository);
+    else unreachable.push(`${repository}: ${failure(read)}`);
+  }
+  if (closed.length > 0) {
+    return stop(`Your GitHub account${login ? ` ${login}` : ""} cannot open ${closed.join(" and ")}.`, "Ask Peter for access", [
+      `Send Peter your GitHub user name${login ? ` (${login})` : ""} and ask for access to ${closed.join(" and ")}.`,
+      "Accept the invitation GitHub emails you (or open github.com/notifications).",
+      "Then run the setup command again.",
+    ]);
+  }
+  if (unreachable.length > 0) {
+    return stop("GitHub did not answer.", "Check your internet connection", [...unreachable, "Then run the setup command again."]);
+  }
+  return { done: `Signed in to GitHub${login ? ` as ${login}` : ""}. You can open ${every(repositories.length, "repository", "repositories")}.` };
+}
+
+/** BB downloads each plugin with git, so git itself must be able to use the GitHub sign-in. */
+function checkGit(run, plugins) {
+  const env = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const unreadable = () =>
+    plugins.filter((plugin) => run("git", ["ls-remote", "--exit-code", `https://github.com/${plugin.repository}.git`, `refs/heads/${plugin.ref}`], { env }).code !== 0);
+  if (run("git", ["--version"]).code !== 0) {
+    return stop("Git is not ready on this Mac.", "Install the developer tools", [
+      "If macOS offered to install the command line developer tools, choose Install and wait for it to finish.",
+      "Otherwise, in Terminal, run: xcode-select --install",
+      "Then run the setup command again.",
+    ]);
+  }
+  let missing = unreadable();
+  let note = "";
+  if (missing.length > 0) {
+    // gh writes git's credential helper for github.com; the token stays in gh's own store.
+    if (run("gh", ["auth", "setup-git", "--hostname", "github.com"]).code === 0) {
+      note = " Git now uses your GitHub sign-in.";
+      missing = unreadable();
+    }
+  }
+  if (missing.length > 0) {
+    return stop(`Git cannot download ${missing.map((plugin) => `${plugin.repository} (${plugin.ref})`).join(" and ")}.`, "Let git use your GitHub sign-in", [
+      "In Terminal, run: gh auth setup-git",
+      "Then run the setup command again. If it still fails, send Peter the lines above.",
+    ]);
+  }
+  return { done: `Git can download ${every(plugins.length, "plugin", "plugins")}.${note}` };
+}
+
+function listPlugins(run) {
+  const result = run("bb", ["plugin", "list", "--json"]);
+  const plugins = result.code === 0 ? parseJson(result)?.plugins : null;
+  return Array.isArray(plugins) ? plugins : null;
+}
+
+function notRunning(plugin, installed) {
+  const why = installed.statusDetail ? ` (${firstLine(installed.statusDetail)})` : "";
+  const fix = installed.status === "disabled" ? `In BB, open Settings → Plugins → ${plugin.name} and turn it on.` : `In BB, open Settings → Plugins → ${plugin.name} and read what it says.`;
+  return todo(`${plugin.name} is installed but ${installed.status}${why}.`, `Check ${plugin.name} in BB`, [fix, "Then run the setup command again."]);
+}
+
+/** Installs each plugin that is not installed. Returns one outcome per plugin, in order. */
+function installPlugins(run, plugins, say) {
+  const before = listPlugins(run);
+  if (before === null) return [stop("BB did not list its plugins.", "Open BB", ["Open the BB app and wait until its window shows.", "Then run the setup command again."])];
+  const outcomes = [];
+  for (const plugin of plugins) {
+    const installed = before.find((entry) => entry.id === plugin.id);
+    if (installed !== undefined) {
+      const from = installed.source === gitSource(plugin) ? "" : ` (from ${installed.sourceDisplay ?? installed.source})`;
+      outcomes.push(installed.status === "running" ? { done: `${plugin.name} was already installed${from}.`, plugin } : { ...notRunning(plugin, installed), plugin });
+      continue;
+    }
+    say(`  Installing ${plugin.name} from github.com/${plugin.repository} (${plugin.ref}). This can take a few minutes.`);
+    const result = run("bb", ["plugin", "install", gitSource(plugin), "--yes", "--json"], { timeoutMs: INSTALL_TIMEOUT_MS });
+    if (result.code !== 0) {
+      outcomes.push({ ...stop(`${plugin.name} did not install: ${failure(result)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]), plugin });
+      continue;
+    }
+    const after = (listPlugins(run) ?? []).find((entry) => entry.id === plugin.id);
+    if (after === undefined) outcomes.push({ ...stop(`${plugin.name} installed, but BB does not list it as ${plugin.id}.`, "Send Peter the lines above", []), plugin });
+    else if (after.status !== "running") outcomes.push({ ...notRunning(plugin, after), plugin });
+    else outcomes.push({ done: `${plugin.name} installed.`, plugin, installed: true });
+  }
+  return outcomes;
+}
+
+/**
+ * Writes the repository's settings through `bb plugin config`. A setting is
+ * written only while it still has the plugin's own default, so a value the
+ * person chose is kept.
+ */
+function applySettings(run, plugin) {
+  const keys = Object.keys(plugin.settings);
+  if (keys.length === 0) return { done: `${plugin.name} needs no settings from the repository.` };
+  const config = run("bb", ["plugin", "config", plugin.id, "--json"]);
+  const parsed = config.code === 0 ? parseJson(config) : null;
+  if (!isObject(parsed?.schema) || !isObject(parsed?.values)) {
+    return todo(`BB did not show ${plugin.name}'s settings: ${failure(config)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]);
+  }
+  const written = [];
+  const already = [];
+  const kept = [];
+  const skipped = [];
+  for (const key of keys) {
+    const want = plugin.settings[key];
+    const spec = parsed.schema[key];
+    if (!isObject(spec) || spec.secret === true) {
+      skipped.push(key);
+      continue;
+    }
+    const current = parsed.values[key];
+    if (sameValue(current, want)) {
+      already.push(key);
+      continue;
+    }
+    if (current !== undefined && !sameValue(current, spec.default)) {
+      kept.push(`${key} (yours: ${JSON.stringify(current)}; the repository's: ${JSON.stringify(want)})`);
+      continue;
+    }
+    const set = run("bb", ["plugin", "config", plugin.id, "set", key, String(want)]);
+    if (set.code !== 0) return todo(`BB did not save ${plugin.name}'s setting ${key}: ${failure(set)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]);
+    written.push(`${key} = ${JSON.stringify(want)}`);
+  }
+  const parts = [];
+  if (written.length > 0) parts.push(`set ${written.join(", ")}`);
+  if (already.length > 0) parts.push(`${plural(already.length, "setting")} already as the repository sets ${already.length === 1 ? "it" : "them"}`);
+  if (kept.length > 0) parts.push(`kept your ${kept.join(", ")}`);
+  if (skipped.length > 0) parts.push(`skipped ${skipped.join(", ")}: this version of ${plugin.name} has no such setting`);
+  return { done: `${plugin.name} settings: ${parts.join("; ")}.` };
+}
+
+function checkClaude(run) {
+  const usage = run("bb", ["settings", "usage", "--refresh", "--json"], { timeoutMs: 3 * 60_000 });
+  if (usage.code !== 0) return todo(`BB could not check the Claude login: ${failure(usage)}`, "Check Claude Code in BB", ["In BB, open Settings → Providers → Claude Code.", "Then run the setup command again."]);
+  const claude = parseJson(usage)?.["claude-code"];
+  if (!isObject(claude)) return todo("BB does not list Claude Code.", "Turn on Claude Code in BB", ["In BB, open Settings → Providers and turn on Claude Code.", "Then run the setup command again."]);
+  switch (claude.status) {
+    case "ok": {
+      const who = typeof claude.accountEmail === "string" ? ` as ${claude.accountEmail}` : "";
+      const plan = typeof claude.planLabel === "string" ? ` (${claude.planLabel})` : "";
+      return { done: `Claude Code is signed in${who}${plan}.` };
+    }
+    case "unauthenticated":
+      return todo("Claude Code is installed but not signed in.", "Sign in to Claude Code", [
+        "In Terminal, run: claude auth login",
+        "Sign in with your own Claude account in the browser window that opens.",
+        "Then run the setup command again.",
+      ]);
+    case "not_installed":
+      return todo("Claude Code is not installed.", "Install Claude Code", [
+        "In BB, open Settings → Providers, find Claude Code and choose Install.",
+        "Then, in Terminal, run: claude auth login",
+        "Then run the setup command again.",
+      ]);
+    default:
+      return todo(`BB could not read the Claude login${typeof claude.message === "string" ? `: ${firstLine(claude.message)}` : "."}`, "Check Claude Code in BB", [
+        "In BB, open Settings → Providers → Claude Code.",
+        "Then run the setup command again.",
+      ]);
+  }
+}
+
+const FIRST_MESSAGE = [
+  "In your Discord channel, send: fix the typo on the login page #dry",
+  "Your bot replies in a thread under your message. The reply is a dry run: it starts nothing.",
+];
+
+function checkDiscord(run) {
+  const status = run("bb", ["discord-notifications", "status", "--json"]);
+  const intake = status.code === 0 ? parseJson(status)?.intake : null;
+  const bot = intake?.bot;
+  if (!isObject(bot)) return todo(`BB could not read the Discord bot's status: ${failure(status)}`, "Check Discord Notifications in BB", ["In BB, open Settings → Plugins → Discord Notifications.", "Then run the setup command again."]);
+  switch (bot.state) {
+    case "off":
+      return todo("Your Discord bot is not set up yet.", "Create your own Discord bot and give BB its token", [
+        `Follow “Create your Discord bot” in ${GUIDE}.`,
+        "Paste the token only into BB: Settings → Discord Notifications → Discord bot token.",
+        "Never paste it into Terminal, a chat or a message.",
+      ]);
+    case "connecting":
+      return todo("Your Discord bot is connecting.", "Wait a minute, then run the setup command again", []);
+    case "ready": {
+      const name = typeof bot.user === "string" ? ` ${bot.user}` : "";
+      if (!bot.channels) {
+        return todo(`Your bot${name} is connected but reads no channel yet.`, "Add your Discord channel in BB", [`Follow “Add your channel” in ${GUIDE}.`, "Then run the setup command again."]);
+      }
+      const routed = typeof intake.registry === "string" && /^v\d+ /.test(intake.registry);
+      return {
+        done: `Your bot${name} is connected and reads ${plural(bot.channels, "channel")}.`,
+        last: {
+          title: "Send your bot a first message",
+          detail: routed ? FIRST_MESSAGE : [...FIRST_MESSAGE, "Until the routing file is set up, the reply says “No route”. That still shows your bot works."],
+        },
+      };
+    }
+    default:
+      return todo(`Your Discord bot is not connected: ${firstLine(bot.reason ?? bot.state)}.`, "Fix your Discord bot", [`See “If your bot does not answer” in ${GUIDE}.`, "Then run the setup command again."]);
+  }
+}
+
+// ---------- the run ----------
+
+/** Runs the setup. Returns the process exit code: 0 unless a step failed or could not start. */
+export function setup({ defaults, run = systemRun, print = (line) => console.log(line) }) {
+  print("Setting up the Factory in your BB.");
+  print("");
+  let next = null;
+  const show = (outcome) => {
+    if ("done" in outcome) print(`✓ ${outcome.done}`);
+    else {
+      print(`✗ ${outcome.problem}`);
+      next ??= outcome.next;
+    }
+    return outcome;
+  };
+  const finish = (code) => {
+    print("");
+    const last = next ?? { title: "Nothing. The Factory is set up in your BB.", detail: [] };
+    print(`Next: ${last.title}`);
+    for (const line of last.detail) print(`  ${line}`);
+    if (code === 0) {
+      print("");
+      print("You can run the setup command again at any time. It only does what is not done yet.");
+    }
+    return code;
+  };
+
+  if (show(checkBb(run, defaults.minimumVersion)).stop) return finish(1);
+  const repositories = [...new Set(defaults.plugins.map((plugin) => plugin.repository))];
+  if (show(checkGitHub(run, repositories)).stop) return finish(1);
+  if (show(checkGit(run, defaults.plugins)).stop) return finish(1);
+
+  const installs = installPlugins(run, defaults.plugins, print).map(show);
+  if (installs.some((outcome) => outcome.stop)) return finish(1);
+  for (const outcome of installs) if ("done" in outcome) show(applySettings(run, outcome.plugin));
+
+  show(checkClaude(run));
+  const discord = installs.find((outcome) => outcome.plugin.id === "discord-notifications" && "done" in outcome);
+  if (discord !== undefined) {
+    const bot = show(checkDiscord(run));
+    if ("last" in bot) next ??= bot.last;
+  }
+  return finish(0);
+}
+
+export function main(argv = process.argv.slice(2), { defaultsUrl = new URL("./defaults.json", import.meta.url) } = {}) {
+  const refAt = argv.indexOf("--ref");
+  const ref = refAt === -1 ? null : (argv[refAt + 1] ?? null);
+  if (refAt !== -1 && (ref === null || !/^[\w./-]+$/.test(ref))) {
+    console.error("--ref needs a branch name.");
+    return 2;
+  }
+  let defaults;
+  try {
+    defaults = parseDefaults(JSON.parse(readFileSync(defaultsUrl, "utf8")), ref);
+  } catch (error) {
+    console.error(`The setup files are damaged: ${error.message}. Send Peter this line.`);
+    return 1;
+  }
+  return setup({ defaults });
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main();
+}

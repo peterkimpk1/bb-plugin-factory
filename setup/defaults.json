@@ -1,0 +1,27 @@
+{
+  "repository": "peterkimpk1/bb-plugin-factory",
+  "bb": {
+    "minimumVersion": "0.47.0"
+  },
+  "plugins": [
+    {
+      "id": "factory-views",
+      "name": "Factory",
+      "repository": "peterkimpk1/bb-plugin-factory",
+      "ref": "main",
+      "settings": {
+        "windowDays": 14
+      }
+    },
+    {
+      "id": "discord-notifications",
+      "name": "Discord Notifications",
+      "repository": "peterkimpk1/bb-plugin-discord-notifications",
+      "ref": "main",
+      "settings": {
+        "notifyStops": false,
+        "learningMode": "propose"
+      }
+    }
+  ]
+}
