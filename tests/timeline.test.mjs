@@ -197,8 +197,15 @@ test("output that starts with npm's banner gets a hint to run it with --silent",
 function reportWithout(sections, note) {
   const draft = JSON.parse(FIXTURE);
   const zeros = draft.series.days.map(() => 0);
-  const coverage = { pullRequests: "complete", bbActivity: "complete", verification: "complete" };
+  const coverage = { pullRequests: "complete", bbActivity: "complete", verification: "complete", bbActivityAndPullRequests: "complete" };
   for (const section of sections) coverage[section] = "unavailable";
+  // The figures that need both sources go with either one.
+  if (sections.includes("pullRequests") || sections.includes("bbActivity")) coverage.bbActivityAndPullRequests = "unavailable";
+  if (coverage.bbActivityAndPullRequests === "unavailable") {
+    draft.totals.humanTurnsPerMergedPr = null;
+    draft.cycleTime.kickoffToPr = { medianMs: null, p75Ms: null, n: null };
+    draft.cycleTime.kickoffToMerge = { medianMs: null, p75Ms: null, n: null };
+  }
   if (sections.includes("pullRequests")) {
     draft.series.prsOpened = zeros;
     draft.series.prsMerged = zeros;
@@ -210,9 +217,6 @@ function reportWithout(sections, note) {
   if (sections.includes("bbActivity")) {
     draft.series.runsStarted = zeros;
     draft.series.humanTurns = draft.series.days.map(() => ({ start: 0, steer: 0, recover: 0, review: 0 }));
-    draft.totals.humanTurnsPerMergedPr = null;
-    draft.cycleTime.kickoffToPr = { medianMs: null, p75Ms: null, n: null };
-    draft.cycleTime.kickoffToMerge = { medianMs: null, p75Ms: null, n: null };
     draft.runsBySeat = [];
   }
   if (sections.includes("verification")) {
@@ -225,16 +229,53 @@ function reportWithout(sections, note) {
 }
 const host = (hostId, hostLabel, metrics) => ({ hostId, hostLabel, metrics });
 
+const ALL_COMPLETE = { pullRequests: "complete", bbActivity: "complete", verification: "complete", bbActivityAndPullRequests: "complete" };
+
 test("a document without coverage is complete, and an unknown coverage value is unavailable", () => {
-  assert.deepEqual(parseMetrics(FIXTURE).metrics.coverage, { pullRequests: "complete", bbActivity: "complete", verification: "complete" });
+  assert.deepEqual(parseMetrics(FIXTURE).metrics.coverage, ALL_COMPLETE);
   const odd = JSON.parse(FIXTURE);
   odd.coverage = { bbActivity: "partial" };
-  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" });
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable" });
   odd.coverage = "partial";
-  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "unavailable", bbActivity: "unavailable", verification: "unavailable" });
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "unavailable", bbActivity: "unavailable", verification: "unavailable", bbActivityAndPullRequests: "unavailable" });
 });
 
-for (const section of ["pullRequests", "bbActivity"]) {
+test("FV-7's committed sample (npi-manager PR #3835 at 0a46802b3) parses with all four sections complete", () => {
+  const parsed = parseMetrics(readFileSync(new URL("./fixtures/factory-metrics-v1.json", import.meta.url), "utf8"));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.metrics.coverage, ALL_COMPLETE);
+  assert.equal(parsed.metrics.totals.humanTurnsPerMergedPr, 2);
+});
+
+test("the figures that need both sources are complete only when the report says so and both sources are", () => {
+  const coverageOf = (coverage) => {
+    const draft = JSON.parse(FIXTURE);
+    draft.coverage = coverage;
+    return parseMetrics(JSON.stringify(draft)).metrics.coverage.bbActivityAndPullRequests;
+  };
+  // A report that leaves the key out derives it from the two sources.
+  assert.equal(coverageOf({ pullRequests: "complete", bbActivity: "complete", verification: "complete" }), "complete");
+  assert.equal(coverageOf({ pullRequests: "unavailable", bbActivity: "complete", verification: "complete" }), "unavailable");
+  assert.equal(coverageOf({ pullRequests: "complete", bbActivity: "unavailable", verification: "complete" }), "unavailable");
+  // Marked unavailable, it is unavailable even when both sources are complete.
+  assert.equal(coverageOf({ ...ALL_COMPLETE, bbActivityAndPullRequests: "unavailable" }), "unavailable");
+  // A report that calls it complete while one source is unavailable is not believed.
+  assert.equal(coverageOf({ ...ALL_COMPLETE, pullRequests: "unavailable" }), "unavailable");
+});
+
+test("with GitHub down on the BB server host, no host has the figures that need both, though each source comes from one", () => {
+  // The Mac mini is the BB server host and could not read GitHub; the MacBook Pro has pull requests but no BB activity.
+  const mini = host("host_mini", "Mac mini", reportWithout(["pullRequests"], "bbActivityAndPullRequests: needs pullRequests."));
+  const mbp = host("host_mbp", "MacBook Pro", reportWithout(["bbActivity"], "bbActivityAndPullRequests: needs bbActivity."));
+  const sources = dashboardSources(mini, [mini, mbp]);
+  assert.equal(sources.pullRequests.kind, "host");
+  assert.equal(sources.pullRequests.hostLabel, "MacBook Pro");
+  assert.deepEqual(sources.bbActivity, { kind: "own" });
+  assert.equal(sources.bbActivityAndPullRequests.kind, "unavailable", "never stitched together from two reports");
+  assert.deepEqual(sources.bbActivityAndPullRequests.notes, ["bbActivityAndPullRequests: needs pullRequests.", "bbActivityAndPullRequests: needs bbActivity."]);
+});
+
+for (const section of ["pullRequests", "bbActivity", "bbActivityAndPullRequests"]) {
   test(`${section}: one host unavailable takes the complete host's report whole; every host unavailable reads unavailable`, () => {
     const full = parseMetrics(FIXTURE).metrics;
     const mbp = host("host_mbp", "MacBook Pro", reportWithout([section], `${section} is not on this host.`));

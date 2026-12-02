@@ -18,14 +18,22 @@ export const METRICS_COMMAND_EXAMPLE = "npm run --silent metrics:factory -- --si
  * section it leaves out. Any other value, or a `coverage` that is not an
  * object, counts as unavailable, so a section is never read as real zeros by
  * mistake.
+ *
+ * `bbActivityAndPullRequests` covers the figures that need both sources:
+ * the kickoff cycle times and turns per merged PR. It is complete only when
+ * the report says so and both `bbActivity` and `pullRequests` are complete.
+ * A report that leaves it out derives it from those two.
  */
-const COVERAGE_SECTIONS = ["pullRequests", "bbActivity", "verification"] as const;
-export type Coverage = Record<(typeof COVERAGE_SECTIONS)[number], "complete" | "unavailable">;
+export type CoverageSection = "pullRequests" | "bbActivity" | "verification" | "bbActivityAndPullRequests";
+export type Coverage = Record<CoverageSection, "complete" | "unavailable">;
 const coverageSchema = z.unknown().optional().transform((value): Coverage => {
   const record = typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  const section = (key: (typeof COVERAGE_SECTIONS)[number]) =>
+  const section = (key: CoverageSection) =>
     value === undefined || (record !== null && (record[key] === undefined || record[key] === "complete")) ? "complete" : "unavailable";
-  return { pullRequests: section("pullRequests"), bbActivity: section("bbActivity"), verification: section("verification") };
+  const pullRequests = section("pullRequests");
+  const bbActivity = section("bbActivity");
+  const both = section("bbActivityAndPullRequests") === "complete" && pullRequests === "complete" && bbActivity === "complete";
+  return { pullRequests, bbActivity, verification: section("verification"), bbActivityAndPullRequests: both ? "complete" : "unavailable" };
 });
 
 const count = z.number().finite().nonnegative().catch(0);
@@ -126,15 +134,17 @@ export type HostReport = { hostId: string; hostLabel: string; metrics: Metrics }
  * Where the dashboard takes a section that covers the whole repository or all
  * of BB, so that any one complete report holds all of it:
  * - `pullRequests`: PRs opened and merged, PR to ready, ready to merge.
- * - `bbActivity`: runs started, your turns, turns per merged PR, the kickoff
- *   cycle times and runs by seat. Only the BB server host reports it.
+ * - `bbActivity`: runs started, your turns by kind and runs by seat. Only the
+ *   BB server host reports it.
+ * - `bbActivityAndPullRequests`: turns per merged PR and the kickoff cycle
+ *   times, which need both of the above from one report.
  *
  * The report on screen is used when it has the section complete. Otherwise
  * the section comes whole from the newest report that has it complete, and is
  * never summed across hosts. A report that marks a section unavailable holds
  * zeros there, which are never drawn.
  */
-export type WholeSection = "pullRequests" | "bbActivity";
+export type WholeSection = "pullRequests" | "bbActivity" | "bbActivityAndPullRequests";
 export type SectionSource =
   | { kind: "own" }
   | { kind: "host"; hostLabel: string; metrics: Metrics }
@@ -188,12 +198,13 @@ export function verificationSource(reports: readonly HostReport[]): Verification
 }
 
 /** Every section's source for the report on screen. */
-export type DashboardSources = { pullRequests: SectionSource; bbActivity: SectionSource; verification: VerificationSource };
+export type DashboardSources = Record<WholeSection, SectionSource> & { verification: VerificationSource };
 export function dashboardSources(shown: HostReport, reports: readonly HostReport[]): DashboardSources {
   const all = reports.some((report) => report.hostId === shown.hostId) ? reports : [shown, ...reports];
   return {
     pullRequests: sectionSource("pullRequests", shown, all),
     bbActivity: sectionSource("bbActivity", shown, all),
+    bbActivityAndPullRequests: sectionSource("bbActivityAndPullRequests", shown, all),
     verification: verificationSource(all),
   };
 }

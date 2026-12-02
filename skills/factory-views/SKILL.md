@@ -134,11 +134,16 @@ function reads the thread's title words, task labels, Trail step and depth.
     and sends zeros for an unavailable one. The Dashboard never draws those
     zeros. A report without `coverage` is complete.
     - Pull requests (counts, PR to ready, ready to merge) are
-      repository-wide, and BB activity (runs started, your turns, turns per
-      merged PR, the kickoff cycle times, runs by seat) is reported only by
-      the BB server host. Each comes whole from one report that has it
+      repository-wide, and BB activity (runs started, your turns by kind,
+      runs by seat) is reported only by the BB server host. Turns per merged
+      PR and the kickoff cycle times need both, and follow their own section,
+      `bbActivityAndPullRequests`: complete only when the report says so and
+      both sources are complete, derived from the two when a report leaves
+      it out. Each of the three comes whole from one report that has it
       complete, marked "Reported by <host>" when that is another machine's.
-      Neither is summed across hosts.
+      None is summed across hosts or stitched together from two reports, so
+      with GitHub down on the BB server host those figures read
+      "Unavailable" even though another machine has pull requests.
     - Verification is host-local. The Dashboard totals the hosts that
       report it complete, lists each host's rows by requirement, and names
       the hosts missing from the total with their notes.

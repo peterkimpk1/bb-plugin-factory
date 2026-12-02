@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-01T00:00:00.000Z",
+  "window": { "since": "2026-11-30T00:00:00.000Z", "until": "2026-12-01T00:00:00.000Z", "bucket": "day" },
+  "hosts": [{ "bbHostId": "host_fixture", "label": "Fixture host", "ok": true }],
+  "coverage": { "pullRequests": "complete", "bbActivity": "complete", "verification": "complete", "bbActivityAndPullRequests": "complete" },
+  "coverageNotes": [],
+  "series": {
+    "days": ["2026-11-30"],
+    "prsOpened": [1],
+    "prsMerged": [1],
+    "runsStarted": [1],
+    "humanTurns": [{ "start": 1, "steer": 0, "recover": 1, "review": 0 }],
+    "verification": [{ "passed": 1, "failed": 1 }]
+  },
+  "totals": { "prsOpened": 1, "prsMerged": 1, "humanTurnsPerMergedPr": 2 },
+  "cycleTime": {
+    "kickoffToPr": { "medianMs": 3600000, "p75Ms": 3600000, "n": 1 },
+    "prToReady": { "medianMs": 600000, "p75Ms": 600000, "n": 1 },
+    "readyToMerge": { "medianMs": 1200000, "p75Ms": 1200000, "n": 1 },
+    "kickoffToMerge": { "medianMs": 5400000, "p75Ms": 5400000, "n": 1 }
+  },
+  "verificationByRequirement": [
+    { "requirement": "workflow-self-tests", "script": "test:workflow-tools", "runs": 2, "failed": 1, "medianMs": 1000, "leaseWaitMedianMs": null }
+  ],
+  "runsBySeat": [{ "seat": "Unknown", "model": "gpt-6.2-sol", "runs": 1 }]
+}

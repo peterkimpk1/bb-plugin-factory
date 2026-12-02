@@ -190,17 +190,24 @@ function MetricsView({ metrics, sources, view, error, command }: { metrics: Metr
   const prNote = reportedBy(sources.pullRequests);
   const bb = sectionMetrics(sources.bbActivity, metrics);
   const bbNote = reportedBy(sources.bbActivity);
+  // Turns per merged PR and the kickoff times need both sources from one report.
+  const both = sectionMetrics(sources.bbActivityAndPullRequests, metrics);
+  const bothNote = reportedBy(sources.bbActivityAndPullRequests);
   const checks = sources.verification;
   const checksNote = verificationNote(checks);
+  // The banner names the joint figures only when they are all that is missing; otherwise a missing source already says it.
+  const jointOnly = sources.bbActivityAndPullRequests.kind === "unavailable" && sources.pullRequests.kind !== "unavailable" && sources.bbActivity.kind !== "unavailable";
   const nowhere = [
     sources.pullRequests.kind === "unavailable" ? "pull requests" : null,
     sources.bbActivity.kind === "unavailable" ? "BB activity" : null,
+    jointOnly ? "turns per merged PR and the kickoff times" : null,
     checks.hosts.length === 0 ? "verification" : null,
   ].filter((name): name is string => name !== null);
   const nowhereNotes = [
     ...new Set([
       ...(sources.pullRequests.kind === "unavailable" ? sources.pullRequests.notes : []),
       ...(sources.bbActivity.kind === "unavailable" ? sources.bbActivity.notes : []),
+      ...(jointOnly && sources.bbActivityAndPullRequests.kind === "unavailable" ? sources.bbActivityAndPullRequests.notes : []),
       ...(checks.hosts.length === 0 ? checks.missing.flatMap((entry) => entry.notes) : []),
     ]),
   ];
@@ -236,7 +243,7 @@ function MetricsView({ metrics, sources, view, error, command }: { metrics: Metr
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Icon name="CloudOff" className="mt-px size-3.5 shrink-0" aria-hidden />
           <span>
-            No machine reported {listOf(nowhere)} in full, so {nowhere.length === 1 ? "it reads" : "they read"} unavailable.
+            No machine reported {listOf(nowhere)} in full, so {nowhere.length === 1 && !jointOnly ? "it reads" : "they read"} unavailable.
             {nowhereNotes.length === 0 ? "" : ` ${nowhereNotes.join(" ")}`}
           </span>
         </p>
@@ -246,18 +253,18 @@ function MetricsView({ metrics, sources, view, error, command }: { metrics: Metr
         <Stat label="PRs merged" value={pr === null ? "–" : String(pr.totals.prsMerged)} note={pr === null ? "Unavailable" : (prNote ?? windowOf(pr.series.days))} />
         <Stat
           label="Your turns per merged PR"
-          value={bb?.totals.humanTurnsPerMergedPr == null ? "–" : bb.totals.humanTurnsPerMergedPr.toFixed(1)}
-          note={bb === null ? "Unavailable" : (bbNote ?? "Starts, steers, recoveries and reviews")}
+          value={both?.totals.humanTurnsPerMergedPr == null ? "–" : both.totals.humanTurnsPerMergedPr.toFixed(1)}
+          note={both === null ? "Unavailable" : (bothNote ?? "Starts, steers, recoveries and reviews")}
         />
         <Stat label="Runs started" value={runsStarted === null ? "–" : String(runsStarted)} note={bb === null ? "Unavailable" : (bbNote ?? windowOf(bb.series.days))} />
       </div>
 
       <Card title="Median cycle time">
         <div className="grid grid-cols-2 divide-border lg:grid-cols-4 lg:divide-x">
-          <Cycle label="Kickoff to PR" stat={bb?.cycleTime.kickoffToPr ?? NO_STAT} note={bb === null ? "Unavailable" : bbNote} />
+          <Cycle label="Kickoff to PR" stat={both?.cycleTime.kickoffToPr ?? NO_STAT} note={both === null ? "Unavailable" : bothNote} />
           <Cycle label="PR to ready" stat={pr?.cycleTime.prToReady ?? NO_STAT} note={pr === null ? "Unavailable" : prNote} />
           <Cycle label="Ready to merge" stat={pr?.cycleTime.readyToMerge ?? NO_STAT} note={pr === null ? "Unavailable" : prNote} />
-          <Cycle label="Kickoff to merge" stat={bb?.cycleTime.kickoffToMerge ?? NO_STAT} note={bb === null ? "Unavailable" : bbNote} />
+          <Cycle label="Kickoff to merge" stat={both?.cycleTime.kickoffToMerge ?? NO_STAT} note={both === null ? "Unavailable" : bothNote} />
         </div>
       </Card>
 

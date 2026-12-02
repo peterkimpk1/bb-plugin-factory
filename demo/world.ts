@@ -378,9 +378,21 @@ const partialOutput = JSON.stringify({
   totals: { ...metricsFixture.totals, humanTurnsPerMergedPr: null },
   cycleTime: { ...metricsFixture.cycleTime, kickoffToPr: NO_CYCLE, kickoffToMerge: NO_CYCLE },
   runsBySeat: [],
-  coverage: { pullRequests: "complete", bbActivity: "unavailable", verification: "complete" },
-  coverageNotes: ["BB activity is reported by the BB server host."],
+  coverage: { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable" },
+  coverageNotes: ["BB activity is reported by the BB server host.", "bbActivityAndPullRequests: needs bbActivity."],
 });
+// `?metrics=github-down`: the Mac mini (the BB server host) could not read
+// GitHub, so neither host has turns per merged PR or the kickoff times, while
+// pull requests still come from the MacBook Pro and BB activity from the mini.
+const githubDownOutput = JSON.stringify({
+  ...metricsFixture,
+  series: { ...metricsFixture.series, prsOpened: metricsFixture.series.days.map(() => 0), prsMerged: metricsFixture.series.days.map(() => 0) },
+  totals: { ...metricsFixture.totals, prsOpened: 0, prsMerged: 0, humanTurnsPerMergedPr: null },
+  cycleTime: { kickoffToPr: NO_CYCLE, prToReady: NO_CYCLE, readyToMerge: NO_CYCLE, kickoffToMerge: NO_CYCLE },
+  coverage: { pullRequests: "unavailable", bbActivity: "complete", verification: "complete", bbActivityAndPullRequests: "unavailable" },
+  coverageNotes: ["GitHub could not be read: HTTP 502.", "bbActivityAndPullRequests: needs pullRequests."],
+});
+const GITHUB_DOWN = typeof location !== "undefined" && new URLSearchParams(location.search).get("metrics") === "github-down";
 let lastRun = NOW - 14 * MIN;
 export function demoDashboard(projectId: string | null, refreshing = false): DashboardView {
   const projects = [
@@ -394,7 +406,7 @@ export function demoDashboard(projectId: string | null, refreshing = false): Das
     projectId: chosen,
     command: METRICS_COMMAND,
     hosts: [
-      { hostId: "host_mini", hostLabel: "Mac mini", ranAt: lastRun, ok: true, durationMs: 8_400, error: null, output: metricsOutput },
+      { hostId: "host_mini", hostLabel: "Mac mini", ranAt: lastRun, ok: true, durationMs: 8_400, error: null, output: GITHUB_DOWN ? githubDownOutput : metricsOutput },
       { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastRun, ok: false, durationMs: 2_100, error: "The command exited with 1: npm error Missing script: \"metrics:factory\"", output: partialOutput },
     ],
     refreshing,
