@@ -233,21 +233,56 @@ function listPlugins(run) {
 
 function notRunning(plugin, installed) {
   const why = installed.statusDetail ? ` (${firstLine(installed.statusDetail)})` : "";
-  const fix = installed.status === "disabled" ? `In BB, open Settings → Plugins → ${plugin.name} and turn it on.` : `In BB, open Settings → Plugins → ${plugin.name} and read what it says.`;
+  const fix = installed.status === "disabled" ? `In BB, open Settings → Installed plugins, find ${plugin.name} and turn it on.` : `In BB, open Settings → Installed plugins, find ${plugin.name} and open it to read what it says.`;
   return todo(`${plugin.name} is installed but ${installed.status}${why}.`, `Check ${plugin.name} in BB`, [fix, "Then run the setup command again."]);
 }
 
-/** Installs each plugin that is not installed, showing each outcome as it comes. Returns them in order. */
+/** BB's own update check for its installed plugins, or null when BB could not run it. */
+function outdatedPlugins(run) {
+  const result = run("bb", ["plugin", "outdated", "--json"], { timeoutMs: 3 * 60_000 });
+  const entries = result.code === 0 ? parseJson(result) : null;
+  return Array.isArray(entries) ? entries : null;
+}
+
+/** Applies the update BB found for an installed plugin. A failed update leaves the version it had. */
+function updatePlugin(run, plugin, update, say) {
+  const label = (side) => (typeof update[side]?.label === "string" ? update[side].label : "the newest version");
+  say(`  Updating ${plugin.name} from ${label("installed")} to ${label("candidate")}. This can take a few minutes.`);
+  const result = run("bb", ["plugin", "update", plugin.id, "--yes"], { timeoutMs: INSTALL_TIMEOUT_MS });
+  const again = ["If it fails the same way, send Peter the lines above."];
+  if (result.code !== 0) return todo(`${plugin.name} did not update: ${failure(result)}. It keeps the version it had.`, "Run the setup command again", again);
+  const after = (listPlugins(run) ?? []).find((entry) => entry.id === plugin.id);
+  if (after === undefined) return todo(`BB no longer lists ${plugin.name} after updating it.`, "Run the setup command again", again);
+  if (after.status !== "running") return notRunning(plugin, after);
+  return { done: `${plugin.name} updated to ${label("candidate")}.` };
+}
+
+/**
+ * Installs each plugin that is not installed and updates each one BB has an
+ * update for, showing each outcome as it comes. Returns them in order.
+ */
 function installPlugins(run, plugins, say, show) {
   const before = listPlugins(run);
   if (before === null) return [show(stop("BB did not list its plugins.", "Open BB", ["Open the BB app and wait until its window shows.", "Then run the setup command again."]))];
   const outcomes = [];
   const add = (outcome) => outcomes.push(show(outcome));
+  let updates;
   for (const plugin of plugins) {
     const installed = before.find((entry) => entry.id === plugin.id);
     if (installed !== undefined) {
+      if (installed.status !== "running") {
+        add({ ...notRunning(plugin, installed), plugin });
+        continue;
+      }
+      updates ??= outdatedPlugins(run);
+      const update = updates?.find((entry) => entry?.id === plugin.id && entry.outcome === "update-available");
+      if (update !== undefined) {
+        add({ ...updatePlugin(run, plugin, update, say), plugin });
+        continue;
+      }
       const from = installed.source === gitSource(plugin) ? "" : ` (from ${installed.sourceDisplay ?? installed.source})`;
-      add(installed.status === "running" ? { done: `${plugin.name} was already installed${from}.`, plugin } : { ...notRunning(plugin, installed), plugin });
+      const unchecked = updates === null ? " BB could not check it for updates this time." : "";
+      add({ done: `${plugin.name} was already installed${from}.${unchecked}`, plugin });
       continue;
     }
     say(`  Installing ${plugin.name} from github.com/${plugin.repository} (${plugin.ref}). This can take a few minutes.`);
@@ -349,7 +384,7 @@ function checkDiscord(run) {
   const status = run("bb", ["discord-notifications", "status", "--json"]);
   const intake = status.code === 0 ? parseJson(status)?.intake : null;
   const bot = intake?.bot;
-  if (!isObject(bot)) return todo(`BB could not read the Discord bot's status: ${failure(status)}`, "Check Discord Notifications in BB", ["In BB, open Settings → Plugins → Discord Notifications.", "Then run the setup command again."]);
+  if (!isObject(bot)) return todo(`BB could not read the Discord bot's status: ${failure(status)}`, "Check Discord Notifications in BB", ["In BB, open Settings → Discord Notifications.", "Then run the setup command again."]);
   switch (bot.state) {
     case "off":
       return todo("Your Discord bot is not set up yet.", "Create your own Discord bot and give BB its token", [
@@ -400,7 +435,7 @@ export function setup({ defaults, run = systemRun, print = (line) => console.log
     for (const line of last.detail) print(`  ${line}`);
     if (code === 0) {
       print("");
-      print("You can run the setup command again at any time. It only does what is not done yet.");
+      print("You can run the setup command again at any time. It only does what is not done yet, and brings both plugins up to date.");
     }
     return code;
   };

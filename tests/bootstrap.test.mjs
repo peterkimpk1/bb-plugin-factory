@@ -49,6 +49,9 @@ function newWorld(changes = {}) {
     values: { "factory-views": {}, "discord-notifications": {} },
     secretsSet: new Set(),
     installFails: new Map(),
+    // Plugin id → the commit BB's update check offers, as `bb plugin outdated --json` labels it.
+    updates: new Map(),
+    updateFails: new Map(),
     claude: { status: "ok", accountEmail: "alice@example.com", planLabel: "Max" },
     bot: { state: "off", reason: "No bot token is set", user: null, channels: 0 },
     registry: "Set registryPath to the routing registry.json",
@@ -81,6 +84,17 @@ function fakeRun(world) {
         if (world.installFails.has(id)) return fail("", JSON.stringify({ ok: false, error: { code: "install_failed", message: world.installFails.get(id) } }));
         world.installed.set(id, { id, status: "running", source: args[2], sourceDisplay: args[2] });
         return json({ ok: true });
+      }
+      if (line === "plugin outdated --json") {
+        return json([...world.installed.values()].map(({ id }) => (world.updates.has(id)
+          ? { id, outcome: "update-available", installed: { label: "d226ba5" }, candidate: { label: world.updates.get(id) } }
+          : { id, outcome: "current", installed: { label: "8f6aacd" } })));
+      }
+      if (args[0] === "plugin" && args[1] === "update") {
+        const id = args[2];
+        if (world.updateFails.has(id)) return fail(world.updateFails.get(id));
+        world.updates.delete(id);
+        return ok(`Updated ${id}\n`);
       }
       if (args[0] === "plugin" && args[1] === "config") {
         const id = args[2];
@@ -137,6 +151,7 @@ function runSetup(world, defaults = DEFAULTS) {
 }
 
 const installs = (calls) => calls.filter((call) => call[0] === "bb" && call[1] === "plugin" && call[2] === "install");
+const updates = (calls) => calls.filter((call) => call[0] === "bb" && call[1] === "plugin" && call[2] === "update");
 const writes = (calls) => calls.filter((call) => call[0] === "bb" && call[1] === "plugin" && call[2] === "config" && call[4] === "set");
 
 test("a first run on a new BB installs both plugins from GitHub, writes the repository's settings through BB, and names one next step", () => {
@@ -179,6 +194,44 @@ test("a second run installs nothing, writes nothing, and names the same next ste
   assert.equal(second.next, first.next);
 });
 
+
+test("a later run applies the update BB found for a plugin and leaves the current one alone", () => {
+  const world = newWorld();
+  runSetup(world);
+  world.updates.set("factory-views", "65960e8");
+  const later = runSetup(world);
+  assert.equal(later.code, 0);
+  assert.deepEqual(updates(later.calls), [["bb", "plugin", "update", "factory-views", "--yes"]]);
+  assert.deepEqual(installs(later.calls), []);
+  assert.match(later.output, /Updating Factory from d226ba5 to 65960e8\. This can take a few minutes\.\n✓ Factory updated to 65960e8\./);
+  assert.match(later.output, /✓ Discord Notifications was already installed\./);
+  const after = runSetup(world);
+  assert.deepEqual(updates(after.calls), []);
+  assert.match(after.output, /✓ Factory was already installed\./);
+});
+
+test("a failed update says the plugin keeps the version it had, and the run goes on", () => {
+  const world = newWorld();
+  runSetup(world);
+  world.updates.set("discord-notifications", "9a1b2c3");
+  world.updateFails.set("discord-notifications", "Build failed: npm ci exited with 1");
+  const result = runSetup(world);
+  assert.equal(result.code, 0);
+  assert.match(result.output, /✗ Discord Notifications did not update: Build failed: npm ci exited with 1\. It keeps the version it had\./);
+  assert.match(result.output, /✓ Factory was already installed\./);
+  assert.equal(result.next, "Next: Run the setup command again");
+  assert.match(result.output, /✓ Claude Code is signed in/);
+});
+
+test("when BB cannot check for updates, an installed plugin is still reported as installed", () => {
+  const world = newWorld();
+  runSetup(world);
+  const run = fakeRun(world);
+  const lines = [];
+  setup({ defaults: DEFAULTS, run: (command, args, options) => (args.join(" ") === "plugin outdated --json" ? fail("bb did not respond") : run(command, args, options)), print: (line) => lines.push(line) });
+  assert.match(lines.join("\n"), /✓ Factory was already installed\. BB could not check it for updates this time\./);
+  assert.deepEqual(updates(world.calls.splice(0)), []);
+});
 test("a setting the person changed is kept; one still at the plugin's own default gets the repository's value", () => {
   const world = newWorld();
   runSetup(world);
@@ -264,7 +317,7 @@ test("a plugin that is installed but turned off is named, with where to turn it 
   const result = runSetup(world);
   assert.match(result.output, /✗ Factory is installed but disabled\./);
   assert.equal(result.next, "Next: Check Factory in BB");
-  assert.match(result.output, /Settings → Plugins → Factory and turn it on/);
+  assert.match(result.output, /Settings → Installed plugins, find Factory and turn it on/);
 });
 
 test("the Claude login, as BB reports it, decides the next step before the Discord bot", () => {
