@@ -850,6 +850,8 @@ async function main() {
     let loadBefore = await load1(config);
     while (loadBefore > startLoad) {
       console.log(`  load1 ${loadBefore} over ${startLoad}; waiting`);
+      // Keeps the idle browser session from expiring while it waits (a listing renews it).
+      await bb(["browser-automation", "pages", config.session, "--json"], { attempts: 1 }).catch(() => null);
       await new Promise((resolve) => setTimeout(resolve, options.loadWaitSeconds * 1000));
       loadBefore = await load1(config);
     }
