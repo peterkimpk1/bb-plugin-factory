@@ -2,7 +2,7 @@
 // list from the index with a message box under it (summary-pane.tsx), and
 // beside it the run's timeline, agents, artifacts and metadata. Everything on
 // the page comes from one read of the background index.
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -18,6 +18,18 @@ import { TimelineView } from "./timeline-view";
 
 type Tab = "timeline" | "agents" | "artifacts" | "metadata" | "conversation";
 
+/** Tailwind's lg: the wide layout puts the conversation beside the panel. */
+const WIDE = "(min-width: 64rem)";
+const onWidthChange = (listener: () => void) => {
+  const query = window.matchMedia(WIDE);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+};
+/** Which layout the window has room for. The page draws that one only: its timeline is most of a render. */
+function useWide(): boolean {
+  return useSyncExternalStore(onWidthChange, () => window.matchMedia(WIDE).matches, () => true);
+}
+
 export function RunPage({ rootId, threadId }: { rootId: string; threadId: string | null }) {
   const host = useHost();
   const now = useNow();
@@ -28,6 +40,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
   const before = page.threadId === selected ? page.before : null;
   const { data, error, loading } = useLoad(`run_detail:${rootId}:${until}:${threadId}:${before}`, () => host.runDetail(rootId, { until, threadId, before }));
   const [tab, setTab] = useState<Tab>("timeline");
+  const wide = useWide();
   const select = (next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next });
 
   if (data === undefined) {
@@ -106,42 +119,45 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
       </header>
 
       {/* Wide: conversation beside the panel. Narrow: the conversation is one more tab. */}
-      <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(400px,40%)]">
-        <section className="flex min-h-0 flex-col border-r border-border">
-          <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
-          <div className="min-h-0 flex-1">
-            <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
-          </div>
-        </section>
-        <section className="flex min-h-0 flex-col">
-          <Tabs value={tab === "conversation" ? "timeline" : tab} tabs={tabs} onChange={setTab} className="px-4" />
-          {tab === "timeline" || tab === "conversation" ? (
-            timeline
-          ) : (
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-              <div className="pt-2">
-                <UnavailableNote names={data.unavailable} />
-              </div>
-              {panel}
-            </div>
-          )}
-        </section>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col lg:hidden">
-        <Tabs value={tab} tabs={[{ value: "conversation", label: "Conversation" }, ...tabs]} onChange={setTab} className="overflow-x-auto px-4" />
-        {tab === "conversation" ? (
-          <div className="flex min-h-0 flex-1 flex-col">
+      {wide ? (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(400px,40%)]">
+          <section className="flex min-h-0 flex-col border-r border-border">
             <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
             <div className="min-h-0 flex-1">
               <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
             </div>
-          </div>
-        ) : tab === "timeline" ? (
-          timeline
+          </section>
+          <section className="flex min-h-0 flex-col">
+            <Tabs value={tab === "conversation" ? "timeline" : tab} tabs={tabs} onChange={setTab} className="px-4" />
+            {tab === "timeline" || tab === "conversation" ? (
+              timeline
+            ) : (
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+                <div className="pt-2">
+                  <UnavailableNote names={data.unavailable} />
+                </div>
+                {panel}
+              </div>
+            )}
+          </section>
+        </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{panel}</div>
-        )}
-      </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Tabs value={tab} tabs={[{ value: "conversation", label: "Conversation" }, ...tabs]} onChange={setTab} className="overflow-x-auto px-4" />
+          {tab === "conversation" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <AgentBar agents={data.agents} agent={agent} onSelect={select} onOpen={() => host.openThread(agent.threadId)} />
+              <div className="min-h-0 flex-1">
+                <SummaryPane conversation={data.conversation} agent={agent} now={now} loading={loading} onPage={(next) => setPage({ threadId: agent.threadId, before: next })} />
+              </div>
+            </div>
+          ) : tab === "timeline" ? (
+            timeline
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{panel}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
