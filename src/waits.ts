@@ -8,16 +8,16 @@ import { threadIdIn } from "./runs";
 import type { ThreadActivity, VerificationRow, WaitReason, WaitSignal } from "./model";
 
 export const WAIT_REASON_LABELS: Record<WaitReason, string> = {
-  question: "Waiting on Peter: a question",
-  gate: "Waiting on Peter: a Trail gate",
-  decision: "Waiting on Peter: a decision task",
+  question: "Waiting on you: a question",
+  gate: "Waiting on you: a Trail gate",
+  decision: "Waiting on you: a decision task",
   "usage-limit": "Usage limit",
   lease: "Waiting on a lease",
   "merge-queue": "Queued for merge",
 };
 
-/** The reasons that put a run in "Waiting on Peter". */
-export const PETER_REASONS: readonly WaitReason[] = ["question", "gate", "decision"];
+/** The reasons that put a run in "Waiting on you". */
+export const YOUR_REASONS: readonly WaitReason[] = ["question", "gate", "decision"];
 
 /** A Trail step, as the Trail plugin's `trail_view` reports it. */
 export type TrailStep = {
@@ -80,7 +80,7 @@ export function reasonFor(start: number, end: number, signals: readonly WaitSign
   for (const signal of signals) {
     const covered = overlap(start, end, signal, now);
     if (covered <= 0) continue;
-    // Ties go to Peter's reasons first, in the order of WAIT_REASON_LABELS.
+    // Ties go to your reasons first, in the order of WAIT_REASON_LABELS.
     const better =
       best === null ||
       covered > best.covered ||

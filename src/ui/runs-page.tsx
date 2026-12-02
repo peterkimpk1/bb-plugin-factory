@@ -13,7 +13,7 @@ import { ago, dateTime, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, UnavailableNote } from "./parts";
 
-/** Peter's attention first, then the rest in the order a run moves through them. */
+/** Your attention first, then the rest in the order a run moves through them. */
 const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
 
 export function RunsPage() {
@@ -28,7 +28,7 @@ export function RunsPage() {
   const scoped = useMemo(
     () =>
       (data?.runs ?? []).filter(
-        (run) => run.workItems === null && (!mine || run.starter.kind === "peter" || coordinators.get(run.partOf?.rootId ?? "")?.starter.kind === "peter"),
+        (run) => run.workItems === null && (!mine || run.starter.kind === "you" || coordinators.get(run.partOf?.rootId ?? "")?.starter.kind === "you"),
       ),
     [data, mine, coordinators],
   );
@@ -151,7 +151,7 @@ export function RunsPage() {
   );
 }
 
-/** A filter toggle. `attention` tints it amber while it is off: runs waiting on Peter. */
+/** A filter toggle. `attention` tints it amber while it is off: runs waiting on you. */
 function FilterChip({ active, attention = false, onClick, children, title }: { active: boolean; attention?: boolean; onClick: () => void; children: ReactNode; title?: string }) {
   return (
     <button

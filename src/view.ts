@@ -129,8 +129,8 @@ function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
   return [...seen.values()];
 }
 
-/** Why a run waits on Peter now, or null. */
-function peterWait(index: Index, members: readonly ThreadFacts[]): string | null {
+/** Why a run waits on you now, or null. */
+function waitOnYou(index: Index, members: readonly ThreadFacts[]): string | null {
   for (const thread of members) {
     const question = activityOf(index, thread.id).questions.find((entry) => entry.end === null);
     if (thread.hasPendingInteraction || question !== undefined) return `A question in ${thread.title}`;
@@ -169,7 +169,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   if (root === undefined || members.length === 0) return null;
   const rootActivity = activityOf(index, rootId);
   const stage = latestTurnColumn(index, members);
-  const waiting = peterWait(index, members);
+  const waiting = waitOnYou(index, members);
   const working = members.some(isWorking);
   // A coordinator has no pull request of its own; its work items carry theirs.
   const pr = index.standing.has(rootId) ? null : pickPr(prsOf(index, members));
@@ -185,7 +185,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const prOpen = pr !== null && (pr.state === "open" || pr.state === "draft");
   const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
   const finished = pr?.state === "merged" || itemEnded;
-  const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
+  const status = runStatus({ waitingOnYou: waiting !== null, running: working || queued, rootFailed, blocked, finished });
   const reason: Record<typeof status, string | null> = {
     waiting,
     running: !working && queued ? `PR #${pr.number} is queued for merge` : stage === null ? null : `Now in ${COLUMN_LABELS[stage]}`,

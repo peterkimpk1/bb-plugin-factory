@@ -9,7 +9,7 @@ import { initials } from "./format";
 import { PrAnchor } from "./links";
 
 export const STATUS_ICON: Record<RunStatus, { name: IconName; className: string; label: string }> = {
-  waiting: { name: "Hand", className: "text-amber-600 dark:text-amber-400", label: "Waiting on Peter" },
+  waiting: { name: "Hand", className: "text-amber-600 dark:text-amber-400", label: "Waiting on you" },
   running: { name: "LoaderCircle", className: "text-sky-600 dark:text-sky-400 animate-spin [animation-duration:2.4s]", label: "Running" },
   failed: { name: "CircleX", className: "text-destructive", label: "Failed" },
   blocked: { name: "Ban", className: "text-orange-600 dark:text-orange-400", label: "Blocked" },
@@ -39,19 +39,19 @@ export function ColumnChip({ column }: { column: Column }) {
   );
 }
 
-const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
+const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { you: "User", automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
 
-/** A 24px tile: Peter's or a desk's initials, or a glyph for an automation or a parent thread. */
+/** A 24px tile: a desk's initials, or a glyph for you, an automation or a parent thread. */
 export function StarterTile({ starter }: { starter: Starter }) {
   const icon = STARTER_ICON[starter.kind];
-  const label = starter.kind === "peter" ? "Peter Kim" : starter.label;
+  const label = starter.kind === "you" ? "you" : starter.label;
   return (
     <span
       title={`Started by ${label}`}
       aria-label={`Started by ${label}`}
       className={cn(
         "inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium",
-        starter.kind === "peter" ? "border-transparent bg-foreground text-background" : "border-border bg-muted text-muted-foreground",
+        starter.kind === "you" ? "border-transparent bg-foreground text-background" : "border-border bg-muted text-muted-foreground",
       )}
     >
       {icon === undefined ? initials(starter.kind === "desk" ? starter.label.replace(/ desk$/, "") : label) : <Icon name={icon} className="size-3.5" aria-hidden />}

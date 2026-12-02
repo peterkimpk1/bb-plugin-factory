@@ -1,6 +1,6 @@
 // The RPC contract between server.ts and the pages. Every method reads; none
 // writes to BB, GitHub or Tasks. `dashboard_refresh` runs the project's
-// configured metrics command, which Peter sets in the plugin settings.
+// configured metrics command, set in the plugin settings.
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { COLUMNS, RUN_STATUSES, WAIT_REASONS } from "./model";
@@ -11,7 +11,7 @@ const defineRpcContract = ((contract: unknown) => contract) as typeof DefineRpcC
 
 const columnSchema = z.enum(COLUMNS);
 const starterSchema = z.object({
-  kind: z.enum(["peter", "automation", "desk", "thread", "unknown"]),
+  kind: z.enum(["you", "automation", "desk", "thread", "unknown"]),
   label: z.string(),
 });
 export const prRefSchema = z.object({
@@ -125,7 +125,7 @@ const conversationRowSchema = z.discriminatedUnion("kind", [
     kind: z.literal("message"),
     seq: z.number(),
     at: z.number(),
-    from: z.object({ kind: z.enum(["peter", "bb", "automation", "thread"]), label: z.string(), threadId: z.string().nullable() }),
+    from: z.object({ kind: z.enum(["you", "bb", "automation", "thread"]), label: z.string(), threadId: z.string().nullable() }),
     ...rowTextSchema,
   }),
   z.object({ kind: z.literal("reply"), seq: z.number(), at: z.number(), ...rowTextSchema }),

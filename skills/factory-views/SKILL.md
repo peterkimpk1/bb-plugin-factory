@@ -15,7 +15,7 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   work items.
 - **Run page**: the selected agent's conversation on the left (on a narrow
   panel, the Conversation tab). It lists each message sent to the agent
-  (from Peter, BB, an automation or another thread) and each turn's closing
+  (from you, BB, an automation or another thread) and each turn's closing
   reply, oldest to newest, with the turn in progress as a "Working" line. No
   tool calls, thinking or intermediate messages. A row is the message's own
   first paragraph, clipped to a few lines; **Show more** shows the rest the
@@ -184,7 +184,9 @@ derived threads, with its duration.
 
 The Runs footer lists any source the last pass could not read: BB threads,
 Bots, Trail, Pull requests or Tasks. The pages still render from everything
-else. A thread's events are read once past its sequence cursor, so later
+else. Bots, Trail and Tasks are optional plugins: when one is not installed
+or not running, the pass skips it and the footer does not list it, and the
+pages show no desks, Trail gates or task labels. A thread's events are read once past its sequence cursor, so later
 passes read only new events.
 
 To stop the plugin, run `bb plugin disable factory-views`.

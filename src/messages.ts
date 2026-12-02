@@ -13,7 +13,7 @@ export const EVENT_WINDOW = 400;
 export const PREVIEW_LINES = 4;
 export const PREVIEW_CHARS = 320;
 
-export type Sender = { kind: "peter" | "bb" | "automation" | "thread"; label: string; threadId: string | null };
+export type Sender = { kind: "you" | "bb" | "automation" | "thread"; label: string; threadId: string | null };
 
 /** A row's text: `preview` always shows; `text` is everything the index kept. */
 export type RowText = {
@@ -77,8 +77,8 @@ export type SenderContext = {
 
 export function senderOf(event: Extract<SlimEvent, { type: "request" }>, context: SenderContext): Sender {
   switch (event.requester) {
-    case "peter":
-      return { kind: "peter", label: "Peter", threadId: null };
+    case "you":
+      return { kind: "you", label: "You", threadId: null };
     case "system":
     case "notification":
       return { kind: "bb", label: "BB", threadId: null };

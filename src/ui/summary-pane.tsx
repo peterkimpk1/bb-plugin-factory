@@ -42,7 +42,7 @@ export function SummaryPane({ conversation, agent, now, loading, onPage }: { con
     if (conversation === null || !conversation.latest) return;
     composer.reconcile(
       conversation.threadId,
-      conversation.rows.flatMap((row) => (row.kind === "message" ? [{ at: row.at, fromPeter: row.from.kind === "peter", text: row.text ?? row.preview, cut: row.cut }] : [])),
+      conversation.rows.flatMap((row) => (row.kind === "message" ? [{ at: row.at, fromYou: row.from.kind === "you", text: row.text ?? row.preview, cut: row.cut }] : [])),
     );
   }, [composer, conversation]);
 

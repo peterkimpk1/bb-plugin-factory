@@ -127,7 +127,7 @@ test("an unknown outcome keeps the draft, says so, and is never resent by itself
   assert.equal(host.calls.length, 1, "no resend");
 
   // The index shows it arrived after all: the row gives way and the draft clears.
-  composer.reconcile("thr_lead", [{ at: 1_500, fromPeter: true, text: "Hello?", cut: false }]);
+  composer.reconcile("thr_lead", [{ at: 1_500, fromYou: true, text: "Hello?", cut: false }]);
   assert.equal(composer.draft("thr_lead"), null);
   assert.deepEqual(composer.outgoing("thr_lead"), []);
 });
@@ -157,10 +157,10 @@ test("an answered error is a failure; no answer is unknown", () => {
 
 test("an indexed message matches an outgoing one only when it is the person's, as recent and the same text", () => {
   const sent = { text: "Merge it.", at: 10 * 60_000 };
-  assert.equal(sameMessage(sent, { at: sent.at + 5_000, fromPeter: true, text: "Merge it.", cut: false }), true);
-  assert.equal(sameMessage(sent, { at: sent.at + 5_000, fromPeter: false, text: "Merge it.", cut: false }), false);
-  assert.equal(sameMessage(sent, { at: sent.at - 10 * 60_000, fromPeter: true, text: "Merge it.", cut: false }), false);
-  assert.equal(sameMessage(sent, { at: sent.at, fromPeter: true, text: "Merge it now.", cut: false }), false);
+  assert.equal(sameMessage(sent, { at: sent.at + 5_000, fromYou: true, text: "Merge it.", cut: false }), true);
+  assert.equal(sameMessage(sent, { at: sent.at + 5_000, fromYou: false, text: "Merge it.", cut: false }), false);
+  assert.equal(sameMessage(sent, { at: sent.at - 10 * 60_000, fromYou: true, text: "Merge it.", cut: false }), false);
+  assert.equal(sameMessage(sent, { at: sent.at, fromYou: true, text: "Merge it now.", cut: false }), false);
 });
 
 test("nothing else in the plugin can reach the send", () => {

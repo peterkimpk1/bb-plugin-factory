@@ -31,7 +31,7 @@ test("each message is labelled with who sent it", () => {
     messages.map((row) => [row.from.label, row.preview]),
     [
       ["Parent agent", "Build the run index."],
-      ["Peter", "Also cover archived threads."],
+      ["You", "Also cover archived threads."],
       ["Review the NM-3412 diff", "Two findings on the diff."],
       ["BB", "Your usage window reset."],
       ["BB", "New comment on task NM-3412 from Peter: ship it"],

@@ -321,7 +321,7 @@ function AgentsTab({ agents, quiet, selected, onSelect, now }: { agents: AgentRo
                   <span className="font-mono">{modelName(agent.model)}{agent.reasoning === null ? "" : ` · ${agent.reasoning}`}</span>
                   <span>{plural(agent.turns, "turn")}, worked {duration(agent.workedMs)}</span>
                   <span>last active {ago(agent.lastActiveAt, now)}</span>
-                  {agent.waiting === null ? null : <span className="text-amber-700 dark:text-amber-300">Waiting on Peter: {agent.waiting.toLowerCase()}</span>}
+                  {agent.waiting === null ? null : <span className="text-amber-700 dark:text-amber-300">Waiting on you: {agent.waiting.toLowerCase()}</span>}
                 </span>
               </span>
             </button>

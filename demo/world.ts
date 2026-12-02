@@ -52,7 +52,7 @@ function thread(id: string, facts: Partial<ThreadFacts> & { title: string; creat
   return id;
 }
 
-type From = "peter" | "agent" | "bb" | "automation";
+type From = "you" | "agent" | "bb" | "automation";
 /** One turn: the request, its start and (unless still running) its end, plus its closing reply. */
 function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
   const model = models.get(id)!;
@@ -105,13 +105,13 @@ const Abuild = thread("thr_a3412build", { parentId: A, title: "Build: supplier i
 const Acopy = thread("thr_a3412copy0", { parentId: A, title: "Build: import error toast copy", createdAt: ago(289) }, SONNET);
 const Areview = thread("thr_a3412revw0", { parentId: A, title: "Review the NM-3412 diff", createdAt: ago(166) });
 const Aqual = thread("thr_a3412qual0", { parentId: A, title: "Qualify and merge NM-3412", createdAt: ago(121), status: "active" });
-turn(A, "peter", 300, 291, "Plan NM-3412. Supplier CSV imports fail with four different error shapes; make them one. Dispatch builders.", "Planned three slices. Spawned a builder for the error mapping and one for the toast copy.");
+turn(A, "you", 300, 291, "Plan NM-3412. Supplier CSV imports fail with four different error shapes; make them one. Dispatch builders.", "Planned three slices. Spawned a builder for the error mapping and one for the toast copy.");
 turn(Abuild, "agent", 289, 247, "Map every supplier import failure to one ImportError shape with a row number and a fix hint.", "Mapped parse, schema, duplicate and permission failures. 14 files changed.");
 turn(Acopy, "agent", 288, 263, "Write the toast and inline copy for the new import errors.", "Wrote copy for four error kinds, with one fix per message.");
 turn(Abuild, "agent", 245, 229, "Cover the duplicate-row path with targeted tests.", "Added 9 targeted tests; all pass.");
 turn(A, "bb", 226, 221, "Both builders finished.", "");
 question(A, 221, 172, "Should a duplicate row (409) warn and skip, or fail the whole import?");
-turn(A, "peter", 172, 166, "Warn and skip, and list the skipped rows in the summary.", "Sent the decision to the builder and spawned a reviewer.");
+turn(A, "you", 172, 166, "Warn and skip, and list the skipped rows in the summary.", "Sent the decision to the builder and spawned a reviewer.");
 turn(Areview, "agent", 165, 141, "Review the NM-3412 diff against the acceptance criteria.", "Two findings: the skipped-row list is unbounded, and one hint names the wrong column.");
 turn(Abuild, "agent", 138, 121, "Fix the two review findings.", "Capped the skipped-row list at 50 with a count, fixed the hint.\n\nBoth findings are fixed in 3f9c2e1:\n- The skipped-row list stops at 50 rows and says how many more were skipped.\n- The fix hint for a duplicate row now names the column that clashed.\n\nTargeted tests: 11 pass. Ready for another review.");
 turn(Aqual, "agent", 120, 64, "Qualify NM-3412: run the verification receipt and open the PR.", "Receipt passed on 9d03e7a after one targeted-test failure. Opened PR #2871.");
@@ -123,7 +123,7 @@ turn(Aqual, "agent", 57, null, "Rebase onto main and re-run verification.", "");
 const B = thread("thr_b3430lead0", { title: "NM-3430: Factory views for BB", createdAt: ago(560), projectId: "proj_bbf", hostId: "host_mbp", branch: "peter/NM-3430-factory-views" });
 const Bbuild = thread("thr_b3430build", { parentId: B, title: "Build the run index and the three pages", createdAt: ago(540), projectId: "proj_bbf", hostId: "host_mbp" });
 const Breview = thread("thr_b3430revw0", { parentId: B, title: "Review the Factory views diff", createdAt: ago(150), projectId: "proj_bbf", hostId: "host_mbp" });
-turn(B, "peter", 559, 548, "Build FV-1: Runs, the run page and the dashboard, read-only.", "Fit check passed. Spawned a builder.");
+turn(B, "you", 559, 548, "Build FV-1: Runs, the run page and the dashboard, read-only.", "Fit check passed. Spawned a builder.");
 turn(Bbuild, "agent", 540, 372, "Build the run index, its tests and the three pages.", "51 tests pass; typecheck and plugin build pass.");
 turn(Bbuild, "agent", 360, 214, "Build the demo and the dashboard charts.", "Demo attached to the task.");
 turn(Breview, "agent", 149, 118, "Review the Factory views diff.", "No blocking findings.");
@@ -140,7 +140,7 @@ turn(C, "agent", 149, 61, "Run the deploy preflight and the dry run.", "Dry run 
 const D = thread("thr_d3420lead0", { title: "NM-3420: Vendor scorecard page", createdAt: ago(250), hostId: "host_mbp" });
 const Dtable = thread("thr_d3420table", { parentId: D, title: "Build: scorecard table and filters", createdAt: ago(236), hostId: "host_mbp", status: "active" }, SOL);
 const Dapi = thread("thr_d3420api00", { parentId: D, title: "Build: scorecard API route", createdAt: ago(235), hostId: "host_mbp" });
-turn(D, "peter", 249, 238, "Build the vendor scorecard page from the NM-3420 design.", "Spawned two builders.");
+turn(D, "you", 249, 238, "Build the vendor scorecard page from the NM-3420 design.", "Spawned two builders.");
 turn(Dapi, "agent", 235, 183, "Add GET /api/vendors/:id/scorecard.", "Route and tests done.");
 turn(Dtable, "agent", 236, 142, "Build the scorecard table, filters and empty state.", "Table and filters done; empty state next.");
 usageLimit(Dtable, 141, 94);
@@ -155,7 +155,7 @@ turn(E, "automation", 35, null, "Audit outdated and vulnerable dependencies and 
 
 const F = thread("thr_f3377lead0", { title: "NM-3377: Supplier SSO with Okta", createdAt: ago(60 * 22) });
 const Fbuild = thread("thr_f3377build", { parentId: F, title: "Build: Okta SAML handshake", createdAt: ago(60 * 22 - 8) }, SOL);
-turn(F, "peter", 60 * 22, 60 * 22 - 7, "Start NM-3377.", "Spawned a builder.");
+turn(F, "you", 60 * 22, 60 * 22 - 7, "Start NM-3377.", "Spawned a builder.");
 turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake against the Okta sandbox.", "Blocked: the sandbox tenant needs an admin to approve the app.");
 
 // ---------- G: failed, started by the Chief desk ----------
@@ -167,7 +167,7 @@ turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease chang
 
 const H = thread("thr_h3401lead0", { title: "NM-3401: Fix the login copy", createdAt: ago(60 * 7), hostId: "host_mbp" });
 const Hbuild = thread("thr_h3401build", { parentId: H, title: "Build: login copy", createdAt: ago(60 * 7 - 4), hostId: "host_mbp" }, SONNET);
-turn(H, "peter", 60 * 7, 60 * 7 - 3, "Fix the login copy from the support ticket.", "Spawned a builder.");
+turn(H, "you", 60 * 7, 60 * 7 - 3, "Fix the login copy from the support ticket.", "Spawned a builder.");
 turn(Hbuild, "agent", 60 * 7 - 4, 60 * 7 - 31, "Change the copy and its tests.", "Done; PR #2859.");
 
 const I = thread("thr_i3395lead0", { parentId: "thr_chiefdesk0", title: "NM-3395: Audit RLS policies on supplier tables", createdAt: ago(60 * 9) });
@@ -183,7 +183,7 @@ const L = thread("thr_l3360lead0", { parentId: "thr_gone000000", title: "NM-3360
 turn(L, "agent", 60 * 30, 60 * 29 - 15, "Backfill supplier ratings from the 2025 export.", "Backfilled 4,212 ratings.");
 
 const M = thread("thr_m0000sent0", { title: "Triage Sentry spikes from the weekend", createdAt: ago(60 * 28), hostId: "host_mbp" });
-turn(M, "peter", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.", "Two spikes, both from one bad deploy; already fixed by NM-3366.");
+turn(M, "you", 60 * 28, 60 * 28 - 22, "Triage the weekend Sentry spikes.", "Two spikes, both from one bad deploy; already fixed by NM-3366.");
 
 // ---------- N: a standing coordinator with three weeks of work items ----------
 

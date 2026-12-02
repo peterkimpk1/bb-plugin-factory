@@ -37,6 +37,10 @@ export const STORE_MIGRATIONS = [
      thread_id TEXT NOT NULL, end_seq INTEGER NOT NULL, payload TEXT NOT NULL,
      PRIMARY KEY (thread_id, end_seq));
    UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
+  // The person who owns this BB was stored as "peter"; the plugin also runs
+  // in other people's BB, so a turn they typed is now "you".
+  `UPDATE thread_events SET payload = replace(payload, '"requester":"peter"', '"requester":"you"')
+     WHERE payload LIKE '%"requester":"peter"%';`,
 ];
 
 export type CommandKind = "metrics" | "verification";
