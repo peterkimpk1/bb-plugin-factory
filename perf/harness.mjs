@@ -1,0 +1,798 @@
+#!/usr/bin/env node
+// The Factory pages' p95 harness (NM-3480). It drives a headless Chrome that
+// BB's browser automation runs on the machine serving BB, loads the BB web app
+// from that server, and times each page from the click or the navigation to
+// the frame that paints its content. Every sample carries the head it ran
+// against: the plugin checkout's commit and the bundle hash BB served, read
+// before and after each batch, and the bundle the page itself loaded.
+//
+//   node perf/harness.mjs --config <file> --out <file.json> [--samples 20]
+//     [--phases nav,live] [--live-seconds 100] [--max-docs 6] [--label text]
+//   node perf/harness.mjs --report <file.json> [<file.json>]
+//
+// The config names the browser session, its machine, the BB web app's origin
+// on that machine, the plugin checkout there, and the two runs. It stays out
+// of the repository: it holds addresses that belong to one environment.
+//
+// Read-only: the harness clicks pages, tabs, the agent picker and BB's Home,
+// and goes back. It never types, never sends, never presses Refresh, and
+// never opens a thread.
+import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const PLUGIN = "factory-views";
+
+const TARGETS = {
+  "runs.firstOpen": 300,
+  "runs.return": 100,
+  "runs.filter": 100,
+  "runs.live": 50,
+  "runs.quiet": null,
+  "dashboard.firstOpen": null,
+  "dashboard.return": null,
+};
+for (const name of ["coordinator", "forecast"]) {
+  Object.assign(TARGETS, {
+    [`${name}.firstOpen`]: 300,
+    [`${name}.returnBack`]: 100,
+    [`${name}.returnFromList`]: 100,
+    [`${name}.agent`]: 100,
+    [`${name}.tab`]: 100,
+    [`${name}.live`]: 50,
+    [`${name}.quiet`]: null,
+    [`${name}.cold`]: null,
+  });
+}
+
+const PATH_NOTE = {
+  measured:
+    "Headless Chrome 158 on the Mac mini that serves BB, through BB's browser automation, loading the BB web app from that server's loopback address at 1440x900. The clock starts in the page at the click (or history.back()) and stops in the task after the next animation frame that follows the content's DOM: the frame that paints it.",
+  leavesOut: [
+    "The relay hop between Peter's MacBook Pro and the mini (peter.getbb.app): its round trip and bandwidth add to every RPC and to the change signal. The harness prints each call's server and transfer times so that hop can be added per call.",
+    "The MacBook Pro's CPU: rendering here runs on the mini, which also serves BB and runs agents, so render times are those of a busier machine.",
+    "A desktop window: this is the web app in Chrome, not BB's desktop shell.",
+    "BB's own app boot before the first click: first opens start from a loaded app.",
+  ],
+};
+
+function args(argv) {
+  const out = { samples: 20, phases: "nav,live", liveSeconds: 100, label: "", maxDocs: 6 };
+  for (let index = 0; index < argv.length; index += 1) {
+    const key = argv[index];
+    const value = argv[index + 1];
+    if (key === "--config") out.config = value;
+    else if (key === "--out") out.out = value;
+    else if (key === "--samples") out.samples = Number(value);
+    else if (key === "--phases") out.phases = value;
+    else if (key === "--live-seconds") out.liveSeconds = Number(value);
+    else if (key === "--label") out.label = value;
+    else if (key === "--max-docs") out.maxDocs = Number(value);
+    else if (key === "--report") {
+      out.report = argv.slice(index + 1);
+      break;
+    } else throw new Error(`unknown argument ${key}`);
+    index += 1;
+  }
+  return out;
+}
+
+async function bb(argv, { attempts = 6 } = {}) {
+  let last;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const { stdout } = await run("bb", argv, { maxBuffer: 64 * 1024 * 1024 });
+      return stdout;
+    } catch (error) {
+      last = error;
+      const text = `${error.stdout ?? ""}${error.stderr ?? ""}`;
+      // BB's server or the automation plugin restarting: wait and retry.
+      if (!/server_unreachable|did not respond|unknown command|ECONNRESET|ECONNREFUSED|socket hang up|plugin_unavailable|session busy|offline|no tunnel|http_50[234]|HTTP 50[234]/i.test(text)) throw new Error(`bb ${argv[0]} ${argv[1]} failed: ${text.slice(0, 600)}`);
+      await new Promise((resolve) => setTimeout(resolve, 5000 * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
+async function readRemote(config, path) {
+  const file = JSON.parse(await bb(["file", "read", path, "--host", config.machine, "--json"]));
+  return String(file.content);
+}
+
+/** The head on the serving machine: the checkout's commit and the bundle BB serves. */
+async function head(config) {
+  let commit = (await readRemote(config, `${config.checkout}/.git/HEAD`)).trim();
+  if (commit.startsWith("ref: ")) {
+    const ref = commit.slice(5);
+    try {
+      commit = (await readRemote(config, `${config.checkout}/.git/${ref}`)).trim();
+    } catch {
+      const packed = await readRemote(config, `${config.checkout}/.git/packed-refs`);
+      commit = packed.split("\n").find((line) => line.endsWith(` ${ref}`))?.split(" ")[0] ?? "unknown";
+    }
+  }
+  const plugins = JSON.parse(await bb(["plugin", "list", "--json"]));
+  const plugin = (Array.isArray(plugins) ? plugins : (plugins.plugins ?? [])).find((entry) => entry.id === PLUGIN);
+  return { commit, bundle: plugin?.app?.bundle?.hash ?? null, status: plugin?.status ?? null };
+}
+
+async function rpc(method, input) {
+  const file = `/tmp/fv-harness-${process.pid}.json`;
+  writeFileSync(file, JSON.stringify(input));
+  const answer = JSON.parse(await bb(["plugin", "rpc", "call", PLUGIN, method, "--input-file", file, "--json"]));
+  return answer.result ?? answer;
+}
+
+/** Titles from the server, so the harness finds rows and options by what the page shows. */
+async function resolveRuns(config) {
+  const runs = {};
+  for (const [name, entry] of Object.entries(config.runs)) {
+    const detail = await rpc("run_detail", { rootId: entry.rootId });
+    const agent = detail.agents.find((row) => row.threadId === entry.agent);
+    if (agent === undefined) throw new Error(`${entry.agent} is not in ${entry.rootId}'s current span`);
+    runs[name] = { rootId: entry.rootId, title: detail.summary.title, agentId: entry.agent, agentTitle: agent.title };
+  }
+  return runs;
+}
+
+// ---------------------------------------------------------------------------
+// In the page. Installed before BB's own scripts in every document, so it sees
+// the realtime socket, the RPC fetches and every long frame from the start.
+function pageInit() {
+  if (window.__fv) return;
+  const now = () => performance.now();
+  const cap = (list, size) => {
+    if (list.length > size) list.splice(0, list.length - size);
+  };
+  const P = (window.__fv = { sig: [], lo: [], rpc: [], parses: [], windows: [], mut: { last: 0 }, exported: 0 });
+
+  // The change signal: BB's realtime frames for this plugin's channel.
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (!this.__fv) {
+      this.__fv = true;
+      this.addEventListener("message", (event) => {
+        if (typeof event.data === "string" && event.data.includes("factory-changed") && event.data.includes("factory-views")) P.onSignal(event.timeStamp > 0 ? event.timeStamp : now(), event.data);
+      });
+    }
+    return send.call(this, data);
+  };
+
+  // Long animation frames: anything over 50 ms, with the scripts that ran in it.
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        P.lo.push({
+          s: entry.startTime,
+          d: entry.duration,
+          b: entry.blockingDuration,
+          r: entry.renderStart,
+          sl: entry.styleAndLayoutStart,
+          sc: entry.scripts.slice(0, 6).map((script) => ({
+            u: String(script.sourceURL || "").replace(location.origin, "").slice(-64),
+            f: String(script.sourceFunctionName || "").slice(0, 40),
+            i: String(script.invoker || "").slice(0, 64),
+            d: Math.round(script.duration),
+            l: Math.round(script.forcedStyleAndLayoutDuration || 0),
+          })),
+        });
+      }
+      cap(P.lo, 800);
+    }).observe({ type: "long-animation-frame", buffered: true });
+  } catch {}
+
+  // The plugin's RPC calls: start, headers, body read (and parse, for json()).
+  const fetch0 = window.fetch;
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input && input.url;
+    if (typeof url !== "string" || !url.includes("/plugins/factory-views/rpc/")) return fetch0.apply(this, arguments);
+    const rec = { m: url.split("/rpc/")[1].split(/[?#]/)[0], url, t0: now(), body: init && typeof init.body === "string" ? init.body.slice(0, 200) : null };
+    P.rpc.push(rec);
+    cap(P.rpc, 500);
+    return fetch0.apply(this, arguments).then(
+      (response) => {
+        rec.th = now();
+        rec.st = response.status;
+        for (const kind of ["json", "text", "arrayBuffer"]) {
+          const read = response[kind];
+          response[kind] = function () {
+            rec.bs = now();
+            rec.bk = kind;
+            return read.call(this).then((value) => {
+              rec.be = now();
+              return value;
+            });
+          };
+        }
+        return response;
+      },
+      (error) => {
+        rec.err = String(error);
+        rec.be = now();
+        throw error;
+      },
+    );
+  };
+  const parse0 = JSON.parse;
+  JSON.parse = function (text) {
+    if (typeof text !== "string" || text.length < 20000) return parse0.apply(this, arguments);
+    const start = now();
+    try {
+      return parse0.apply(this, arguments);
+    } finally {
+      P.parses.push({ t: start, d: now() - start, n: text.length });
+      cap(P.parses, 200);
+    }
+  };
+
+  P.marks = {};
+  const watch = new MutationObserver(() => {
+    P.mut.last = now();
+    if (P.marks.mount === undefined && document.querySelector('nav[aria-label="Factory"]') !== null) P.marks.mount = now();
+  });
+  const startWatch = () => watch.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  if (document.documentElement) startWatch();
+  else document.addEventListener("readystatechange", startWatch, { once: true });
+
+  const q = (selector, root = document) => root.querySelector(selector);
+  const qa = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const factoryNav = () => q('nav[aria-label="Factory"]');
+  const current = () => factoryNav()?.querySelector('[aria-current="page"]')?.textContent ?? null;
+  const visible = (element) => element !== null && element.getClientRects().length > 0;
+
+  P.scrolls = () => {
+    const out = {};
+    const timeline = q("[data-timeline=scroll]");
+    if (timeline) out.timeline = Math.round(timeline.scrollTop);
+    const conversation = q("[data-conversation=summary] > div");
+    if (conversation) out.conversation = Math.round(conversation.scrollTop);
+    const page = factoryNav()?.nextElementSibling;
+    if (page) out.page = Math.round(page.scrollTop);
+    return out;
+  };
+
+  // What "painted" means for each page: its content, not its spinner.
+  P.conditions = {
+    runs: () => current() === "Runs" && qa("ul > li", factoryNav().nextElementSibling).length >= 10,
+    run: ({ title, threadId }) => {
+      const heading = q("h1", factoryNav()?.nextElementSibling ?? document.createElement("div"));
+      if (heading === null || heading.textContent !== title) return false;
+      if (q("[data-timeline=scroll] [data-block]") === null) return false;
+      const pane = q("[data-conversation=summary]");
+      return pane !== null && q(`[data-target="${threadId}"]`, pane) !== null && q("[data-row]", pane) !== null;
+    },
+    tab: ({ name }) => {
+      const selected = qa('[role=tab][aria-selected="true"]').filter(visible);
+      if (!selected.some((tab) => tab.textContent.startsWith(name))) return false;
+      if (name === "Timeline") return q("[data-timeline=scroll] [data-block]") !== null;
+      if (name === "Agents") return qa("ul > li > button").some((button) => button.textContent.includes("last active"));
+      return true;
+    },
+    filter: ({ label, pressed }) => qa("button[aria-pressed]").some((chip) => chip.textContent.startsWith(label) && chip.getAttribute("aria-pressed") === String(pressed)),
+    dashboard: () => current() === "Dashboard" && qa("[role=tab]").some((tab) => tab.textContent === "Productivity"),
+    away: () => factoryNav() === null,
+  };
+
+  // What starts each measurement: the element a person clicks, or Back.
+  P.triggers = {
+    rail: ({ label }) => qa(`[aria-label="${label}"]`).find(visible) ?? null,
+    nav: ({ label }) => qa("button", factoryNav() ?? document.createElement("div")).find((button) => button.textContent === label) ?? null,
+    row: ({ title }) =>
+      qa("ul > li button", factoryNav()?.nextElementSibling ?? document.createElement("div")).find((button) => button.querySelector("span span")?.textContent === title) ?? null,
+    tab: ({ name }) => qa("[role=tab]").filter(visible).find((tab) => tab.textContent.startsWith(name)) ?? null,
+    filter: ({ label }) => qa("button[aria-pressed]").find((chip) => chip.textContent.startsWith(label)) ?? null,
+  };
+
+  P.paintAfter = () =>
+    new Promise((resolve) =>
+      requestAnimationFrame(() => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve(now());
+        channel.port2.postMessage(0);
+      }),
+    );
+
+  /** Resolves at the paint after `condition` first holds, with the first mutation and the first spinner on the way. */
+  P.until = (condition, timeoutMs) =>
+    new Promise((resolve) => {
+      let done = false;
+      let first = null;
+      let spinner = null;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        observer.disconnect();
+        clearTimeout(timer);
+        if (!ok) return resolve({ ok: false, first, spinner });
+        const met = now();
+        P.paintAfter().then((paint) => resolve({ ok: true, met, paint, first, spinner }));
+      };
+      const check = (records) => {
+        if (records !== undefined) {
+          if (first === null) first = now();
+          if (spinner === null)
+            for (const record of records)
+              for (const node of record.addedNodes)
+                if (node.nodeType === 1 && /^Reading (the run|runs|the dashboard)/.test(node.textContent ?? "")) spinner = now();
+        }
+        try {
+          if (condition()) finish(true);
+        } catch {}
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      check();
+    });
+
+  const bodyBytes = (rec) => {
+    const entry = performance.getEntriesByName(new URL(rec.url, location.href).href).find((item) => Math.abs(item.startTime - rec.t0) < 50);
+    return entry === undefined ? {} : { bytes: entry.decodedBodySize, transfer: entry.transferSize, ttfb: Math.round(entry.responseStart - entry.requestStart), download: Math.round(entry.responseEnd - entry.responseStart) };
+  };
+  const callsIn = (from, to) =>
+    P.rpc
+      .filter((rec) => rec.t0 >= from - 1 && rec.t0 <= to)
+      .map((rec) => ({
+        m: rec.m,
+        at: Math.round(rec.t0 - from),
+        headers: rec.th === undefined ? null : Math.round(rec.th - from),
+        readStart: rec.bs === undefined ? null : Math.round(rec.bs - from),
+        readEnd: rec.be === undefined ? null : Math.round(rec.be - from),
+        body: rec.body,
+        ...bodyBytes(rec),
+      }));
+  const framesIn = (from, to) => P.lo.filter((frame) => frame.s + frame.d >= from && frame.s <= to);
+  // A frame blocks input when a task in it runs over 50 ms; blockingDuration is
+  // that excess (plus the frame's rendering), so a blocked frame held the main
+  // thread for 50 ms more than it. 0 when nothing ran over 50 ms.
+  const blockedMs = (frame) => (frame.b > 0 ? frame.b + 50 : 0);
+  const frameSummary = (frames, from) => ({
+    n: frames.length,
+    max: Math.round(Math.max(0, ...frames.map((frame) => frame.d))),
+    blocked: Math.round(Math.max(0, ...frames.map(blockedMs))),
+    blocking: Math.round(frames.reduce((sum, frame) => sum + frame.b, 0)),
+    detail: frames.slice(0, 8).map((frame) => ({ at: Math.round(frame.s - from), d: Math.round(frame.d), b: Math.round(frame.b), render: Math.round(frame.r - frame.s), scripts: frame.sc })),
+  });
+
+  /** One measured action: find the trigger, start the clock, trigger, wait for the paint. */
+  P.act = async (spec) => {
+    const timeoutMs = spec.timeoutMs ?? 15000;
+    const condition = () => P.conditions[spec.until.kind](spec.until);
+    if (condition()) return { error: "already painted before the trigger" };
+    let start;
+    let waiting;
+    if (spec.trigger.kind === "back") {
+      start = now();
+      waiting = P.until(condition, timeoutMs);
+      history.back();
+    } else {
+      const element = P.triggers[spec.trigger.kind](spec.trigger);
+      if (element === null) return { error: `no ${spec.trigger.kind} trigger ${JSON.stringify(spec.trigger)}` };
+      start = now();
+      waiting = P.until(condition, timeoutMs);
+      element.click();
+    }
+    const result = await waiting;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const end = result.ok ? result.paint : now();
+    const rel = (value) => (value === null || value === undefined ? null : Math.round((value - start) * 10) / 10);
+    return {
+      ms: result.ok ? rel(result.paint) : null,
+      met: rel(result.met),
+      first: rel(result.first),
+      spinner: rel(result.spinner),
+      timeout: !result.ok,
+      calls: callsIn(start, end),
+      parses: P.parses.filter((parse) => parse.t >= start && parse.t <= end).map((parse) => ({ at: rel(parse.t), d: Math.round(parse.d), n: parse.n })),
+      frames: frameSummary(framesIn(start, end), start),
+      signals: P.sig.filter((t) => t >= start - 2000 && t <= end).length,
+    };
+  };
+
+  /** A document opened at the page: from navigation start (0) to its content's paint, with BB's boot and the plugin's mount on the way. */
+  P.cold = async (until) => {
+    const result = await P.until(() => P.conditions[until.kind](until), 30000);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const end = result.ok ? result.paint : now();
+    const nav = performance.getEntriesByType("navigation")[0];
+    const bundle = performance.getEntriesByType("resource").filter((entry) => /plugin-app-assets\/[^/]+\/app\.js/.test(entry.name));
+    const r = (value) => (value === null || value === undefined ? null : Math.round(value));
+    return {
+      ms: result.ok ? r(result.paint) : null,
+      met: r(result.met),
+      timeout: !result.ok,
+      html: r(nav?.responseEnd),
+      domContentLoaded: r(nav?.domContentLoadedEventEnd),
+      pluginBundles: bundle.length,
+      pluginBundlesEnd: r(Math.max(0, ...bundle.map((entry) => entry.responseEnd))),
+      mount: r(P.marks.mount),
+      calls: callsIn(0, end),
+      parses: P.parses.filter((parse) => parse.t <= end).map((parse) => ({ at: r(parse.t), d: Math.round(parse.d), n: parse.n })),
+      frames: frameSummary(framesIn(0, end), 0),
+      signals: P.sig.filter((t) => t <= end).length,
+    };
+  };
+
+  /** The page settles: no RPC in flight, and no DOM change for `quietMs`. */
+  P.idle = async ({ quietMs = 400, maxMs = 5000 } = {}) => {
+    const start = now();
+    while (now() - start < maxMs) {
+      const busy = P.rpc.some((rec) => rec.be === undefined && now() - rec.t0 < 10000);
+      if (!busy && now() - P.mut.last >= quietMs) return Math.round(now() - start);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return null;
+  };
+
+  P.clicks = {
+    open: ({ label }) => {
+      const element = qa(`[aria-label="${label}"]`).find(visible);
+      if (!element) return false;
+      element.click();
+      return true;
+    },
+    option: ({ title }) => {
+      const option = qa('[role=listbox][aria-label="Agents in this run"] [role=option]').find((item) => item.textContent.includes(title));
+      return option ?? null;
+    },
+  };
+
+  /** An agent switch: open the picker, then time the click on the agent from the option to the paint. */
+  P.agent = async ({ runTitle, title, threadId, timeoutMs = 15000 }) => {
+    const trigger = q('button[aria-label="Choose the agent to show"]');
+    if (trigger === null) return { error: "no agent picker" };
+    trigger.click();
+    const deadline = now() + 3000;
+    let option = null;
+    while (option === null && now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      option = P.clicks.option({ title });
+    }
+    if (option === null) return { error: `no option ${title}` };
+    await P.paintAfter();
+    const condition = () => P.conditions.run({ title: runTitle, threadId });
+    const start = now();
+    const waiting = P.until(condition, timeoutMs);
+    option.click();
+    const result = await waiting;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const end = result.ok ? result.paint : now();
+    const rel = (value) => (value === null || value === undefined ? null : Math.round((value - start) * 10) / 10);
+    return {
+      ms: result.ok ? rel(result.paint) : null,
+      met: rel(result.met),
+      first: rel(result.first),
+      timeout: !result.ok,
+      calls: callsIn(start, end),
+      frames: frameSummary(framesIn(start, end), start),
+      signals: P.sig.filter((t) => t >= start - 2000 && t <= end).length,
+    };
+  };
+
+  /** Leaves the plugin for BB's Home, the way Open thread leaves it for a thread. */
+  P.leave = async () => {
+    const home = qa('[aria-label="Home"]').find(visible);
+    if (!home) return false;
+    home.click();
+    const result = await P.until(P.conditions.away, 10000);
+    return result.ok;
+  };
+
+  // A live update: from the change signal to the frame after the refetch settles.
+  P.onSignal = (t, data) => {
+    P.sig.push(t);
+    cap(P.sig, 400);
+    const update = { t, version: (data.match(/"version":(\d+)/) || [])[1] ?? null, before: P.scrolls(), route: location.pathname, closed: false };
+    P.windows.push(update);
+    cap(P.windows, 300);
+    const started = now();
+    const poll = () => {
+      const calls = P.rpc.filter((rec) => rec.t0 >= t - 1 && rec.t0 <= t + 1500);
+      const settled = calls.length > 0 && calls.every((rec) => rec.be !== undefined);
+      if (!settled && now() - started < (calls.length > 0 ? 15000 : 1500)) return void setTimeout(poll, 50);
+      const end = (calls.length > 0 ? Math.max(...calls.map((rec) => rec.be ?? now())) : t) + 500;
+      setTimeout(() => {
+        update.after = P.scrolls();
+        update.calls = callsIn(t, end);
+        update.end = Math.round(end - t);
+        setTimeout(() => {
+          const frames = framesIn(t, end);
+          update.frames = frameSummary(frames, t);
+          const keys = new Set([...Object.keys(update.before), ...Object.keys(update.after)]);
+          update.jump = Math.max(0, ...[...keys].map((key) => Math.abs((update.after[key] ?? 0) - (update.before[key] ?? 0))));
+          update.closed = true;
+        }, 300);
+      }, Math.max(0, end - now()));
+    };
+    setTimeout(poll, 50);
+  };
+
+  // The control: windows of the same length with no signal within 3 s, so the
+  // background (BB's own UI, this machine's load) shows beside the updates.
+  P.quiet = [];
+  P.startQuiet = () => {
+    if (P.quietTimer) return;
+    P.quietTimer = setInterval(() => {
+      const t = now();
+      if (P.sig.some((s) => Math.abs(s - t) < 3000) || P.rpc.some((rec) => rec.be === undefined)) return;
+      const end = t + 800;
+      setTimeout(() => {
+        if (P.sig.some((s) => s >= t - 3000 && s <= end + 500)) return;
+        setTimeout(() => {
+          P.quiet.push({ t, route: location.pathname, frames: frameSummary(framesIn(t, end), t) });
+          cap(P.quiet, 200);
+        }, 300);
+      }, 800);
+    }, 2500);
+  };
+  P.takeQuiet = () => P.quiet.splice(0, P.quiet.length);
+
+  P.takeWindows = () => {
+    const ready = P.windows.filter((update) => update.closed && !update.taken);
+    for (const update of ready) update.taken = true;
+    return ready.map(({ taken, closed, ...rest }) => rest);
+  };
+
+  /** For a live run: scroll away from both ends so a jump would show. */
+  P.scrollForLive = () => {
+    const timeline = q("[data-timeline=scroll]");
+    if (timeline) timeline.scrollTop = Math.max(200, Math.floor((timeline.scrollHeight - timeline.clientHeight) / 2));
+    const conversation = q("[data-conversation=summary] > div");
+    if (conversation) conversation.scrollTop = Math.max(0, conversation.scrollHeight - conversation.clientHeight - 300);
+    const page = factoryNav()?.nextElementSibling;
+    if (page && page.scrollHeight > page.clientHeight) page.scrollTop = 600;
+    return P.scrolls();
+  };
+
+  P.bundleLoaded = (hash) => performance.getEntriesByType("resource").some((entry) => entry.name.includes(`/plugin-app-assets/${hash}/app.js`));
+}
+
+// ---------------------------------------------------------------------------
+// Page scripts, one per batch. They run in BB's browser automation (Puppeteer
+// style), at most 120 s each, so a combination's samples span many batches.
+function pageScript(spec) {
+  return `
+const SPEC = ${JSON.stringify(spec)};
+const INIT = ${JSON.stringify(`(${pageInit.toString()})()`)};
+const p = await browser.getPage("perf");
+await p.setViewport(SPEC.viewport);
+const registered = await p.evaluateOnNewDocument(INIT);
+const began = Date.now();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const out = { docs: [], live: null };
+const ev = (fn, arg) => p.evaluate(fn, arg);
+const act = (spec) => ev((spec) => window.__fv.act(spec), spec);
+const idle = (quietMs = 400, maxMs = 5000) => ev((o) => window.__fv.idle(o), { quietMs, maxMs });
+const until = (kind, extra = {}, timeoutMs = 20000) => ev((o) => window.__fv.until(() => window.__fv.conditions[o.kind](o), o.timeoutMs).then((r) => r.ok), { kind, ...extra, timeoutMs });
+async function fresh(path) {
+  if (!p.url().startsWith(SPEC.base)) await p.goto(SPEC.base + "/", { waitUntil: "domcontentloaded" });
+  // A first open is the first in this browser session: no plugin cache from before.
+  await ev(() => {
+    try { sessionStorage.clear(); } catch {}
+    try { for (const key of Object.keys(localStorage)) if (/factory/i.test(key)) localStorage.removeItem(key); } catch {}
+  });
+  await p.goto("about:blank");
+  await p.goto(SPEC.base + path, { waitUntil: "domcontentloaded" });
+}
+const left = () => SPEC.budgetMs - (Date.now() - began);
+try {
+  if (SPEC.kind === "live") {
+    const here = await ev(() => location.pathname).catch(() => "");
+    const reuse = await ev(() => !!window.__fv).catch(() => false);
+    if (!reuse || here !== SPEC.path) {
+      await fresh(SPEC.path);
+      const ok = await until(SPEC.ready.kind, SPEC.ready);
+      await idle(800, 8000);
+      out.setup = { ok, scrolls: await ev(() => window.__fv.scrollForLive()) };
+      await idle(800, 4000);
+    }
+    out.bundleLoaded = await ev((h) => window.__fv.bundleLoaded(h), SPEC.bundle);
+    await ev(() => window.__fv.startQuiet());
+    const stop = Date.now() + SPEC.liveMs;
+    while (Date.now() < stop) await sleep(1000);
+    await sleep(1500);
+    out.live = await ev(() => window.__fv.takeWindows());
+    out.quiet = await ev(() => window.__fv.takeQuiet());
+    out.route = await ev(() => location.pathname);
+  } else {
+    while (left() > SPEC.docMs && out.docs.length < SPEC.maxDocs) {
+      const doc = { kind: SPEC.kind, samples: [], notes: [] };
+      out.docs.push(doc);
+      const take = async (combo, result) => { doc.samples.push({ combo, ...result }); doc.notes.push(combo + ":" + (result.ms ?? result.error ?? "timeout") + "@" + (Date.now() - began)); await idle(); };
+      try {
+      if (SPEC.kind === "runs") {
+        await fresh("/");
+        await until("away", {}, 20000);
+        await ev(() => new Promise((resolve) => { const t = setInterval(() => { if (document.querySelector('[aria-label="Factory"]')) { clearInterval(t); resolve(); } }, 50); }));
+        await idle(800, 8000);
+        doc.bundleLoaded = await ev((h) => window.__fv.bundleLoaded(h), SPEC.bundle);
+        await take("runs.firstOpen", await act({ trigger: { kind: "rail", label: "Factory" }, until: { kind: "runs" } }));
+        await take("runs.filter", await act({ trigger: { kind: "filter", label: "Running" }, until: { kind: "filter", label: "Running", pressed: true } }));
+        await take("runs.filter", await act({ trigger: { kind: "filter", label: "Running" }, until: { kind: "filter", label: "Running", pressed: false } }));
+        await take("dashboard.firstOpen", await act({ trigger: { kind: "nav", label: "Dashboard" }, until: { kind: "dashboard" } }));
+        await take("runs.return", await act({ trigger: { kind: "nav", label: "Runs" }, until: { kind: "runs" } }));
+        await take("dashboard.return", await act({ trigger: { kind: "nav", label: "Dashboard" }, until: { kind: "dashboard" } }));
+      } else {
+        const run = SPEC.run;
+        const name = SPEC.kind;
+        const atRoot = { kind: "run", title: run.title, threadId: run.rootId };
+        await fresh("/plugins/factory-views/factory");
+        await until("runs");
+        await idle(800, 8000);
+        doc.bundleLoaded = await ev((h) => window.__fv.bundleLoaded(h), SPEC.bundle);
+        await take(name + ".firstOpen", await act({ trigger: { kind: "row", title: run.title }, until: atRoot }));
+        await idle(600, 4000);
+        await take(name + ".tab", await act({ trigger: { kind: "tab", name: "Agents" }, until: { kind: "tab", name: "Agents" } }));
+        await take(name + ".tab", await act({ trigger: { kind: "tab", name: "Timeline" }, until: { kind: "tab", name: "Timeline" } }));
+        await take(name + ".agent", await ev((o) => window.__fv.agent(o), { runTitle: run.title, title: run.agentTitle, threadId: run.agentId }));
+        await take(name + ".agent", await ev((o) => window.__fv.agent(o), { runTitle: run.title, title: run.title, threadId: run.rootId }));
+        if (await ev(() => window.__fv.leave())) {
+          await idle(600, 4000);
+          await take(name + ".returnBack", await act({ trigger: { kind: "back" }, until: atRoot }));
+        } else doc.notes.push("could not leave for Home");
+        await take("runs.return", await act({ trigger: { kind: "nav", label: "Runs" }, until: { kind: "runs" } }));
+        await take(name + ".returnFromList", await act({ trigger: { kind: "row", title: run.title }, until: atRoot }));
+        if (SPEC.cold) {
+          await fresh("/plugins/factory-views/factory/runs/" + run.rootId);
+          const cold = await ev((o) => window.__fv.cold(o), atRoot);
+          doc.samples.push({ combo: name + ".cold", ...cold });
+          doc.notes.push(name + ".cold:" + cold.ms + "@" + (Date.now() - began));
+        }
+      }
+      } catch (error) {
+        doc.notes.push("error@" + (Date.now() - began) + ": " + String(error).slice(0, 300));
+        break;
+      }
+    }
+  }
+} finally {
+  await p.removeScriptToEvaluateOnNewDocument(registered.identifier);
+}
+out.ms = Date.now() - began;
+return out;
+`;
+}
+
+async function batch(config, spec) {
+  const text = await bb(["browser-automation", "run", config.session, "--script", pageScript(spec), "--timeout", "120s", "--json"]);
+  const answer = JSON.parse(text);
+  if (answer.ok === false) throw new Error(JSON.stringify(answer.error));
+  return JSON.parse(answer.text);
+}
+
+// ---------------------------------------------------------------------------
+function percentile(values, fraction) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1)];
+}
+
+function summarize(samples) {
+  const groups = new Map();
+  for (const sample of samples) {
+    if (!groups.has(sample.combo)) groups.set(sample.combo, []);
+    groups.get(sample.combo).push(sample);
+  }
+  const rows = [];
+  for (const [combo, list] of groups) {
+    const values = list.map((sample) => (sample.ms === null ? Number.POSITIVE_INFINITY : sample.ms));
+    const target = TARGETS[combo] ?? null;
+    const p95 = percentile(values, 0.95);
+    rows.push({
+      combo,
+      n: list.length,
+      p50: percentile(values, 0.5),
+      p95,
+      max: Math.max(...values),
+      target,
+      under: target === null ? null : p95 < target,
+      timeouts: list.filter((sample) => sample.ms === null).length,
+      jumps: combo.endsWith(".live") ? list.filter((sample) => sample.jump >= 2).length : undefined,
+      heads: [...new Set(list.map((sample) => `${sample.head.commit.slice(0, 7)}/${sample.head.bundle}`))],
+    });
+  }
+  const order = Object.keys(TARGETS);
+  return rows.sort((left, right) => order.indexOf(left.combo) - order.indexOf(right.combo));
+}
+
+function printTable(rows, title) {
+  const fmt = (value) => (value === null || value === undefined ? "-" : value === Number.POSITIVE_INFINITY ? "timeout" : String(Math.round(value)));
+  console.log(`\n${title}`);
+  console.log(["combination".padEnd(28), "n".padStart(4), "p50".padStart(7), "p95".padStart(7), "max".padStart(7), "target".padStart(7), "  head"].join(""));
+  for (const row of rows) {
+    const flag = row.under === null ? " " : row.under ? " " : "*";
+    const extra = row.jumps === undefined ? "" : `  jumps ${row.jumps}`;
+    console.log([row.combo.padEnd(28), String(row.n).padStart(4), fmt(row.p50).padStart(7), fmt(row.p95).padStart(7), fmt(row.max).padStart(7), (fmt(row.target) + flag).padStart(7), `  ${row.heads.join(",")}${row.timeouts ? `  timeouts ${row.timeouts}` : ""}${extra}`].join(""));
+  }
+  console.log("* over target. live rows: the longest stretch an update held the main thread (a task over 50 ms with its frame's rendering), 0 when none did; quiet rows are the same measure with no update. cold rows run from navigation start in a fresh document.");
+}
+
+async function main() {
+  const options = args(process.argv.slice(2));
+  if (options.report) {
+    for (const file of options.report) {
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      printTable(summarize(data.samples), `${file} (${data.label || ""})`);
+    }
+    return;
+  }
+  const config = JSON.parse(readFileSync(options.config, "utf8"));
+  const phases = new Set(options.phases.split(","));
+  const runs = await resolveRuns(config);
+  const result = { label: options.label, startedAt: new Date().toISOString(), path: PATH_NOTE, viewport: config.viewport, runs, targets: TARGETS, samples: [], heads: [], batches: [] };
+  const save = () => writeFileSync(options.out, JSON.stringify(result, null, 1));
+  const counts = () => {
+    const map = new Map();
+    for (const sample of result.samples) map.set(sample.combo, (map.get(sample.combo) ?? 0) + 1);
+    return map;
+  };
+  const withHead = async (spec, collect) => {
+    const before = await head(config);
+    const data = await batch(config, { ...spec, bundle: before.bundle });
+    const after = await head(config);
+    const same = before.commit === after.commit && before.bundle === after.bundle;
+    result.heads.push({ at: new Date().toISOString(), before, after });
+    result.batches.push({ kind: spec.kind, ms: data.ms, same, notes: (data.docs ?? []).map((doc) => doc.notes), setup: data.setup ?? null, bundleLoaded: data.bundleLoaded ?? null });
+    if (!same) {
+      console.log(`  head changed during the batch (${before.commit.slice(0, 7)}/${before.bundle} -> ${after.commit.slice(0, 7)}/${after.bundle}); dropped`);
+      return;
+    }
+    collect(data, before);
+    save();
+  };
+
+  if (phases.has("nav")) {
+    const kinds = ["runs", "coordinator", "forecast"];
+    const needed = (kind) => {
+      const map = counts();
+      const combos = kind === "runs" ? ["runs.firstOpen", "dashboard.firstOpen"] : [`${kind}.firstOpen`, `${kind}.returnBack`, `${kind}.returnFromList`];
+      return combos.some((combo) => (map.get(combo) ?? 0) < options.samples);
+    };
+    for (let round = 0; kinds.some(needed) && round < 40; round += 1) {
+      for (const kind of kinds) {
+        if (!needed(kind)) continue;
+        const spec = { kind, base: config.base, viewport: config.viewport, budgetMs: 95_000, docMs: 30_000, maxDocs: options.maxDocs, run: runs[kind] ?? null, cold: true };
+        await withHead(spec, (data, at) => {
+          for (const doc of data.docs) for (const sample of doc.samples) result.samples.push({ ...sample, head: { commit: at.commit, bundle: at.bundle, loaded: doc.bundleLoaded ?? null }, at: new Date().toISOString() });
+        });
+        const map = counts();
+        console.log(`round ${round} ${kind}: ${[...map].map(([combo, count]) => `${combo}=${count}`).join(" ")}`);
+      }
+    }
+  }
+
+  if (phases.has("live")) {
+    const pages = [
+      { combo: "runs.live", path: "/plugins/factory-views/factory", ready: { kind: "runs" } },
+      { combo: "coordinator.live", path: `/plugins/factory-views/factory/runs/${runs.coordinator.rootId}`, ready: { kind: "run", title: runs.coordinator.title, threadId: runs.coordinator.rootId } },
+      { combo: "forecast.live", path: `/plugins/factory-views/factory/runs/${runs.forecast.rootId}`, ready: { kind: "run", title: runs.forecast.title, threadId: runs.forecast.rootId } },
+    ];
+    for (const page of pages) {
+      for (let round = 0; (counts().get(page.combo) ?? 0) < options.samples && round < 30; round += 1) {
+        const spec = { kind: "live", base: config.base, viewport: config.viewport, path: page.path, ready: page.ready, liveMs: options.liveSeconds * 1000, budgetMs: 110_000 };
+        await withHead(spec, (data, at) => {
+          for (const update of data.live ?? []) {
+            if (update.route !== page.path) continue;
+            result.samples.push({ combo: page.combo, ms: update.frames.blocked, longestFrame: update.frames.max, blocking: update.frames.blocking, jump: update.jump, before: update.before, after: update.after, calls: update.calls, frames: update.frames, version: update.version, end: update.end, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, at: new Date().toISOString() });
+          }
+          for (const window of data.quiet ?? []) {
+            if (window.route !== page.path) continue;
+            result.samples.push({ combo: page.combo.replace(".live", ".quiet"), ms: window.frames.blocked, longestFrame: window.frames.max, frames: window.frames, head: { commit: at.commit, bundle: at.bundle, loaded: data.bundleLoaded }, at: new Date().toISOString() });
+          }
+        });
+        console.log(`live ${page.combo}: ${counts().get(page.combo) ?? 0}`);
+      }
+    }
+  }
+
+  result.summary = summarize(result.samples);
+  result.finishedAt = new Date().toISOString();
+  save();
+  printTable(result.summary, `${options.label} ${result.startedAt}`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
