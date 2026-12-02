@@ -1,6 +1,6 @@
 # Factory views for bb
 
-A read-only BB plugin that answers three questions about agent work:
+A BB plugin that answers three questions about agent work:
 
 - what runs are going,
 - who started each one,
@@ -13,8 +13,10 @@ It adds a **Factory** panel with three pages:
   a parent thread), when it started, the project and machine, its status and
   its pull request. A standing coordinator, such as the merge queue thread,
   heads a group of its work items.
-- **Run page**: a timeline beside the selected agent's conversation in BB's
-  own thread view, which loads after the timeline. The timeline has four
+- **Run page**: a timeline beside the selected agent's conversation: each
+  message sent to it and each turn's closing reply, as plain text from the
+  index, with a message box under it. **Open thread** opens BB's full thread
+  view. The timeline has four
   columns (Lead, Build, Review, Qualify and merge), with turns and
   verification commands as blocks over time. Idle gaps collapse into a band
   that names the wait. Tabs: Timeline, Agents, Artifacts, Metadata. It shows
@@ -22,8 +24,9 @@ It adds a **Factory** panel with three pages:
 - **Dashboard**: the JSON document a per-project metrics command prints, as
   charts and tables. The plugin computes no metric.
 
-The plugin spawns no thread, sends no message, posts no review and merges
-nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
+The plugin is read-only except for the run page's message box: it sends what
+a person types there, as their message, to the thread on screen. It sends
+nothing else, spawns no thread, posts no review and merges nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
 the command formats.
 
 ## Layout
@@ -32,7 +35,7 @@ the command formats.
 | --- | --- |
 | `server.ts` | The background service (reads and index rebuilds), schedules, settings, RPC handlers that only read its result |
 | `host.ts` | Host entry that runs the configured per-project command in the checkout |
-| `app.tsx` | Nav panel; wires the pages to BB's RPC, realtime, navigation and `ThreadChat` |
+| `app.tsx` | Nav panel; wires the pages to BB's RPC, realtime, navigation and thread send |
 | `src/events.ts` | Slims raw thread events and derives turns, requests, questions and usage limits |
 | `src/runs.ts` | Run grouping, starters, run status |
 | `src/columns.ts` | `columnFor`: the one function that picks an agent's column |

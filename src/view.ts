@@ -88,7 +88,7 @@ export function buildIndex(snapshot: Snapshot): Index {
   return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
-const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null };
+const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null };
 const QUIET_GAP_MS = 15 * 60_000;
 
 function activityOf(index: Index, threadId: string): ThreadActivity {
@@ -314,6 +314,7 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
       providerId: thread.providerId,
       model: activity.model,
       reasoning: activity.reasoning,
+      permission: activity.permission,
       status: thread.status,
       turns: activity.turns.length,
       workedMs: activity.turns.reduce((sum, turn) => sum + (endOf(turn) - turn.startedAt), 0),
@@ -366,6 +367,7 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
       quietAgents: members.length - agents.length,
     },
     tasksPending: extras.tasksPending,
+    conversation: null,
   };
 }
 

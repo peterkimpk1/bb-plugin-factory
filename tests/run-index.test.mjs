@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 
-const { classifyRequester, deriveActivity, slimEvent } = await import("../src/events.ts");
+const { MESSAGE_MAX, classifyRequester, deriveActivity, slimEvent } = await import("../src/events.ts");
 const { groupRuns, runStatus, starterOf, taskKeyIn, threadIdIn } = await import("../src/runs.ts");
 const { columnFor } = await import("../src/columns.ts");
 
@@ -37,10 +37,10 @@ test("slimEvent keeps only rate limits among provider errors, and drops unknown 
   assert.equal(limit.until, Date.parse("2026-12-01T12:00:00.000Z"));
 });
 
-test("slimEvent trims the prompt so the store never holds a whole brief", () => {
+test("slimEvent keeps a bounded part of the prompt so the store never holds a whole brief", () => {
   resetSeq();
-  const slim = slimEvent(raw.request(T0, { input: [{ type: "text", text: "x".repeat(5000) }] }), { hasParent: false });
-  assert.equal(slim.text.length, 160);
+  const slim = slimEvent(raw.request(T0, { input: [{ type: "text", text: "x".repeat(50_000) }] }), { hasParent: false });
+  assert.equal(slim.text.length, MESSAGE_MAX);
   assert.equal(slim.model, "claude-opus-5-5");
   assert.equal(slim.reasoning, "xhigh");
 });

@@ -88,6 +88,8 @@ const agentSchema = z.object({
   providerId: z.string(),
   model: z.string().nullable(),
   reasoning: z.string().nullable(),
+  /** The permission mode of the agent's latest request, from the index; null when not known. */
+  permission: z.string().nullable(),
   status: z.string(),
   turns: z.number(),
   workedMs: z.number(),
@@ -115,6 +117,28 @@ const screenshotSchema = z.object({
   url: z.string(),
   taskKey: z.string(),
   createdAt: z.number(),
+});
+
+const rowTextSchema = { preview: z.string(), text: z.string().nullable(), cut: z.boolean() };
+const conversationRowSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("message"),
+    seq: z.number(),
+    at: z.number(),
+    from: z.object({ kind: z.enum(["peter", "bb", "automation", "thread"]), label: z.string(), threadId: z.string().nullable() }),
+    ...rowTextSchema,
+  }),
+  z.object({ kind: z.literal("reply"), seq: z.number(), at: z.number(), ...rowTextSchema }),
+  z.object({ kind: z.literal("reply-pending"), seq: z.number(), at: z.number() }),
+  z.object({ kind: z.literal("ended"), seq: z.number(), at: z.number(), outcome: z.enum(["failed", "interrupted"]), error: z.string().nullable() }),
+  z.object({ kind: z.literal("working"), seq: z.number(), at: z.number() }),
+]);
+/** One page of the selected agent's conversation, from the index (see src/messages.ts). */
+export const conversationSchema = z.object({
+  threadId: z.string(),
+  rows: z.array(conversationRowSchema),
+  earlier: z.number().nullable(),
+  latest: z.boolean(),
 });
 
 export const runDetailSchema = z.object({
@@ -149,6 +173,8 @@ export const runDetailSchema = z.object({
   }),
   /** The run's task decisions and screenshots are still being read; the page refetches when they land. */
   tasksPending: z.boolean(),
+  /** The selected agent's conversation; null when that agent is not in this run. */
+  conversation: conversationSchema.nullable(),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
@@ -185,6 +211,8 @@ export const rpcContract = defineRpcContract({
       until: z.number().int().nonnegative().nullable().optional(),
       /** An agent to list even when it had no turn in the span. */
       threadId: z.string().regex(/^thr_[a-z0-9]+$/).nullable().optional(),
+      /** The conversation page before this event sequence; omitted or null for the latest. */
+      before: z.number().int().nonnegative().nullable().optional(),
     }),
     output: runDetailSchema.nullable(),
   },

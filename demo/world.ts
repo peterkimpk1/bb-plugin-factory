@@ -8,8 +8,9 @@ import metricsFixture from "../src/fixtures/metrics-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import type { DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
-import type { ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
-import type { Desk } from "../src/runs";
+import { EVENT_WINDOW, conversationPage, type StoredReply } from "../src/messages";
+import type { SlimEvent, ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
+import { isWorking, type Desk } from "../src/runs";
 import { buildIndex, listRuns, runDetail, type OpenDecision, type PageView, type TrailFacts } from "../src/view";
 import type { DecisionTask } from "../src/waits";
 
@@ -17,17 +18,16 @@ const MIN = 60_000;
 export const NOW = Math.floor(Date.now() / MIN) * MIN;
 const ago = (minutes: number) => NOW - minutes * MIN;
 
-type Model = { providerId: string; model: string; reasoning: string };
-const OPUS: Model = { providerId: "claude-code", model: "claude-opus-5-5", reasoning: "xhigh" };
-const SONNET: Model = { providerId: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" };
-const SOL: Model = { providerId: "codex", model: "gpt-6.2-sol", reasoning: "high" };
-
-export type Line = { who: "peter" | "agent" | "bb" | "automation" | "assistant"; at: number; text: string };
+type Model = { providerId: string; model: string; reasoning: string; permission: string };
+const OPUS: Model = { providerId: "claude-code", model: "claude-opus-5-5", reasoning: "xhigh", permission: "full" };
+const SONNET: Model = { providerId: "claude-code", model: "claude-sonnet-5-5", reasoning: "high", permission: "auto" };
+const SOL: Model = { providerId: "codex", model: "gpt-6.2-sol", reasoning: "high", permission: "accept-edits" };
 
 const threads: ThreadFacts[] = [];
 const events = new Map<string, RawEvent[]>();
 const models = new Map<string, Model>();
-export const transcripts = new Map<string, Line[]>();
+/** Each turn's closing reply, by the sequence of the event that ended it, as the service stores them. */
+const replies = new Map<string, Map<number, StoredReply>>();
 let seq = 0;
 
 function thread(id: string, facts: Partial<ThreadFacts> & { title: string; createdAt: number }, model: Model = OPUS): string {
@@ -48,12 +48,12 @@ function thread(id: string, facts: Partial<ThreadFacts> & { title: string; creat
   });
   models.set(id, model);
   events.set(id, []);
-  transcripts.set(id, []);
+  replies.set(id, new Map());
   return id;
 }
 
 type From = "peter" | "agent" | "bb" | "automation";
-/** One turn: the request, its start and (unless still running) its end, plus the lines the stand-in thread view shows. */
+/** One turn: the request, its start and (unless still running) its end, plus its closing reply. */
 function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
   const model = models.get(id)!;
   const list = events.get(id)!;
@@ -62,13 +62,13 @@ function turn(id: string, from: From, start: number, end: number | null, prompt:
     seq: ++seq,
     type: "client/turn/requested",
     createdAt: ago(start),
-    data: { initiator: from === "agent" ? "agent" : from === "bb" ? "system" : "user", source: "tell", input: [{ type: "text", text }], execution: { model: model.model, reasoningLevel: model.reasoning } },
+    data: { initiator: from === "agent" ? "agent" : from === "bb" ? "system" : "user", source: "tell", input: [{ type: "text", text }], execution: { model: model.model, reasoningLevel: model.reasoning, permissionMode: model.permission } },
   });
   list.push({ seq: ++seq, type: "turn/started", createdAt: ago(start) + 5_000, data: {} });
-  if (end !== null) list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
-  const lines = transcripts.get(id)!;
-  lines.push({ who: from, at: ago(start), text: prompt });
-  if (reply !== "") lines.push({ who: "assistant", at: end === null ? ago(start) + MIN : ago(end), text: reply });
+  if (end !== null) {
+    list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
+    replies.get(id)!.set(seq, reply === "" ? { at: 0, text: null } : { at: ago(end) - 20_000, text: reply });
+  }
   const facts = threads.find((entry) => entry.id === id)!;
   facts.updatedAt = Math.max(facts.updatedAt, end === null ? NOW : ago(end));
 }
@@ -77,7 +77,6 @@ function question(id: string, asked: number, answered: number | null, prompt: st
   const interaction = (status: string) => ({ id: `int_${id}_${asked}`, status, payload: { kind: "user_question", questions: [{ prompt }] } });
   list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(asked), data: { interaction: interaction("pending") } });
   if (answered !== null) list.push({ seq: ++seq, type: "system/interaction/lifecycle", createdAt: ago(answered), data: { interaction: interaction("resolved") } });
-  transcripts.get(id)!.push({ who: "assistant", at: ago(asked), text: `Question for Peter: ${prompt}` });
 }
 function usageLimit(id: string, at: number, until: number) {
   events.get(id)!.push({
@@ -86,7 +85,6 @@ function usageLimit(id: string, at: number, until: number) {
     createdAt: ago(at),
     data: { detail: `Request rejected (429) · No pooled account is eligible. The next one is available at ${new Date(ago(until)).toISOString()}.`, errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
   });
-  transcripts.get(id)!.push({ who: "bb", at: ago(at), text: "Usage limit reached (429). BB retries when an account frees up." });
 }
 
 // ---------- desks ----------
@@ -115,7 +113,7 @@ turn(A, "bb", 226, 221, "Both builders finished.", "");
 question(A, 221, 172, "Should a duplicate row (409) warn and skip, or fail the whole import?");
 turn(A, "peter", 172, 166, "Warn and skip, and list the skipped rows in the summary.", "Sent the decision to the builder and spawned a reviewer.");
 turn(Areview, "agent", 165, 141, "Review the NM-3412 diff against the acceptance criteria.", "Two findings: the skipped-row list is unbounded, and one hint names the wrong column.");
-turn(Abuild, "agent", 138, 121, "Fix the two review findings.", "Capped the skipped-row list at 50 with a count, fixed the hint.");
+turn(Abuild, "agent", 138, 121, "Fix the two review findings.", "Capped the skipped-row list at 50 with a count, fixed the hint.\n\nBoth findings are fixed in 3f9c2e1:\n- The skipped-row list stops at 50 rows and says how many more were skipped.\n- The fix hint for a duplicate row now names the column that clashed.\n\nTargeted tests: 11 pass. Ready for another review.");
 turn(Aqual, "agent", 120, 64, "Qualify NM-3412: run the verification receipt and open the PR.", "Receipt passed on 9d03e7a after one targeted-test failure. Opened PR #2871.");
 turn(A, "bb", 62, 58, "Qualifier finished; main moved.", "Asked the qualifier to rebase and re-run verification.");
 turn(Aqual, "agent", 57, null, "Rebase onto main and re-run verification.", "");
@@ -298,8 +296,10 @@ const screenshotsByRoot = new Map([
 // ---------- the index, exactly as the server builds it ----------
 
 const activities = new Map<string, ThreadActivity>();
+const slims = new Map<string, SlimEvent[]>();
 for (const facts of threads) {
   const slim = (events.get(facts.id) ?? []).map((raw) => slimEvent(raw, { hasParent: facts.parentId !== null })).filter((entry) => entry !== null);
+  slims.set(facts.id, slim);
   activities.set(facts.id, deriveActivity(facts.id, slim, !["active", "pending", "starting"].includes(facts.status)));
 }
 const index = buildIndex({
@@ -325,8 +325,8 @@ const index = buildIndex({
 export function demoRunsList(): { now: number; runs: RunSummary[]; sources: SourceHealth } {
   return { now: NOW, runs: listRuns(index), sources: { indexedAt: NOW - 40_000, threads: threads.length, pendingThreads: 0, unavailable: [] } };
 }
-export function demoRunDetail(rootId: string, view: PageView): RunDetail | null {
-  return runDetail(
+export function demoRunDetail(rootId: string, view: PageView & { before: number | null }): RunDetail | null {
+  const detail = runDetail(
     index,
     rootId,
     {
@@ -338,6 +338,21 @@ export function demoRunDetail(rootId: string, view: PageView): RunDetail | null 
     },
     view,
   );
+  if (detail === null) return null;
+  // The selected agent's conversation, as the server's handler builds it from the store.
+  const selected = view.threadId ?? rootId;
+  const members = index.membership.members.get(rootId) ?? index.itemMembers.get(rootId) ?? [];
+  const thread = index.byId.get(selected);
+  if (thread === undefined || !members.includes(selected)) return { ...detail, conversation: null };
+  const earlier = (slims.get(selected) ?? []).filter((event) => view.before === null || event.seq < view.before);
+  const { conversation } = conversationPage(selected, earlier.slice(-EVENT_WINDOW), replies.get(selected) ?? new Map(), {
+    parentId: thread.parentId,
+    titleOf: (id) => index.byId.get(id)?.title ?? null,
+    working: isWorking(thread),
+    before: view.before,
+    moreBefore: earlier.length > EVENT_WINDOW,
+  });
+  return { ...detail, conversation };
 }
 export const FEATURED_RUN = A;
 
