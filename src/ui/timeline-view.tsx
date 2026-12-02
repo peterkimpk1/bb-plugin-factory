@@ -17,6 +17,8 @@ import { COLUMN_STYLE } from "./parts";
 const TIME_COL_PX = 72;
 /** Scrolled this close to the top, the span before loads. */
 const LOAD_EARLIER_PX = 160;
+/** Between two lanes of one column. */
+const LANE_GAP_PX = 2;
 /** A joined block's popover lists at most this many of its blocks, the latest ones. */
 const MEMBERS_SHOWN = 8;
 
@@ -150,8 +152,8 @@ function GapBand({ gap, top, height }: { gap: IdleGap; top: number; height: numb
 function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: LaidOutBlock; selected: boolean; threadTitle: string; onSelectThread: (threadId: string) => void }) {
   const column = COLUMNS.indexOf(block.column);
   const style = COLUMN_STYLE[block.column];
-  const width = 100 / 4 / block.lanes;
-  const left = (column * 100) / 4 + block.lane * width;
+  // A column keeps 4 px either side; its lanes share the rest, LANE_GAP_PX apart.
+  const lane = `((25% - 8px - ${(block.lanes - 1) * LANE_GAP_PX}px) / ${block.lanes})`;
   const leasePx = block.leaseWaitMs !== null && block.end !== null && block.end > block.start ? (block.leaseWaitMs / (block.end - block.start)) * block.height : 0;
   const count = block.members.length;
   const name = count > 1 ? plural(count, "turn") : block.kind === "verification" ? `Verification: ${block.title}` : block.title;
@@ -169,7 +171,7 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
           block.tone === "failed" ? "border-destructive bg-destructive/20" : null,
           block.tone === "running" ? "animate-pulse" : null,
         )}
-        style={{ top: block.top, height: block.height, left: `calc(${left}% + 4px)`, width: `calc(${width}% - 8px)` }}
+        style={{ top: block.top, height: block.height, left: `calc(${column * 25}% + 4px + ${block.lane} * (${lane} + ${LANE_GAP_PX}px))`, width: `calc(${lane})` }}
       >
         {leasePx > 2 ? <span className="absolute inset-x-0 top-0 border-b border-dashed border-foreground/30 bg-foreground/10" style={{ height: Math.min(leasePx, block.height) }} title="Waiting on a lease" aria-hidden /> : null}
         {block.kind === "verification" && block.height >= 16 ? (
