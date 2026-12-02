@@ -715,7 +715,22 @@ try {
   await p.removeScriptToEvaluateOnNewDocument(registered.identifier);
 }
 out.ms = Date.now() - began;
-return out;
+// Compact, and under the browser tool's 160,000-character answer: past that,
+// the per-frame detail goes (the summaries keep each frame's numbers).
+let answer = JSON.stringify(out);
+if (answer.length > 150000) {
+  const strip = (value) => {
+    if (Array.isArray(value)) value.forEach(strip);
+    else if (value !== null && typeof value === "object") {
+      if (value.frames && typeof value.frames === "object" && "detail" in value.frames) delete value.frames.detail;
+      Object.values(value).forEach(strip);
+    }
+  };
+  strip(out);
+  out.trimmed = true;
+  answer = JSON.stringify(out);
+}
+return answer;
 `;
 }
 
@@ -832,7 +847,14 @@ async function main() {
       loadBefore = await load1(config);
     }
     const before = await head(config);
-    const data = await batch(config, { ...spec, bundle: before.bundle });
+    let data;
+    try {
+      data = await batch(config, { ...spec, bundle: before.bundle });
+    } catch (cause) {
+      console.log(`  batch failed (${String(cause?.message ?? cause).slice(0, 200)}); dropped`);
+      result.batches.push({ kind: spec.kind, failed: String(cause?.message ?? cause).slice(0, 500), load1: [loadBefore, null], kept: false });
+      return save();
+    }
     const after = await head(config);
     const loadAfter = await load1(config);
     const same = before.commit === after.commit && before.bundle === after.bundle;
