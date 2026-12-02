@@ -3,7 +3,7 @@
 // merge queue thread, is a group: its row heads its work items, each with its
 // own status and pull request. The counts and filters see the work items, not
 // the coordinator, which is always running.
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -71,6 +71,17 @@ export function RunsPage() {
     return result;
   }, [shown, coordinators]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Stable, so each memoized row renders again only when its run changes.
+  const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
+  const toggle = useCallback(
+    (rootId: string) =>
+      setExpanded((current) => {
+        const next = new Set(current);
+        if (!next.delete(rootId)) next.add(rootId);
+        return next;
+      }),
+    [],
+  );
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading runs" /> : <EmptyState icon="CloudOff" title="Runs could not be read">{error}</EmptyState>;
@@ -117,7 +128,7 @@ export function RunsPage() {
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
           {rows.map((row) =>
             row.kind === "run" ? (
-              <RunRow key={row.run.rootId} run={row.run} now={now} onOpen={() => host.go({ page: "run", rootId: row.run.rootId, threadId: null })} />
+              <RunRow key={row.run.rootId} run={row.run} now={now} onOpen={open} />
             ) : (
               <WorkGroup
                 key={row.coordinator.rootId}
@@ -125,14 +136,8 @@ export function RunsPage() {
                 items={row.items}
                 now={now}
                 expanded={expanded.has(row.coordinator.rootId)}
-                onToggle={() =>
-                  setExpanded((current) => {
-                    const next = new Set(current);
-                    if (!next.delete(row.coordinator.rootId)) next.add(row.coordinator.rootId);
-                    return next;
-                  })
-                }
-                onOpen={(rootId) => host.go({ page: "run", rootId, threadId: null })}
+                onToggle={toggle}
+                onOpen={open}
               />
             ),
           )}
@@ -176,7 +181,7 @@ function FilterChip({ active, attention = false, onClick, children, title }: { a
 /** Work items shown under a coordinator before "Show all". */
 const GROUP_PREVIEW = 5;
 
-function WorkGroup({
+const WorkGroup = memo(function WorkGroup({
   coordinator,
   items,
   now,
@@ -188,7 +193,7 @@ function WorkGroup({
   items: RunSummary[];
   now: number;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (rootId: string) => void;
   onOpen: (rootId: string) => void;
 }) {
   const where = [coordinator.projectName, coordinator.hostLabel].filter((part): part is string => part !== null).join(" · ");
@@ -219,13 +224,13 @@ function WorkGroup({
       </button>
       <ul className="divide-y divide-border border-t border-border">
         {visible.map((run) => (
-          <RunRow key={run.rootId} run={run} now={now} nested onOpen={() => onOpen(run.rootId)} />
+          <RunRow key={run.rootId} run={run} now={now} nested onOpen={onOpen} />
         ))}
       </ul>
       {items.length > GROUP_PREVIEW ? (
         <button
           type="button"
-          onClick={onToggle}
+          onClick={() => onToggle(coordinator.rootId)}
           aria-expanded={expanded}
           className="flex w-full cursor-pointer items-center gap-1.5 border-t border-border py-2 pl-10 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:bg-state-hover focus-visible:outline-none"
         >
@@ -235,9 +240,10 @@ function WorkGroup({
       ) : null}
     </li>
   );
-}
+});
 
-function RunRow({ run, now, nested = false, onOpen }: { run: RunSummary; now: number; nested?: boolean; onOpen: () => void }) {
+const RunRow = memo(function RunRow({ run, now, nested = false, onOpen: openRun }: { run: RunSummary; now: number; nested?: boolean; onOpen: (rootId: string) => void }) {
+  const onOpen = () => openRun(run.rootId);
   const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
   const second = [run.status === "complete" && run.statusReason === null ? null : run.statusReason, plural(run.threadCount, "agent")].filter(Boolean).join(" · ");
   // The whole row opens the run: its button stretches over the row. The pull
@@ -276,4 +282,4 @@ function RunRow({ run, now, nested = false, onOpen }: { run: RunSummary; now: nu
       </span>
     </li>
   );
-}
+});

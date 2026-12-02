@@ -3,16 +3,17 @@
 // It draws at a fixed, readable scale in its own scrolling area, with the
 // column headers pinned, and opens at now. Scrolling to the top loads the
 // span before it in place.
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { Icon } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { COLUMNS, COLUMN_LABELS } from "../model";
 import type { RunDetail } from "../contract";
-import { SCROLL_SCALE, layoutTimeline, type IdleGap, type LaidOutBlock } from "../timeline";
+import { SCROLL_SCALE, layoutTimeline, type IdleGap, type LaidOutBlock, type TimelineLayout } from "../timeline";
 import { WAIT_REASON_LABELS } from "../waits";
 import { clock, dateTime, duration, modelName, plural, zoneName } from "./format";
 import { COLUMN_STYLE } from "./parts";
+import { shareEqual } from "./share";
 
 const TIME_COL_PX = 72;
 /** Scrolled this close to the top, the span before loads. */
@@ -34,14 +35,16 @@ export function TimelineView({
 }: {
   detail: RunDetail;
   /** Every loaded span's blocks and gaps, merged. */
-  blocks: RunDetail["blocks"];
-  gaps: RunDetail["gaps"];
+  blocks: readonly RunDetail["blocks"][number][];
+  gaps: readonly RunDetail["gaps"][number][];
   earlier: Earlier;
   selectedThreadId: string;
   onSelectThread: (threadId: string) => void;
 }) {
   const titles = useMemo(() => new Map(detail.agents.map((agent) => [agent.threadId, agent.title])), [detail.agents]);
-  const layout = useMemo(() => layoutTimeline(blocks, gaps, { now: detail.now, ...SCROLL_SCALE }), [blocks, gaps, detail.now]);
+  // A refetch moves the clock on; each block that did not move keeps its object, so its memoized mark skips the render.
+  const laidOut = useRef<TimelineLayout | null>(null);
+  const layout = useMemo(() => (laidOut.current = shareEqual(laidOut.current, layoutTimeline(blocks, gaps, { now: detail.now, ...SCROLL_SCALE }))), [blocks, gaps, detail.now]);
   const running = blocks.some((block) => block.end === null);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -123,7 +126,7 @@ export function TimelineView({
   );
 }
 
-function GapBand({ gap, top, height }: { gap: IdleGap; top: number; height: number }) {
+const GapBand = memo(function GapBand({ gap, top, height }: { gap: IdleGap; top: number; height: number }) {
   const label = `${gap.open ? "Idle for" : "Idle"} ${duration(gap.end - gap.start)}${gap.reason === null ? "" : ` · ${WAIT_REASON_LABELS[gap.reason]}`}`;
   const peter = gap.reason === "question" || gap.reason === "gate" || gap.reason === "decision";
   return (
@@ -147,9 +150,9 @@ function GapBand({ gap, top, height }: { gap: IdleGap; top: number; height: numb
       </PopoverContent>
     </Popover>
   );
-}
+});
 
-function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: LaidOutBlock; selected: boolean; threadTitle: string; onSelectThread: (threadId: string) => void }) {
+const BlockMark = memo(function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: LaidOutBlock; selected: boolean; threadTitle: string; onSelectThread: (threadId: string) => void }) {
   const column = COLUMNS.indexOf(block.column);
   const style = COLUMN_STYLE[block.column];
   // A column keeps 4 px either side; its lanes share the rest, LANE_GAP_PX apart.
@@ -223,7 +226,7 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
       </PopoverContent>
     </Popover>
   );
-}
+});
 
 /** "claude-opus-5-5 · xhigh" → "Opus 5.5 · xhigh". */
 function turnModel(detail: string): string {

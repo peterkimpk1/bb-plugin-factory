@@ -4,6 +4,7 @@
 // differs. Memory only: a reload starts empty, nothing is written to the
 // browser's storage, and the pages work the same with nothing kept.
 // No JSX here, so node:test runs it directly.
+import { shareEqual } from "./share";
 
 /** At most this many answers are kept, the least recently read dropped first. */
 export const READS_KEPT = 32;
@@ -90,11 +91,18 @@ export function openRead<T>(key: string, previous: ReadState<T> | null): ReadSta
  */
 export function settleRead<T>(state: ReadState<T>, key: string, value: T): ReadState<T> {
   const text = readText(value);
-  keepRead(key, { value, text });
-  if (state.key !== key) return state;
-  const same = state.data !== undefined && state.text === text;
-  if (same) return state.loading || state.error !== null ? { ...state, loading: false, error: null } : state;
-  return { key, data: value, text, error: null, loading: false };
+  if (state.key !== key) {
+    keepRead(key, { value, text });
+    return state;
+  }
+  if (state.data !== undefined && state.text === text) {
+    keepRead(key, { value: state.data, text });
+    return state.loading || state.error !== null ? { ...state, loading: false, error: null } : state;
+  }
+  // What did not change keeps its objects, so only the rows that changed render again.
+  const data = state.data === undefined ? value : shareEqual(state.data, value);
+  keepRead(key, { value: data, text });
+  return { key, data, text, error: null, loading: false };
 }
 
 /** The server failed to answer `key`: keep what is on screen and say why. */

@@ -41,7 +41,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
   const { data, error, loading } = useLoad(`run_detail:${rootId}:${until}:${threadId}:${before}`, () => host.runDetail(rootId, { until, threadId, before }));
   const [tab, setTab] = useState<Tab>("timeline");
   const wide = useWide();
-  const select = (next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next });
+  const select = useCallback((next: string) => host.go({ page: "run", rootId, threadId: next === rootId ? null : next }), [host, rootId]);
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading the run" /> : <EmptyState icon="CloudOff" title="The run could not be read">{error}</EmptyState>;

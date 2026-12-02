@@ -155,7 +155,10 @@ export const SCROLL_SCALE = { pxPerMinute: 2, minBlockPx: 14, gapPx: 32, tickSpa
  * Spans loaded one after another (the latest first, then each earlier one)
  * as one timeline: every block and gap once, the later span's copy winning.
  */
-export function mergeSpans<B extends { id: string }, G extends { start: number }>(spans: readonly { blocks: readonly B[]; gaps: readonly G[] }[]): { blocks: B[]; gaps: G[] } {
+export function mergeSpans<B extends { id: string }, G extends { start: number }>(spans: readonly { blocks: readonly B[]; gaps: readonly G[] }[]): { blocks: readonly B[]; gaps: readonly G[] } {
+  // One span is its own merge: its lists as they are, so a memoized view keeps them.
+  const only = spans.length === 1 ? spans[0]! : null;
+  if (only !== null && only.gaps.every((gap, index) => index === 0 || only.gaps[index - 1]!.start <= gap.start)) return { blocks: only.blocks, gaps: only.gaps };
   const blocks = new Map<string, B>();
   const gaps = new Map<number, G>();
   for (const span of spans) {
