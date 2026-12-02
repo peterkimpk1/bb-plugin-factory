@@ -14,16 +14,16 @@ repo=peterkimpk1/bb-plugin-factory
 ref=${FACTORY_SETUP_REF:-main}
 
 if ! command -v gh >/dev/null 2>&1; then
-  echo "The GitHub command (gh) is not installed. Follow “Install the GitHub command” in the setup guide, then run this again." >&2
+  echo "The GitHub command (gh) is not installed. Follow “Install the GitHub command” in the Factory setup guide, then run this again." >&2
   exit 1
 fi
 if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js is not installed. Follow “Install Node.js” in the setup guide, then run this again." >&2
+  echo "Node.js is not installed. Follow “Install Node.js” in the Factory setup guide, then run this again." >&2
   exit 1
 fi
 major=$(node -p 'process.versions.node.split(".")[0]')
 if [ "$major" -lt 22 ]; then
-  echo "This Mac has Node.js $(node --version); the setup needs version 22 or newer. Follow “Install Node.js” in the setup guide, then run this again." >&2
+  echo "This Mac has Node.js $(node --version); the setup needs version 22 or newer. Follow “Install Node.js” in the Factory setup guide, then run this again." >&2
   exit 1
 fi
 

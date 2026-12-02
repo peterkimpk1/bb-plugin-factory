@@ -34,6 +34,17 @@ a person types there, as their message, to the thread on screen. It sends
 nothing else, spawns no thread, posts no review and merges nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
 the command formats.
 
+## Set it up in your own BB
+
+[`docs/collaborator-setup.md`](docs/collaborator-setup.md) takes a person from
+a new Mac to their own BB with the Factory, the Discord Notifications plugin
+and their own Discord bot. Its one setup command is
+[`setup/bootstrap.sh`](setup/bootstrap.sh): it checks BB, GitHub and the
+Claude login, installs or updates both plugins from GitHub, writes the
+settings in [`setup/defaults.json`](setup/defaults.json) through
+`bb plugin config`, and prints the one next step. It never reads or writes a
+secret, and running it again only does what is not done yet.
+
 ## Layout
 
 | Path | What it holds |
@@ -49,6 +60,8 @@ the command formats.
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |
+| `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`) and the settings it writes (`defaults.json`) |
+| `docs/` | The setup guide for a collaborator's own BB |
 | `tests/` | `node:test` suites: run index, timeline, server on the SDK fake host |
 
 ## Develop

@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const GUIDE = "the setup guide";
+const GUIDE = "the Factory setup guide";
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
 /** Setting names that look like credentials. The repository never sets one. */
