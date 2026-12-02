@@ -116,7 +116,14 @@ export function idleGaps(
   }
 }
 
-export type LaidOutBlock = Block & { top: number; height: number; lane: number; lanes: number };
+export type LaidOutBlock = Block & {
+  top: number;
+  height: number;
+  lane: number;
+  lanes: number;
+  /** The blocks drawn as this one: usually itself, or one thread's back-to-back run (see `joinBackToBack`). */
+  members: Block[];
+};
 export type TimelineRow =
   | { kind: "active"; top: number; height: number; start: number; end: number }
   | { kind: "gap"; top: number; height: number; gap: IdleGap };
@@ -158,6 +165,40 @@ export function mergeSpans<B extends { id: string }, G extends { start: number }
   return { blocks: [...blocks.values()], gaps: [...gaps.values()].sort((left, right) => left.start - right.start) };
 }
 
+const TONE_WEIGHT: Record<BlockTone, number> = { done: 0, interrupted: 1, running: 2, failed: 3 };
+
+/**
+ * One thread's turns in one column draw as one block listing them when the
+ * floor height would make them overlap: the next turn starts before the last
+ * one's drawn bottom. Never across a collapsed gap.
+ * A run of quick turns reads as one stretch of work, where it would otherwise
+ * be a fan of slivers, one lane each. The joined block shows its worst
+ * outcome. Verification runs stay apart: each one's pass or fail is the point.
+ */
+function joinBackToBack(blocks: readonly Block[], gaps: readonly IdleGap[], floorMs: number, now: number): (Block & { members: Block[] })[] {
+  const joined: (Block & { members: Block[] })[] = [];
+  const latest = new Map<string, Block & { members: Block[] }>();
+  for (const block of [...blocks].sort((left, right) => left.start - right.start)) {
+    const key = `${block.threadId} ${block.column}`;
+    const previous = block.kind === "turn" ? latest.get(key) : undefined;
+    if (previous !== undefined) {
+      const previousEnd = previous.end ?? now;
+      const drawnBottom = Math.max(previousEnd, previous.members.at(-1)!.start + floorMs);
+      if (block.start < drawnBottom && !gaps.some((gap) => gap.start >= previousEnd && gap.start < block.start)) {
+        previous.members.push(block);
+        previous.end = previous.end === null || block.end === null ? null : Math.max(previous.end, block.end);
+        if (TONE_WEIGHT[block.tone] > TONE_WEIGHT[previous.tone]) previous.tone = block.tone;
+        previous.leaseWaitMs = null;
+        continue;
+      }
+    }
+    const next = { ...block, members: [block] };
+    if (block.kind === "turn") latest.set(key, next);
+    joined.push(next);
+  }
+  return joined;
+}
+
 const TICK_STEPS_MIN = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440];
 
 export function layoutTimeline(blocks: readonly Block[], gaps: readonly IdleGap[], options: LayoutOptions): TimelineLayout {
@@ -194,9 +235,10 @@ export function layoutTimeline(blocks: readonly Block[], gaps: readonly IdleGap[
 
   // Lanes go by drawn extent, not by time, so a short turn drawn at the
   // floor height never covers the next one in its column.
+  const drawn = joinBackToBack(blocks, ordered, (options.minBlockPx / options.pxPerMinute) * 60_000, options.now);
   const laid: LaidOutBlock[] = [];
-  for (const column of new Set(blocks.map((block) => block.column))) {
-    const inColumn = blocks.filter((block) => block.column === column).sort((left, right) => left.start - right.start);
+  for (const column of new Set(drawn.map((block) => block.column))) {
+    const inColumn = drawn.filter((block) => block.column === column).sort((left, right) => left.start - right.start);
     let cluster: LaidOutBlock[] = [];
     let clusterBottom = -Infinity;
     const laneBottoms: number[] = [];

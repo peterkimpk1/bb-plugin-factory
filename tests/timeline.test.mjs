@@ -13,7 +13,7 @@ const { buildIndex, listRuns, runDetail, summarize } = await import("../src/view
 
 const HOUR = 60 * MIN;
 const signal = (reason, start, end, detail = reason) => ({ reason, start, end, detail });
-const block = (id, column, start, end, overrides = {}) => ({ id, threadId: "thr_a", column, kind: "turn", start, end, tone: end === null ? "running" : "done", title: "Turn", detail: "", leaseWaitMs: null, ...overrides });
+const block = (id, column, start, end, overrides = {}) => ({ id, threadId: `thr_${id}`, column, kind: "turn", start, end, tone: end === null ? "running" : "done", title: "Turn", detail: "", leaseWaitMs: null, ...overrides });
 
 // ---------- wait reasons ----------
 
@@ -406,8 +406,8 @@ test("spans loaded one after another merge into one timeline, each block and gap
 
 test("at the scroll scale a short turn is readable and never covers the next one in its column", async () => {
   const { SCROLL_SCALE, layoutTimeline } = await import("../src/timeline.ts");
-  const turn = (id, startMin, endMin) => ({ id, threadId: "thr_q", column: "qualify", kind: "turn", start: T0 + startMin * MIN, end: T0 + endMin * MIN, tone: "done", title: id, detail: "", leaseWaitMs: null });
-  // Three one-minute turns two minutes apart: by time they never overlap, but each is drawn at the floor height.
+  const turn = (id, startMin, endMin) => ({ id, threadId: `thr_${id}`, column: "qualify", kind: "turn", start: T0 + startMin * MIN, end: T0 + endMin * MIN, tone: "done", title: id, detail: "", leaseWaitMs: null });
+  // Three agents' one-minute turns two minutes apart: by time they never overlap, but each is drawn at the floor height.
   const layout = layoutTimeline([turn("a", 0, 1), turn("b", 2, 3), turn("c", 4, 5)], [], { now: T0 + 10 * MIN, ...SCROLL_SCALE });
   for (const block of layout.blocks) assert.ok(block.height >= SCROLL_SCALE.minBlockPx);
   const drawn = layout.blocks.map((block) => ({ id: block.id, lane: block.lane, top: block.top, bottom: block.top + block.height }));
@@ -417,4 +417,29 @@ test("at the scroll scale a short turn is readable and never covers the next one
     }
   }
   assert.ok(Math.max(...layout.blocks.map((block) => block.lanes)) > 1, "overlapping drawn blocks take lanes side by side");
+});
+
+test("one thread's back-to-back quick turns draw as one block that lists them, never across a quiet gap", async () => {
+  const { SCROLL_SCALE, layoutTimeline } = await import("../src/timeline.ts");
+  const at = (minutes) => T0 + minutes * MIN;
+  const blocks = [
+    block("t1", "qualify", at(0), at(0.5), { threadId: "thr_q" }),
+    block("t2", "qualify", at(2), at(2.4), { threadId: "thr_q", tone: "failed" }),
+    block("t3", "qualify", at(5), at(6), { threadId: "thr_q" }),
+    block("other", "qualify", at(1), at(1.5), { threadId: "thr_r" }),
+    block("v1", "qualify", at(3), at(3.2), { threadId: "thr_q", kind: "verification" }),
+    block("v2", "qualify", at(3.3), at(3.5), { threadId: "thr_q", kind: "verification" }),
+    block("after", "qualify", at(40), at(40.5), { threadId: "thr_q" }),
+    block("long1", "build", at(41), at(52), { threadId: "thr_b" }),
+    block("long2", "build", at(53), at(60), { threadId: "thr_b" }),
+  ];
+  const gaps = [{ start: at(6), end: at(40), open: false, reason: null, detail: null }];
+  const laid = layoutTimeline(blocks, gaps, { now: at(70), ...SCROLL_SCALE }).blocks;
+  const joined = laid.find((entry) => entry.id === "t1");
+  assert.deepEqual(joined.members.map((member) => member.id), ["t1", "t2", "t3"]);
+  assert.equal(joined.start, at(0));
+  assert.equal(joined.end, at(6));
+  assert.equal(joined.tone, "failed", "a joined block shows its worst outcome");
+  assert.deepEqual(laid.map((entry) => entry.id).sort(), ["after", "long1", "long2", "other", "t1", "v1", "v2"], "another thread, each verification run, a turn after a quiet gap and two long turns that do not overlap when drawn stay apart");
+  assert.ok(laid.every((entry) => entry.id === "t1" || entry.members.length === 1));
 });

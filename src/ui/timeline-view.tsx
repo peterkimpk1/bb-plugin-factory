@@ -11,12 +11,14 @@ import { COLUMNS, COLUMN_LABELS } from "../model";
 import type { RunDetail } from "../contract";
 import { SCROLL_SCALE, layoutTimeline, type IdleGap, type LaidOutBlock } from "../timeline";
 import { WAIT_REASON_LABELS } from "../waits";
-import { clock, dateTime, duration, modelName, zoneName } from "./format";
+import { clock, dateTime, duration, modelName, plural, zoneName } from "./format";
 import { COLUMN_STYLE } from "./parts";
 
 const TIME_COL_PX = 72;
 /** Scrolled this close to the top, the span before loads. */
 const LOAD_EARLIER_PX = 160;
+/** A joined block's popover lists at most this many of its blocks, the latest ones. */
+const MEMBERS_SHOWN = 8;
 
 type Earlier = { available: boolean; loading: boolean; error: string | null; load: () => void };
 
@@ -151,11 +153,15 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
   const width = 100 / 4 / block.lanes;
   const left = (column * 100) / 4 + block.lane * width;
   const leasePx = block.leaseWaitMs !== null && block.end !== null && block.end > block.start ? (block.leaseWaitMs / (block.end - block.start)) * block.height : 0;
+  const count = block.members.length;
+  const name = count > 1 ? plural(count, "turn") : block.kind === "verification" ? `Verification: ${block.title}` : block.title;
+  const sameDetail = block.members.every((member) => member.detail === block.detail);
   return (
     <Popover>
       <PopoverTrigger
         data-block={block.id}
-        aria-label={`${block.title}, ${threadTitle}`}
+        data-members={count}
+        aria-label={`${name}, ${threadTitle}`}
         className={cn(
           "absolute cursor-pointer overflow-hidden rounded-[3px] border focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           selected ? style.strong : style.block,
@@ -173,7 +179,7 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
       <PopoverContent side="left" align="start" className="w-80 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="font-medium">{block.kind === "verification" ? `Verification: ${block.title}` : block.title}</div>
+            <div className="font-medium">{name}</div>
             <div className="truncate text-xs text-muted-foreground">{threadTitle}</div>
           </div>
           {selected ? null : (
@@ -184,14 +190,14 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
         </div>
         <dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
           <dt className="text-muted-foreground">{block.kind === "verification" ? "Script" : "Model"}</dt>
-          <dd className="truncate font-mono">{block.kind === "verification" ? block.detail || "–" : turnModel(block.detail)}</dd>
+          <dd className="truncate font-mono">{block.kind === "verification" ? block.detail || "–" : sameDetail ? turnModel(block.detail) : "Several"}</dd>
           <dt className="text-muted-foreground">Ran</dt>
           <dd className="font-mono">
             {clock(block.start)} – {block.end === null ? "now" : clock(block.end)}
           </dd>
           <dt className="text-muted-foreground">Took</dt>
           <dd className="font-mono">{block.end === null ? `${duration(Date.now() - block.start)} so far` : duration(block.end - block.start)}</dd>
-          <dt className="text-muted-foreground">Outcome</dt>
+          <dt className="text-muted-foreground">{count > 1 ? "Worst outcome" : "Outcome"}</dt>
           <dd className={cn(block.tone === "failed" ? "text-destructive" : null)}>{TONE_LABEL[block.tone]}</dd>
           {block.leaseWaitMs === null ? null : (
             <>
@@ -200,6 +206,18 @@ function BlockMark({ block, selected, threadTitle, onSelectThread }: { block: La
             </>
           )}
         </dl>
+        {count > 1 ? (
+          <ol className="space-y-0.5 border-t border-border pt-2 text-xs">
+            {count > MEMBERS_SHOWN ? <li className="text-muted-foreground">{plural(count - MEMBERS_SHOWN, "earlier one")} before these</li> : null}
+            {block.members.slice(-MEMBERS_SHOWN).map((member) => (
+              <li key={member.id} className="grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-2">
+                <span className="font-mono text-muted-foreground">{clock(member.start)}</span>
+                <span className="truncate">{member.title}</span>
+                <span className={cn("text-muted-foreground", member.tone === "failed" ? "text-destructive" : null)}>{member.end === null ? "Running" : duration(member.end - member.start)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

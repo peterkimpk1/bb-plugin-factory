@@ -23,6 +23,7 @@ It adds a **Factory** panel with three pages:
   timeline draws at a fixed, readable scale in its own scrolling area, with
   the column headers pinned, and opens at now. It loads one span of at most
   a day and 300 blocks; scrolling to the top loads the span before in place.
+  One agent's back-to-back quick turns draw as one block that lists them.
   Every pull request shown is a real link: a right, middle or modified click
   does what the browser does with a link, and in BB's desktop app a right
   click offers Open in browser and Copy link.
