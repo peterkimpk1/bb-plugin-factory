@@ -13,6 +13,7 @@
 // Every batch reads the serving machine's load1 before and after. Over
 // --max-load it waits before a batch, and drops a batch that ends over it.
 //   node perf/harness.mjs --report <file.json> [<file.json>]
+//   node perf/harness.mjs --compare <before.json> <after.json>
 //
 // The config names the browser session, its machine, the BB web app's origin
 // on that machine, the plugin checkout there, and the two runs. It stays out
@@ -80,6 +81,9 @@ function args(argv) {
     }
     else if (key === "--report") {
       out.report = argv.slice(index + 1);
+      break;
+    } else if (key === "--compare") {
+      out.compare = argv.slice(index + 1);
       break;
     } else throw new Error(`unknown argument ${key}`);
     index += 1;
@@ -768,8 +772,33 @@ function printTable(rows, title) {
   console.log("* over target. live rows: the longest stretch an update held the main thread (a task over 50 ms with its frame's rendering), 0 when none did; quiet rows are the same measure with no update. cold rows run from navigation start in a fresh document.");
 }
 
+/** Before and after, as a Markdown table: p50 and p95 of each combination, and the p95's change. */
+function printComparison(beforeFile, afterFile) {
+  const load = (file) => JSON.parse(readFileSync(file, "utf8"));
+  const before = load(beforeFile);
+  const after = load(afterFile);
+  const was = new Map(summarize(before.samples).map((row) => [row.combo, row]));
+  const now = summarize(after.samples);
+  const fmt = (value) => (value === null || value === undefined ? "-" : value === Number.POSITIVE_INFINITY ? "timeout" : String(Math.round(value)));
+  const heads = (rows) => [...new Set(rows.flatMap((row) => row.heads))].join(", ");
+  console.log(`Before: ${before.label || beforeFile} (${heads([...was.values()])}). After: ${after.label || afterFile} (${heads(now)}).\n`);
+  console.log("| Combination | Target p95 | Before p50 / p95 | After p50 / p95 | p95 change | Met |");
+  console.log("|---|---|---|---|---|---|");
+  for (const row of now) {
+    const old = was.get(row.combo);
+    const change = old && Number.isFinite(old.p95) && Number.isFinite(row.p95) && old.p95 > 0 ? `${Math.round(((row.p95 - old.p95) / old.p95) * 100)}%` : "-";
+    const jumps = row.jumps === undefined ? "" : ` (jumps ${old?.jumps ?? "-"} to ${row.jumps}, max ${fmt(row.max)})`;
+    const met = (row.target === null ? "" : row.under && !row.jumps ? "yes" : "no") + jumps;
+    console.log(`| ${row.combo} | ${fmt(row.target)} | ${old ? `${fmt(old.p50)} / ${fmt(old.p95)}` : "-"} | ${fmt(row.p50)} / ${fmt(row.p95)} | ${change} | ${met} |`);
+  }
+}
+
 async function main() {
   const options = args(process.argv.slice(2));
+  if (options.compare) {
+    printComparison(options.compare[0], options.compare[1]);
+    return;
+  }
   if (options.report) {
     for (const file of options.report) {
       const data = JSON.parse(readFileSync(file, "utf8"));
