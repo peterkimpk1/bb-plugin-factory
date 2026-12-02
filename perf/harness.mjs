@@ -6,7 +6,7 @@
 // against: the plugin checkout's commit and the bundle hash BB served, read
 // before and after each batch, and the bundle the page itself loaded.
 //
-//   node perf/harness.mjs --config <file> --out <file.json> [--samples 20]
+//   node perf/harness.mjs --config <file> --out <file.json> [--start-load 13] [--load-wait 60] [--samples 20]
 //     [--phases nav,live] [--live-seconds 100] [--max-docs 6] [--max-load 15]
 //     [--label text] [--resume]
 //
@@ -74,6 +74,8 @@ function args(argv) {
     else if (key === "--live-seconds") out.liveSeconds = Number(value);
     else if (key === "--label") out.label = value;
     else if (key === "--max-load") out.maxLoad = Number(value);
+    else if (key === "--start-load") out.startLoad = Number(value);
+    else if (key === "--load-wait") out.loadWaitSeconds = Number(value);
     else if (key === "--max-docs") out.maxDocs = Number(value);
     else if (key === "--resume") {
       out.resume = true;
@@ -821,9 +823,11 @@ async function main() {
   };
   const withHead = async (spec, collect) => {
     // The serving machine runs BB and agents: no sample while it is over its load cap.
+    // A batch starts only under --start-load, leaving room for the load it adds itself.
+    const startLoad = Math.min(options.startLoad ?? options.maxLoad, options.maxLoad);
     let loadBefore = await load1(config);
-    while (loadBefore > options.maxLoad) {
-      console.log(`  load1 ${loadBefore} over ${options.maxLoad}; waiting`);
+    while (loadBefore > startLoad) {
+      console.log(`  load1 ${loadBefore} over ${startLoad}; waiting`);
       await new Promise((resolve) => setTimeout(resolve, options.loadWaitSeconds * 1000));
       loadBefore = await load1(config);
     }
