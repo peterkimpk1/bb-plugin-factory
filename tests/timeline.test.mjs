@@ -26,7 +26,7 @@ test("a signal covering under half the gap names nothing, rather than guessing",
   assert.equal(reasonFor(T0, T0 + 3 * HOUR, [signal("question", T0, T0 + HOUR)], T0 + 5 * HOUR), null);
 });
 
-test("an open signal counts up to now, and ties go to Peter's reasons", () => {
+test("an open signal counts up to now, and ties go to your reasons", () => {
   const now = T0 + 2 * HOUR;
   assert.equal(reasonFor(T0, now, [signal("lease", T0, null)], now).reason, "lease");
   const tie = [signal("lease", T0, T0 + HOUR), signal("decision", T0, T0 + HOUR)];
@@ -75,12 +75,12 @@ test("a running block keeps the run busy up to now", () => {
 // ---------- turn and verification blocks ----------
 
 test("a turn block takes its column from the Trail step it started in", () => {
-  const turn = { threadId: "thr_a", startSeq: 4, startedAt: T0 + 30 * MIN, endedAt: T0 + 40 * MIN, outcome: "completed", requester: "peter", model: "claude-opus-5-5", reasoning: "xhigh" };
+  const turn = { threadId: "thr_a", startSeq: 4, startedAt: T0 + 30 * MIN, endedAt: T0 + 40 * MIN, outcome: "completed", requester: "you", model: "claude-opus-5-5", reasoning: "xhigh" };
   const steps = [{ title: "Understand", startedAt: T0 }, { title: "Verify", startedAt: T0 + 20 * MIN }, { title: "Ship", startedAt: null }];
   assert.equal(stepAt(steps, T0 + 30 * MIN), "Verify");
   const laid = turnBlock(turn, { depth: 0, title: "Fix ingest", taskLabels: [] }, steps);
   assert.equal(laid.column, "qualify");
-  assert.equal(laid.title, "Turn from Peter");
+  assert.equal(laid.title, "Turn from you");
   assert.equal(laid.detail, "claude-opus-5-5 · xhigh");
   assert.equal(laid.tone, "done");
 });
@@ -374,7 +374,7 @@ test("a run row says who started it, when, where, its status and its pull reques
   assert.equal(run.threadCount, 2);
 });
 
-test("a pending question anywhere in the run makes it wait on Peter", () => {
+test("a pending question anywhere in the run makes it wait on you", () => {
   resetSeq();
   const root = thread("thr_root", { title: "Fix ingest" });
   const child = thread("thr_child", { parentId: "thr_root", title: "Build the fix", hasPendingInteraction: true, status: "active" });

@@ -32,7 +32,7 @@ export type Draft = { threadId: string; title: string; text: string; state: Draf
 export type Outgoing = { key: string; threadId: string; text: string; at: number; state: "sending" | Delivery | "unknown" };
 
 /** An indexed message, as far as matching an outgoing one needs. */
-export type IndexedMessage = { at: number; fromPeter: boolean; text: string; cut: boolean };
+export type IndexedMessage = { at: number; fromYou: boolean; text: string; cut: boolean };
 
 /** A send with no answer after this long reads as unknown. */
 export const SEND_TIMEOUT_MS = 30_000;
@@ -54,7 +54,7 @@ function stored(text: string): string {
   return redact(text.slice(0, MESSAGE_MAX + 400)).slice(0, MESSAGE_MAX).replace(/\r\n?/g, "\n").trim();
 }
 export function sameMessage(outgoing: Pick<Outgoing, "text" | "at">, indexed: IndexedMessage): boolean {
-  if (!indexed.fromPeter || indexed.at < outgoing.at - MATCH_SKEW_MS) return false;
+  if (!indexed.fromYou || indexed.at < outgoing.at - MATCH_SKEW_MS) return false;
   const sent = stored(outgoing.text);
   const seen = indexed.text.replace(/…$/, "").trim();
   return indexed.cut ? sent.startsWith(seen) : sent === seen;

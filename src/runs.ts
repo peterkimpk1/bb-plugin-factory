@@ -1,6 +1,6 @@
 // Which threads make a run, who started it, and where it stands.
 //
-// A run is a root thread plus its descendants. Peter's bots keep long-lived
+// A run is a root thread plus its descendants. Bots keep long-lived
 // desk threads (Chief, Builder, Merge) that start work as their children, so a
 // desk is not a run: each child of a desk is the root of its own run, started
 // by that desk.
@@ -72,7 +72,7 @@ export function groupRuns(threads: readonly ThreadFacts[], desks: ReadonlyMap<st
 
 /**
  * Who started a run: the desk that is its parent, a parent thread the index
- * does not hold, an automation, or Peter when he sent the first message.
+ * does not hold, an automation, or you when you sent the first message.
  */
 export function starterOf(
   root: Pick<ThreadFacts, "parentId" | "originPluginId">,
@@ -85,14 +85,14 @@ export function starterOf(
     return { kind: "thread", label: "A parent thread" };
   }
   if (root.originPluginId === "automations" || firstRequest?.requester === "automation") return { kind: "automation", label: "Automation" };
-  if (firstRequest?.requester === "peter") return { kind: "peter", label: "Peter" };
+  if (firstRequest?.requester === "you") return { kind: "you", label: "You" };
   return { kind: "unknown", label: "Unknown" };
 }
 
 /** What a run's status reads from. Each flag covers every thread in the run. */
 export type StatusFacts = {
-  /** A question, a Trail gate or an open decision task is waiting for Peter. */
-  waitingOnPeter: boolean;
+  /** A question, a Trail gate or an open decision task is waiting for you. */
+  waitingOnYou: boolean;
   /** At least one thread is working now. */
   running: boolean;
   /** The root thread is in error, or its last turn failed. */
@@ -107,12 +107,12 @@ export type StatusFacts = {
 };
 
 /**
- * One status per run. Peter's attention comes first, then live work. A run's
+ * One status per run. Your attention comes first, then live work. A run's
  * own state wins over its task's label: a finished run reads complete even
  * under a `blocked` task, so Blocked counts only unfinished work.
  */
 export function runStatus(facts: StatusFacts): RunStatus {
-  if (facts.waitingOnPeter) return "waiting";
+  if (facts.waitingOnYou) return "waiting";
   if (facts.running) return "running";
   if (facts.rootFailed) return "failed";
   if (facts.blocked && !facts.finished) return "blocked";

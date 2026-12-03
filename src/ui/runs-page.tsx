@@ -1,7 +1,7 @@
 // Runs: one row per run, newest first. Who started it, when, where it runs,
 // where it stands, and its pull request. A standing coordinator, such as the
 // merge queue thread, is not a run: it has its own tab, where its row leads
-// with what needs Peter and heads its work items. Its work items are runs and
+// with what needs you and heads its work items. Its work items are runs and
 // stay in the Runs list, each with its own status and pull request; the counts
 // and filters see them, never the coordinator. Failed and Blocked read oldest
 // first, each with how long it has sat and why. Both tabs filter by who
@@ -18,7 +18,7 @@ import { ANY_SCOPE, coordinatorLine, coordinatorsIn, listOrder, machineOf, perso
 import { useHost, useLoad, useNow } from "./host";
 import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 
-/** Peter's attention first, then the rest in the order a run moves through them. */
+/** Your attention first, then the rest in the order a run moves through them. */
 const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
 
 // The list holds every run, a few hundred rows of which a screen shows a
@@ -32,7 +32,7 @@ const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's runs reac
 
 /**
  * The list's view, kept while the panel stays open: back from a run lands on
- * the tab, filters and search Peter left. Memory only; a reload starts fresh.
+ * the tab, filters and search you left. Memory only; a reload starts fresh.
  */
 const kept = {
   section: "runs" as "runs" | "coordinators",
@@ -209,7 +209,7 @@ export function RunsPage() {
   );
 }
 
-/** A filter toggle. `attention` tints it amber while it is off: runs waiting on Peter. */
+/** A filter toggle. `attention` tints it amber while it is off: runs waiting on you. */
 function FilterChip({ active, attention = false, onClick, children, title }: { active: boolean; attention?: boolean; onClick: () => void; children: ReactNode; title?: string }) {
   return (
     <button

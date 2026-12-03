@@ -1,6 +1,6 @@
 // A run readable at a glance (FV-21): Blocked and Failed say why and since
 // when, a coordinator is not a run, and a status line leads with what needs
-// Peter.
+// you.
 import "./resolve.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -97,7 +97,7 @@ test("a coordinator is excluded from the Running count", () => {
   assert.equal(statusCounts(counted).get("running"), 2, "the lone run and the working item, not the coordinator");
 });
 
-test("the status line of a run that needs Peter says so first", () => {
+test("the status line of a run that needs you says so first", () => {
   resetSeq();
   const root = thread("thr_root", { title: "Fix ingest" });
   const child = thread("thr_child", { parentId: "thr_root", title: "Build the fix", hasPendingInteraction: true, status: "active" });
@@ -107,7 +107,7 @@ test("the status line of a run that needs Peter says so first", () => {
   assert.equal(run.status, "waiting");
   assert.equal(statusLine(run, T0 + HOUR + 12 * MIN), "A question in Build the fix · for 12m");
 
-  // A coordinator's line: who needs Peter, then what works, then failures, then the count.
+  // A coordinator's line: who needs you, then what works, then failures, then the count.
   const items = [{ status: "waiting" }, { status: "waiting" }, { status: "running" }, ...Array(8).fill({ status: "failed" }), { status: "blocked" }, { status: "complete" }];
   assert.equal(coordinatorLine(items, 81), "2 need you · 1 working · 8 failed · 1 blocked · 81 work items");
   assert.equal(coordinatorLine([{ status: "failed" }, { status: "complete" }], 5), "Nothing working · 1 failed · 5 work items");
@@ -157,20 +157,20 @@ test("a run names its seats, its outcome and its review rounds", () => {
 });
 
 test("the list filters by who started the work and the machine it runs on", () => {
-  const run = (rootId, starter, hostLabel, partOf = null) => ({ rootId, starter: { kind: starter === "Peter" ? "peter" : "automation", label: starter }, hostLabel, partOf, workItems: null });
-  const queue = { ...run("thr_queue", "Peter", "Mac mini"), workItems: 2 };
+  const run = (rootId, starter, hostLabel, partOf = null) => ({ rootId, starter: { kind: starter === "You" ? "you" : "automation", label: starter }, hostLabel, partOf, workItems: null });
+  const queue = { ...run("thr_queue", "You", "Mac mini"), workItems: 2 };
   const runs = [
     queue,
     run("thr_item", "Merge queue", "Mac mini", { rootId: "thr_queue", title: "Merge queue" }),
     run("thr_nightly", "Nightly sweep", "Mac mini"),
-    run("thr_mine", "Peter", "MacBook Pro"),
-    run("thr_nowhere", "Peter", null),
+    run("thr_mine", "You", "MacBook Pro"),
+    run("thr_nowhere", "You", null),
   ];
   const coordinators = coordinatorsIn(runs);
-  assert.equal(personOf(runs[1], coordinators), "Peter", "a work item is from whoever started its coordinator");
-  assert.deepEqual(scopeRuns(runs, { person: "Peter", machine: null }).map((entry) => entry.rootId), ["thr_item", "thr_mine", "thr_nowhere"]);
+  assert.equal(personOf(runs[1], coordinators), "You", "a work item is from whoever started its coordinator");
+  assert.deepEqual(scopeRuns(runs, { person: "You", machine: null }).map((entry) => entry.rootId), ["thr_item", "thr_mine", "thr_nowhere"]);
   assert.deepEqual(scopeRuns(runs, { person: null, machine: "Mac mini" }).map((entry) => entry.rootId), ["thr_item", "thr_nightly"]);
-  assert.deepEqual(scopeRuns(runs, { person: "Peter", machine: "Unknown machine" }).map((entry) => entry.rootId), ["thr_nowhere"]);
+  assert.deepEqual(scopeRuns(runs, { person: "You", machine: "Unknown machine" }).map((entry) => entry.rootId), ["thr_nowhere"]);
   assert.deepEqual(scopeOptions(scopeRuns(runs, ANY_SCOPE), machineOf), [
     { value: "Mac mini", count: 2 },
     { value: "MacBook Pro", count: 1 },

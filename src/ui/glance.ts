@@ -1,11 +1,11 @@
-// A run's state in the order Peter reads it: whether it needs him, what is
+// A run's state in the order you read it: whether it needs you, what is
 // working now, then what failed or is blocked and for how long, then counts.
 import type { RunSummary } from "../contract";
 import type { RunStatus } from "../model";
 import { ago, duration, modelName, plural } from "./format";
 
 /**
- * A coordinator's line from its work items: what needs Peter first, then what
+ * A coordinator's line from its work items: what needs you first, then what
  * is working (or that nothing is), then what failed and what is blocked, then
  * how many items it has started. "2 need you · 1 working · 8 failed · 81 work items".
  */

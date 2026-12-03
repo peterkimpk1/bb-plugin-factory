@@ -22,7 +22,7 @@ const at = (msAgo) => new Date(now - msAgo).toISOString();
 const METRICS = readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8");
 
 /** The only SDK paths a read-only plugin may call. */
-const SDK_READS = new Set(["threads.list", "threads.events.list", "projects.list", "projects.get", "hosts.list", "plugins.callRpc"]);
+const SDK_READS = new Set(["threads.list", "threads.events.list", "projects.list", "projects.get", "hosts.list", "plugins.list", "plugins.callRpc"]);
 /** The only other-plugin RPC methods it may call; all of them read. */
 const PLUGIN_READS = new Set([
   "bots-sidebar.bots_list",
@@ -185,7 +185,10 @@ async function start(
         get: async () => ({ id: "proj_npi", name: "npi-manager", sources: [{ hostId: "host_mbp", path: "/work/npi-manager" }] }),
       },
       hosts: { list: async () => [{ id: "host_mbp", name: "MacBook Pro" }] },
-      plugins: { callRpc: async (input) => (world.pluginRpc ?? pluginRpc)(input) },
+      plugins: {
+        callRpc: async (input) => (world.pluginRpc ?? pluginRpc)(input),
+        ...(world.plugins === undefined ? {} : { list: async () => ({ plugins: world.plugins }) }),
+      },
     },
     experimental_callHostRpc: async (call) => {
       hostCalls.push(call);
@@ -227,7 +230,7 @@ function assertReadOnly(harness, hostCalls) {
       assert.ok(PLUGIN_READS.has(`${pluginId}.${method}`), `called ${pluginId}.${method}`);
     }
   }
-  assert.equal(harness.pendingInteractions.length, 0, "asked Peter a question");
+  assert.equal(harness.pendingInteractions.length, 0, "asked a question");
   for (const call of hostCalls) assert.equal(call.method, "run_command");
 }
 
@@ -242,7 +245,7 @@ test("an index pass groups threads into runs and explains where each stands", as
 
   const root = runs.find((run) => run.rootId === "thr_root000001");
   assert.equal(root.threadCount, 3);
-  assert.equal(root.starter.kind, "peter");
+  assert.equal(root.starter.kind, "you");
   assert.equal(root.status, "waiting");
   assert.equal(root.taskKey, "NM-3430");
   assert.equal(root.pr?.number, 41);
@@ -260,6 +263,31 @@ test("an index pass groups threads into runs and explains where each stands", as
   const failed = runs.find((run) => run.rootId === "thr_failed0001");
   assert.equal(failed.status, "failed");
   assert.equal(failed.since, Date.parse(at(5 * HOUR)), "since its failed turn ended");
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a BB without the Bots, Trail or Tasks plugin indexes its runs and lists none of them as not answering", async () => {
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+    plugins: [
+      { id: "bb--github-pr-status", status: "running" },
+      { id: "trail", status: "disabled" },
+    ],
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  const { runs, sources } = await harness.callRpc("runs_list", null);
+
+  assert.deepEqual(sources.unavailable, []);
+  const called = new Set(harness.sdk.callsTo("plugins.callRpc").map(([input]) => input.pluginId));
+  assert.deepEqual([...called], ["bb--github-pr-status"]);
+  // With no Bots plugin the Chief thread is not a desk, so its child is part of its run.
+  assert.deepEqual(runs.map((run) => run.rootId).sort(), ["thr_desk000001", "thr_failed0001", "thr_root000001"]);
+  const root = runs.find((run) => run.rootId === "thr_root000001");
+  assert.equal(root.starter.kind, "you");
+  assert.equal(root.pr?.number, 41);
   assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });
@@ -324,7 +352,7 @@ test("a run page carries the selected agent's conversation from the index, with 
     ],
   );
   assert.equal(detail.conversation.rows[1].text, "The run index is built.\n\nDetails: 6 threads, 2 runs.");
-  assert.equal(detail.conversation.rows[0].from.label, "Peter");
+  assert.equal(detail.conversation.rows[0].from.label, "You");
 
   // Another agent of the run: its own conversation, with the open turn working.
   const child = await harness.callRpc("run_detail", { rootId: "thr_root000001", threadId: "thr_child00001" });

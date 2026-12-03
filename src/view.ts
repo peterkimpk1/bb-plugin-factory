@@ -132,8 +132,8 @@ function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
   return [...seen.values()];
 }
 
-/** Why a run waits on Peter now, and since when when the index knows; null when it does not wait. */
-function peterWait(index: Index, members: readonly ThreadFacts[]): { reason: string; since: number | null } | null {
+/** Why a run waits on you now, and since when when the index knows; null when it does not wait. */
+function waitOnYou(index: Index, members: readonly ThreadFacts[]): { reason: string; since: number | null } | null {
   for (const thread of members) {
     const question = activityOf(index, thread.id).questions.find((entry) => entry.end === null);
     if (thread.hasPendingInteraction || question !== undefined) return { reason: `A question in ${thread.title}`, since: question?.start ?? null };
@@ -178,7 +178,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   if (root === undefined || members.length === 0) return null;
   const rootActivity = activityOf(index, rootId);
   const stage = latestTurnColumn(index, members);
-  const waiting = peterWait(index, members);
+  const waiting = waitOnYou(index, members);
   const working = members.some(isWorking);
   // A coordinator has no pull request of its own; its work items carry theirs.
   const pr = index.standing.has(rootId) ? null : pickPr(prsOf(index, members));
@@ -194,7 +194,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const prOpen = pr !== null && (pr.state === "open" || pr.state === "draft");
   const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
   const finished = pr?.state === "merged" || itemEnded;
-  const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
+  const status = runStatus({ waitingOnYou: waiting !== null, running: working || queued, rootFailed, blocked, finished });
   const lastActive = lastActiveAt(index, members);
   const outcome = outcomeOf(status, pr, lastActive, index.snapshot.now);
   const reviewRounds = members.filter((thread) => activityOf(index, thread.id).turns.length > 0 && columnFor({ ...seatOf(index, thread), trailStep: null }) === "review").length;
