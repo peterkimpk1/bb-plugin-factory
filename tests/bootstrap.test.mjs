@@ -75,6 +75,8 @@ function newWorld(changes = {}) {
     // The person's files: path → text.
     files: new Map(),
     projects: [],
+    // Whether npi-manager's main branch has the machine check script.
+    machineCheckOnMain: true,
     calls: [],
     ...changes,
   };
@@ -156,6 +158,10 @@ function fakeRun(world) {
       if (line === "--version") return ok("gh version 2.100.0 (2026-09-03)\n");
       if (line === "auth status --hostname github.com") return world.ghSignedIn ? ok() : fail("You are not logged into any GitHub hosts. To log in, run: gh auth login");
       if (line === "api user --jq .login") return ok(`${world.login}\n`);
+      if (line === "api -H Accept: application/vnd.github.raw repos/peterkimpk1/NPI-manager/contents/package.json") {
+        if (!world.readable.has("peterkimpk1/NPI-manager")) return fail("gh: Not Found (HTTP 404)");
+        return json({ name: "npi-manager", scripts: { "machine:status": "node scripts/dev/machine.mjs status", ...(world.machineCheckOnMain ? { "machine:preflight": "node scripts/dev/machine-preflight.mjs" } : {}) } });
+      }
       if (args[0] === "api" && args[1].startsWith("repos/")) {
         const repository = args[1].slice("repos/".length);
         if (world.githubDown) return fail("error connecting to api.github.com");
@@ -446,13 +452,16 @@ test("the Discord bot's state picks the step after the token: the channel, then 
   assert.equal(noChannel.next, "Next: Add your Discord channel in BB");
   assert.match(noChannel.output, /✗ Your bot alice-factory is connected but reads no channel yet\./);
 
-  const ready = runSetup(newWorld({ bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
+  const ready = runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
   assert.equal(ready.next, "Next: Send your bot a first message");
   assert.match(ready.output, /✓ Your bot alice-factory is connected and reads 1 channel\./);
-  assert.match(ready.output, /the reply says “No route”/);
+  assert.match(ready.output, /send: fix the typo on the login page #dry\n/);
 
-  const routed = runSetup(newWorld({ registry: "v3 with 6 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
-  assert.doesNotMatch(routed.output, /No route/);
+  // A bot that cannot read its routing file answers "No route" and records nothing, so it is a step, not a loop.
+  const unrouted = runSetup(newWorld({ registry: "Routing registry: ENOENT: no such file", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
+  assert.match(unrouted.output, /✗ Your bot alice-factory cannot read its routing file: Routing registry: ENOENT: no such file\./);
+  assert.equal(unrouted.next, "Next: Fix the routing file");
+  assert.match(unrouted.output, /If you edited ~\/\.config\/bb-factory\/registry\.json, delete it\./);
 
   const intent = runSetup(newWorld({ bot: { state: "stopped", reason: "The Message Content intent is not enabled for this bot in the Discord developer portal (close 4014)", user: null, channels: 1 } }));
   assert.equal(intent.next, "Next: Fix your Discord bot");
@@ -497,11 +506,12 @@ test("without the routing file the setup says so, sets no routing path, and stil
 });
 
 test("a missing Jev key is a note with where to paste Peter's key, never a step that holds the person up", () => {
-  const world = newWorld({ jevConfigured: false, bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } });
+  const world = newWorld({ jevConfigured: false, registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } });
   const result = runSetup(world);
-  assert.match(result.output, /\n• The Jev key is not set, so your bot routes on keywords only\. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev\.\n/);
+  assert.match(result.output, /\n• The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small\. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev\.\n/);
   assert.equal(result.next, "Next: Send your bot a first message");
-  assert.doesNotMatch(runSetup(newWorld({ bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })).output, /Jev key/);
+  assert.match(result.output, /send: fix the typo on the login page #ui-small #dry\n/, "without Jev the first message names its kind of work");
+  assert.doesNotMatch(runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })).output, /Jev key/);
 });
 
 const answered = (changes = {}) => newWorld({ registry: "v1 with 5 seats", messages: 2, bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 }, ...changes });
@@ -509,33 +519,47 @@ const NPI = { name: "npi-manager", gitRemoteUrl: "https://github.com/peterkimpk1
 
 test("once the bot has answered, the setup is done and the next steps are Part 8's: access, the project, Codex, the machine check", () => {
   const noAccess = runSetup(answered());
-  assert.match(noAccess.output, /✓ Your bot alice-factory is connected and reads 1 channel, and has answered 2 messages\./);
+  assert.match(noAccess.output, /✓ Your bot alice-factory is connected and reads 1 channel, and has read 2 messages there\./);
   assert.match(noAccess.output, /✗ Your GitHub account cannot open peterkimpk1\/NPI-manager yet\./);
-  assert.equal(noAccess.next, "Next: Ask Peter for access to npi-manager");
+  assert.equal(noAccess.next, "Next: Part 8, when Peter says so: Ask Peter for access to npi-manager");
   assert.match(noAccess.output, /\nThis Mac is past the setup and on Part 8 of the Factory setup guide: runs on npi-manager\. Start it when Peter says so\.$/);
 
   const readable = new Set([FACTORY, DISCORD, "peterkimpk1/NPI-manager"]);
   const noProject = runSetup(answered({ readable }));
-  assert.equal(noProject.next, "Next: Add npi-manager to BB");
+  assert.equal(noProject.next, "Next: Part 8, when Peter says so: Add npi-manager to BB");
   assert.match(noProject.output, /In Terminal, run: gh repo clone peterkimpk1\/NPI-manager ~\/Projects\/npi-manager\n  In BB, open Settings → Projects → Add a project/);
 
   const noCodex = runSetup(answered({ readable, projects: [NPI], codex: null }));
   assert.match(noCodex.output, /✓ You can open peterkimpk1\/NPI-manager, and npi-manager is a project in your BB\./);
-  assert.equal(noCodex.next, "Next: Install the Codex CLI and sign in");
+  assert.equal(noCodex.next, "Next: Part 8, when Peter says so: Install the Codex CLI and sign in");
   assert.match(noCodex.output, /\n  In Terminal, run: npm install -g @openai\/codex@0\.173\.0\n  In Terminal, run: codex login\n/);
 
   const signedOut = runSetup(answered({ readable, projects: [NPI], codex: { version: "0.173.0", signedIn: false } }));
-  assert.equal(signedOut.next, "Next: Sign in to Codex");
+  assert.equal(signedOut.next, "Next: Part 8, when Peter says so: Sign in to Codex");
   assert.doesNotMatch(signedOut.output, /npm install/);
 
   const ready = runSetup(answered({ readable, projects: [{ ...NPI, name: "NPI" }] }));
   assert.match(ready.output, /✓ Codex CLI 0\.173\.0 is signed in\./);
-  assert.equal(ready.next, "Next: Check this Mac for runs");
+  assert.match(ready.output, /✓ npi-manager's machine check \(npm run machine:preflight\) is ready\./);
+  assert.equal(ready.next, "Next: Part 8, when Peter says so: Check this Mac for runs");
   assert.match(ready.output, /In BB, start a new thread in NPI, in a new worktree, and send: Run npm run machine:preflight and tell me what it says\./);
 
   const other = runSetup(answered({ readable, projects: [NPI], codex: { version: "0.172.0", signedIn: true } }));
   assert.match(other.output, /• This setup was written for Codex CLI 0\.173\.0\. The machine check says whether npi-manager accepts 0\.172\.0/);
-  assert.equal(other.next, "Next: Check this Mac for runs");
+  assert.equal(other.next, "Next: Part 8, when Peter says so: Check this Mac for runs");
+
+  // Until the machine check is on npi-manager's main branch, Part 8 waits for Peter instead of sending the person to a script that is not there.
+  const early = runSetup(answered({ readable, projects: [NPI], machineCheckOnMain: false }));
+  assert.match(early.output, /✗ npi-manager's machine check \(npm run machine:preflight\) is not in its main branch yet\./);
+  assert.equal(early.next, "Next: Part 8, when Peter says so: Wait for Peter to say the machine check is ready");
+  assert.doesNotMatch(early.output, /send: Run npm run machine:preflight/);
+});
+
+test("a Codex CLI that prints no version is named in one line, never its raw output", () => {
+  const world = answered({ readable: new Set([FACTORY, DISCORD, "peterkimpk1/NPI-manager"]), projects: [NPI], codex: { version: "dev build\nline two", signedIn: true } });
+  const result = runSetup(world);
+  assert.match(result.output, /✓ Codex CLI codex-cli dev build is signed in\./);
+  assert.doesNotMatch(result.output, /line two/);
 });
 
 test("Part 8 waits for the setup: nothing about npi-manager is asked while a setup step is open", () => {

@@ -429,8 +429,9 @@ changes the key when someone stops working with him.
    click anywhere outside the box.
 
 The setup command never asks for this key and cannot read it. Until the key
-is in, your bot still answers, but it routes only on keywords, and the setup
-command reminds you on a line that starts with `•`.
+is in, your bot still answers, but it routes only a message that names its
+kind of work, such as `#ui-small`, and the setup command reminds you on a
+line that starts with `•`.
 
 **You should see:** the **TypeSafe API key for Jev** box shows `[set]`, and
 on the **Discord intake** page the "No TypeSafe key" warning is gone.
@@ -484,6 +485,12 @@ In your Discord channel, send:
 fix the typo on the login page #dry
 ```
 
+If the Jev key is not in yet (step 17), name the kind of work yourself:
+
+```text
+fix the typo on the login page #ui-small #dry
+```
+
 **You should see:** within a few seconds, your bot opens a thread under your
 message and replies in it. The reply is a dry run: it names the kind of work
 your message is, such as `ui-small`, and the agent seat that would take it.
@@ -491,11 +498,16 @@ It starts nothing. When Jev is not sure, the bot asks you to pick between its
 two best guesses.
 
 Then run the setup command from step 9 once more. It should say your bot has
-answered, and its last line should now be:
+read your message, and its last line should now be:
 
 ```text
 This Mac is past the setup and on Part 8 of the Factory setup guide: runs on npi-manager. Start it when Peter says so.
 ```
+
+From now on the command also checks what Part 8 needs, so it may show a `✗`
+about npi-manager or Codex. That is expected. Its **Next:** then starts with
+**Part 8, when Peter says so**: leave it until Peter tells you to start
+Part 8.
 
 You are set up.
 
@@ -589,7 +601,9 @@ accepts only some versions of its command; this guide uses 0.173.0.
 
 **You should see:** `codex --version` prints `codex-cli 0.173.0`, and
 `codex login status` prints `Logged in using ChatGPT`. Run the setup command
-from step 9 again; its **Next:** is now **Check this Mac for runs**.
+from step 9 again; its **Next:** now ends in **Check this Mac for runs**. If
+it ends in **Wait for Peter to say the machine check is ready**, the check is
+not in npi-manager yet; Peter tells you when it is.
 
 ### 24. Check this Mac for runs
 
@@ -609,6 +623,9 @@ or says **not checked** for something only a real run can test, such as the
 browser that takes screenshots. If one fails, ask the same thread to fix it
 and run the check again. A fix that needs you, such as a sign-in, says what
 to do.
+
+If the thread says npi-manager has no script named `machine:preflight`, stop
+and tell Peter. Do not ask the thread to write one.
 
 ### 25. Your first run
 
@@ -664,9 +681,18 @@ there; GitHub does not let anyone but him merge.
   the repository's copy again, delete that file and run the command again.
 - **A line that starts with `•`.** A note, not a step: for example, that the
   Jev key is not in yet (step 17). The setup goes on without it.
-- **"Your GitHub account cannot open peterkimpk1/NPI-manager yet".** Do step
-  21.
-- **"The Codex CLI is not installed"** or **"is not signed in".** Do step 23.
+- **"Your bot … cannot read its routing file".** Do what **Next:** says:
+  delete an edited routing file, or empty a **Routing registry path** you set
+  yourself, then run the command again.
+- **A `✗` about npi-manager or Codex after you are set up.** That is Part 8.
+  Its **Next:** starts with **Part 8, when Peter says so**; leave it until
+  Peter tells you to start.
+- **"npi-manager's machine check … is not in its main branch yet".** Part 8
+  waits for Peter. He tells you when the check is ready.
+- **"Your GitHub account cannot open peterkimpk1/NPI-manager yet".** That is
+  Part 8: do step 21 when Peter tells you to start it.
+- **"The Codex CLI is not installed"** or **"is not signed in".** Also Part 8:
+  do step 23 when Peter tells you to start it.
 - **Anything else with a `✗`.** Do what **Next:** says. If the same thing
   fails twice, send Peter the lines the command printed. They never contain a
   password or token.
@@ -733,7 +759,8 @@ yet:
 - **Shared:** the GitHub repositories and their pull requests. Your work
   reaches the Factory as a pull request, and only Peter merges.
 - **Shared from the repository:** the routing file. Everyone starts from the
-  same one, and the setup command keeps your copy up to date.
+  same one, and the setup command keeps your copy up to date unless you
+  edited it.
 - **Lent by Peter:** the Jev key. Jev's usage bills to his TypeSafe account,
   and he changes the key when someone stops working with him. Keep it in BB
   only.

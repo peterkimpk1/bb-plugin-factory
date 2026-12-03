@@ -593,8 +593,9 @@ function checkClaude(run) {
   }
 }
 
-const FIRST_MESSAGE = [
-  "In your Discord channel, send: fix the typo on the login page #dry",
+/** The first message. Without the Jev key the bot routes only a message that names its kind of work. */
+const firstMessage = (jev) => [
+  `In your Discord channel, send: fix the typo on the login page ${jev ? "" : "#ui-small "}#dry`,
   "Your bot replies in a thread under your message. The reply is a dry run: it starts nothing.",
 ];
 
@@ -619,26 +620,26 @@ function checkDiscord(run) {
       if (!bot.channels) {
         return { ...todo(`Your bot${name} is connected but reads no channel yet.`, "Add your Discord channel in BB", [`Follow “Add your channel” in ${GUIDE}.`, "Then run the setup command again."]), ...jev };
       }
+      // The setup copies the routing file; a bot that cannot read it answers "No route" and records nothing.
+      if (typeof intake.registry !== "string" || !/^v\d+ /.test(intake.registry)) {
+        return { ...todo(`Your bot${name} cannot read its routing file: ${firstLine(intake.registry ?? "BB did not say why")}.`, "Fix the routing file", [
+          "If you edited ~/.config/bb-factory/registry.json, delete it. The setup command copies the repository's again.",
+          "If you set Routing registry path yourself in Settings → Discord Notifications, empty that box.",
+          "Then run the setup command again.",
+        ]), ...jev };
+      }
       const reads = `Your bot${name} is connected and reads ${plural(bot.channels, "channel")}`;
       if (typeof intake.messages === "number" && intake.messages > 0) {
-        return { done: `${reads}, and has answered ${plural(intake.messages, "message")}.`, answered: true, ...jev };
+        return { done: `${reads}, and has read ${plural(intake.messages, "message")} there.`, answered: true, ...jev };
       }
-      const routed = typeof intake.registry === "string" && /^v\d+ /.test(intake.registry);
-      return {
-        done: `${reads}.`,
-        ...jev,
-        last: {
-          title: "Send your bot a first message",
-          detail: routed ? FIRST_MESSAGE : [...FIRST_MESSAGE, "Until the routing file is set up, the reply says “No route”. That still shows your bot works."],
-        },
-      };
+      return { done: `${reads}.`, ...jev, last: { title: "Send your bot a first message", detail: firstMessage(intake.jevConfigured !== false) } };
     }
     default:
       return todo(`Your Discord bot is not connected: ${firstLine(bot.reason ?? bot.state)}.`, "Fix your Discord bot", [`See “If your bot does not answer” in ${GUIDE}.`, "Then run the setup command again."]);
   }
 }
 
-const JEV_NOTE = "The Jev key is not set, so your bot routes on keywords only. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev.";
+const JEV_NOTE = "The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev.";
 
 /** owner/name of a GitHub remote URL, in lower case, or null. */
 export function githubRepository(url) {
@@ -690,12 +691,31 @@ function checkCodex(run, project) {
   if (version.missing || version.code !== 0) {
     return todo("The Codex CLI is not installed. Runs need it for their review.", "Install the Codex CLI and sign in", [install, ...CODEX_SIGN_IN]);
   }
-  const have = /(\d+\.\d+\.\d+)/.exec(version.stdout)?.[1] ?? version.stdout.trim();
+  const have = /(\d+\.\d+\.\d+)/.exec(version.stdout)?.[1] ?? (firstLine(version.stdout) || "of an unknown version");
   if (run("codex", ["login", "status"]).code !== 0) {
     return todo(`Codex CLI ${have} is not signed in.`, "Sign in to Codex", CODEX_SIGN_IN);
   }
   const note = have === project.codex ? {} : { note: `This setup was written for Codex CLI ${project.codex}. The machine check says whether ${project.name} accepts ${have}; if it does not: ${install.replace(/^In Terminal, run: /, "")}` };
   return { done: `Codex CLI ${have} is signed in.`, ...note };
+}
+
+/**
+ * The machine check is the project's own npm script. Until it is on the
+ * project's main branch, a thread asked to run it finds nothing, so Part 8
+ * waits for Peter instead of sending the person there.
+ */
+function checkMachineCheck(run, project) {
+  const script = /^npm run (\S+)$/.exec(project.preflight)?.[1] ?? null;
+  const read = run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${project.repository}/contents/package.json`]);
+  let scripts = null;
+  try {
+    scripts = read.code === 0 ? JSON.parse(read.stdout)?.scripts : null;
+  } catch {
+    // Reported below.
+  }
+  if (isObject(scripts) && script !== null && typeof scripts[script] === "string") return { done: `${project.name}'s machine check (${project.preflight}) is ready.` };
+  const why = read.code !== 0 ? `could not be checked: ${failure(read)}` : "is not in its main branch yet";
+  return todo(`${project.name}'s machine check (${project.preflight}) ${why}.`, "Wait for Peter to say the machine check is ready", ["Peter tells you when it is. Then run the setup command again."]);
 }
 
 const CODEX_SIGN_IN = [
@@ -769,10 +789,12 @@ export function setup({ defaults, routingText = null, disk = systemDisk, run = s
     setupDone = next === null && bot.answered === true;
   }
   if (setupDone && defaults.project !== null) {
-    const project = show(checkProject(run, defaults.project));
-    if ("done" in project) show(checkCodex(run, defaults.project));
+    // Part 8 starts when Peter says so; its steps say that in the next step itself.
+    const part8 = (outcome) => show("next" in outcome ? { ...outcome, next: { ...outcome.next, title: `Part 8, when Peter says so: ${outcome.next.title}` } } : outcome);
+    const project = part8(checkProject(run, defaults.project));
+    if ("done" in project && "done" in part8(checkCodex(run, defaults.project))) part8(checkMachineCheck(run, defaults.project));
     next ??= {
-      title: "Check this Mac for runs",
+      title: "Part 8, when Peter says so: Check this Mac for runs",
       detail: [
         `In BB, start a new thread in ${project.projectName ?? defaults.project.name}, in a new worktree, and send: Run ${defaults.project.preflight} and tell me what it says.`,
         `Then follow “Check this Mac for runs” in ${GUIDE}.`,
@@ -797,7 +819,12 @@ export function main(argv = process.argv.slice(2), { defaultsUrl = new URL("./de
     return 1;
   }
   // A missing routing file is reported as a step, so the rest of the setup still runs.
-  const routingText = defaults.routing === null ? null : systemDisk.read(fileURLToPath(new URL(`./${defaults.routing.file}`, defaultsUrl)));
+  let routingText = null;
+  try {
+    routingText = defaults.routing === null ? null : systemDisk.read(fileURLToPath(new URL(`./${defaults.routing.file}`, defaultsUrl)));
+  } catch {
+    // Reported as a missing routing file.
+  }
   return setup({ defaults, routingText });
 }
 
