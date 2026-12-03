@@ -6,7 +6,7 @@
 // and filters see them, never the coordinator. Failed and Blocked read oldest
 // first, each with how long it has sat and why. Both tabs filter by who
 // started the work and the machine it runs on; this BB sees only its own runs.
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -30,14 +30,33 @@ const OFFSCREEN_GROUP = "[content-visibility:auto] [contain-intrinsic-size:auto_
 /** Each BB is its own server, so a filter never claims a collaborator has no runs. */
 const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's runs reach you through GitHub, as their pull requests.";
 
+/**
+ * The list's view, kept while the panel stays open: back from a run lands on
+ * the tab, filters and search Peter left. Memory only; a reload starts fresh.
+ */
+const kept = {
+  section: "runs" as "runs" | "coordinators",
+  scope: ANY_SCOPE as RunScope,
+  status: null as RunStatus | null,
+  query: "",
+  expanded: new Set<string>() as ReadonlySet<string>,
+};
+function useKept<K extends keyof typeof kept>(key: K) {
+  const state = useState<(typeof kept)[K]>(kept[key]);
+  useEffect(() => {
+    kept[key] = state[0];
+  }, [key, state[0]]);
+  return state;
+}
+
 export function RunsPage() {
   const host = useHost();
   const now = useNow();
   const { data, error, loading } = useLoad("runs_list", () => host.runsList());
-  const [section, setSection] = useState<"runs" | "coordinators">("runs");
-  const [scope, setScope] = useState<RunScope>(ANY_SCOPE);
-  const [status, setStatus] = useState<RunStatus | null>(null);
-  const [query, setQuery] = useState("");
+  const [section, setSection] = useKept("section");
+  const [scope, setScope] = useKept("scope");
+  const [status, setStatus] = useKept("status");
+  const [query, setQuery] = useKept("query");
 
   const coordinators = useMemo(() => coordinatorsIn(data?.runs ?? []), [data]);
   const everyRun = useMemo(() => scopeRuns(data?.runs ?? [], ANY_SCOPE), [data]);
@@ -78,7 +97,7 @@ export function RunsPage() {
       )
       .sort(listOrder(status));
   }, [scoped, status, query]);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useKept("expanded");
   // Stable, so each memoized row renders again only when its run changes.
   const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
   const toggle = useCallback(

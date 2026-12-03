@@ -386,7 +386,11 @@ function pageInit() {
 
   // What "painted" means for each page: its content, not its spinner.
   P.conditions = {
-    runs: () => current() === "Runs" && qa("ul > li", factoryNav().nextElementSibling).length >= 10,
+    // The Runs list, or its Coordinators tab (kept from the last visit), drawn.
+    runs: () =>
+      current() === "Runs" &&
+      (qa("ul > li", factoryNav().nextElementSibling).length >= 10 ||
+        (qa('[role=tab][aria-selected="true"]').some((tab) => tab.textContent.startsWith("Coordinators")) && qa("ul > li", factoryNav().nextElementSibling).length >= 1)),
     run: ({ title, threadId }) => {
       const heading = q("h1", factoryNav()?.nextElementSibling ?? document.createElement("div"));
       if (heading === null || heading.textContent !== title) return false;
@@ -819,6 +823,12 @@ try {
         await idle(800, 8000);
         doc.bundleLoaded = await ev((h) => window.__fv.bundleLoaded(h), SPEC.bundle);
         doc.hook = await ev(() => window.__fv.hook);
+        // A standing coordinator lists on its own tab: show it, untimed, before the timed click.
+        if (!(await ev((title) => window.__fv.triggers.row({ title }) !== null, run.title))) {
+          await ev(() => window.__fv.triggers.tab({ name: "Coordinators" })?.click());
+          await ev((title) => window.__fv.until(() => window.__fv.triggers.row({ title }) !== null, 8000), run.title);
+          await idle(400, 4000);
+        }
         await take(name + ".firstOpen", await step({ trigger: { kind: "row", title: run.title }, until: atRoot }));
         await idle(600, 4000);
         await floors("floor.frame.run");
