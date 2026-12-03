@@ -3,7 +3,7 @@
 // sent to the agent and each turn's closing reply, oldest to newest, with
 // Earlier to page back. Text is shown as text, never as HTML. Under it, the
 // message box: the one place the plugin sends anything (see composer.ts).
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AgentRow, RunDetail } from "../contract";
@@ -110,7 +110,7 @@ function Body({ preview, text }: { preview: string; text: string | null }) {
   );
 }
 
-function ConversationLine({ row, now }: { row: Row; now: number }) {
+const ConversationLine = memo(function ConversationLine({ row, now }: { row: Row; now: number }) {
   switch (row.kind) {
     case "message":
       return (
@@ -150,7 +150,7 @@ function ConversationLine({ row, now }: { row: Row; now: number }) {
         </li>
       );
   }
-}
+});
 
 const OUTGOING: Record<Outgoing["state"], string> = {
   sending: "Sending",

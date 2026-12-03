@@ -155,7 +155,10 @@ export const SCROLL_SCALE = { pxPerMinute: 2, minBlockPx: 14, gapPx: 32, tickSpa
  * Spans loaded one after another (the latest first, then each earlier one)
  * as one timeline: every block and gap once, the later span's copy winning.
  */
-export function mergeSpans<B extends { id: string }, G extends { start: number }>(spans: readonly { blocks: readonly B[]; gaps: readonly G[] }[]): { blocks: B[]; gaps: G[] } {
+export function mergeSpans<B extends { id: string }, G extends { start: number }>(spans: readonly { blocks: readonly B[]; gaps: readonly G[] }[]): { blocks: readonly B[]; gaps: readonly G[] } {
+  // One span is its own merge: its lists as they are, so a memoized view keeps them.
+  const only = spans.length === 1 ? spans[0]! : null;
+  if (only !== null && only.gaps.every((gap, index) => index === 0 || only.gaps[index - 1]!.start <= gap.start)) return { blocks: only.blocks, gaps: only.gaps };
   const blocks = new Map<string, B>();
   const gaps = new Map<number, G>();
   for (const span of spans) {
@@ -200,6 +203,23 @@ function joinBackToBack(blocks: readonly Block[], gaps: readonly IdleGap[], floo
 }
 
 const TICK_STEPS_MIN = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440];
+
+/**
+ * How far the timeline's scroll moves when its layout changes under a reader
+ * who is not at now: by however far the block at the top of their view moved.
+ * An earlier span loading above, or the oldest block leaving a span that
+ * moved on, then leaves what they are reading where it was. `viewTop` is the
+ * top of the view in layout pixels. 0 when no block in view is in both.
+ */
+export function scrollShift(previous: TimelineLayout, next: TimelineLayout, viewTop: number): number {
+  const tops = new Map(next.blocks.map((block) => [block.id, block.top]));
+  const inView = previous.blocks.filter((block) => block.top + block.height > viewTop).sort((left, right) => left.top - right.top);
+  for (const block of inView) {
+    const top = tops.get(block.id);
+    if (top !== undefined) return top - block.top;
+  }
+  return 0;
+}
 
 export function layoutTimeline(blocks: readonly Block[], gaps: readonly IdleGap[], options: LayoutOptions): TimelineLayout {
   if (blocks.length === 0) return { height: 0, rows: [], blocks: [], ticks: [] };
