@@ -28,6 +28,7 @@ const PLUGIN_READS = new Set([
   "bots-sidebar.bots_list",
   "trail.trail_view",
   "bb--github-pr-status.pullRequests",
+  "bb--git.status",
   "tasks.listProjects",
   "tasks.listLabels",
   "tasks.listTasks",
@@ -120,6 +121,9 @@ function listedTasks(tasks, input) {
   return tasks.filter((task) => (input.labelIds ?? []).every((label) => task.labelIds.includes(label)) && (input.statuses === undefined || input.statuses.includes(task.status)));
 }
 
+const HEAD_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const EARLIER_SHA = "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567";
+
 function pluginRpc({ pluginId, method, input }) {
   const key = `${pluginId}.${method}`;
   switch (key) {
@@ -133,6 +137,14 @@ function pluginRpc({ pluginId, method, input }) {
           id === "env_thr_root000001"
             ? [id, { outcome: "available", pullRequest: { number: 41, title: "Factory views", url: "https://github.com/example/factory/pull/41", state: "open", inMergeQueue: false } }]
             : [id, { outcome: "none" }],
+        ),
+      );
+    case "bb--git.status":
+      return Object.fromEntries(
+        input.keys.map((id) =>
+          id === "env_thr_root000001"
+            ? [id, { outcome: "available", workspace: { checkout: { kind: "branch", branchName: "fv-41", headSha: HEAD_SHA }, mergeBase: { commits: [{ sha: HEAD_SHA }, { sha: EARLIER_SHA }] } } }]
+            : [id, { outcome: "unavailable", failure: { code: "path_not_found", workspacePath: "/gone", message: "gone" } }],
         ),
       );
     case "tasks.listProjects":
@@ -177,7 +189,7 @@ async function start(
     },
     experimental_callHostRpc: async (call) => {
       hostCalls.push(call);
-      return { code: 0, stdout: METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
+      return { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
     },
   });
   await createFactoryPlugin({ ...FAST, ...tuning })(fake.bb);
@@ -713,5 +725,44 @@ test("a work item's own state wins over its task's blocked label", async () => {
   assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.ended) })).summary.status, "complete");
   assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.interrupted) })).summary.status, "blocked");
   assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("receipts join a run by its worktree and by the commits on its pull request's branch, with the PR's hosted checks", async () => {
+  const row = (sessionId, worktree, headSha, host, status = "passed") =>
+    JSON.stringify({ sessionId, sessionStatus: "complete", superseded: false, worktree, headSha, host: { label: host }, commandId: `${sessionId}-lint`, requirement: "lint", script: "npm run lint", startedAt: new Date(now - HOUR).toISOString(), finishedAt: new Date(now - HOUR + MIN).toISOString(), status });
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+    hostStdout: [
+      row("vs_worktree", "/work/npi-manager-thr_root000001", EARLIER_SHA, "MacBook Pro"),
+      row("vs_orb", "/orb/npi-manager", HEAD_SHA, "orb-3"),
+      row("vs_other", "/orb/npi-manager", "ffffffffffffffffffffffffffffffffffffffff", "orb-3", "failed"),
+    ].join("\n"),
+    pluginRpc: (call) =>
+      call.pluginId === "bb--github-pr-status"
+        ? Object.fromEntries(
+            call.input.keys.map((id) => [
+              id,
+              id === "env_thr_root000001"
+                ? { outcome: "available", pullRequest: { number: 41, title: "Factory views", url: "https://github.com/example/factory/pull/41", state: "open", inMergeQueue: false, checks: { state: "failing", totalCount: 9, passedCount: 7, failedCount: 1, pendingCount: 1 } } }
+                : { outcome: "none" },
+            ]),
+          )
+        : pluginRpc(call),
+  };
+  const { harness } = await start({ projectCommands: '[{"project": "proj_npi", "verification": "node scripts/verification.mjs"}]' }, {}, world);
+  await indexOnce(harness);
+  await harness.runSchedule("verification-rows");
+  const detail = await eventually(async () => {
+    const page = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
+    return page.artifacts.receipts.length >= 2 ? page : null;
+  });
+  const receipts = new Map(detail.artifacts.receipts.map((receipt) => [receipt.sessionId, receipt]));
+  assert.equal(receipts.get("vs_worktree")?.matchedBy, "worktree");
+  assert.equal(receipts.get("vs_orb")?.matchedBy, "head", "an orb's command on the PR's head joins by commit");
+  assert.equal(receipts.get("vs_orb")?.hostLabel, "orb-3");
+  assert.ok(!receipts.has("vs_other"), "a commit on no run branch stays out");
+  assert.deepEqual(detail.artifacts.prs[0].checks, { state: "failing", total: 9, passed: 7, failed: 1, pending: 1 });
   await harness.dispose();
 });

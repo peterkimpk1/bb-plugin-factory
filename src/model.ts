@@ -89,6 +89,8 @@ export type VerificationRow = {
   leaseWaitMs: number | null;
   sessionStatus: string;
   superseded: boolean;
+  /** How the row reached a run, set when it is read for one: its worktree names a run thread, or its commit is on a run's pull request. */
+  matchedBy?: "worktree" | "head";
 };
 
 export const WAIT_REASONS = ["question", "gate", "decision", "usage-limit", "lease", "merge-queue"] as const;

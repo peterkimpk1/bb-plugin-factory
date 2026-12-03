@@ -8,7 +8,7 @@ import { Icon, type IconName } from "./icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
-import type { AgentRow, RunDetail } from "../contract";
+import type { AgentRow, PrRef, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
 import { statusLine } from "./glance";
 import { useHost, useLoad, useNow } from "./host";
@@ -380,6 +380,11 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
                   <Icon name={pr.state === "merged" ? "GitMerge" : "GitPullRequest"} className={cn("size-4 shrink-0", pr.state === "merged" ? "text-violet-700 dark:text-violet-300" : "text-muted-foreground")} aria-hidden />
                   <span className="shrink-0 font-mono text-xs">#{pr.number}</span>
                   <span className="min-w-0 flex-1 truncate">{pr.title}</span>
+                  {pr.checks === null || pr.checks.total === 0 ? null : (
+                    <span className={cn("shrink-0 text-xs", pr.checks.failed > 0 ? "text-destructive" : "text-muted-foreground")} title="Hosted checks on GitHub">
+                      {checksLabel(pr.checks)}
+                    </span>
+                  )}
                   <span className="shrink-0 text-xs text-muted-foreground">{pr.inMergeQueue ? "In the merge queue" : pr.state === "draft" ? "Draft" : pr.state === "open" ? "Open" : pr.state === "merged" ? "Merged" : "Closed"}</span>
                 </PrLink>
               </li>
@@ -389,7 +394,7 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
       </Section>
       <Section title="Verification receipts" count={receipts.length}>
         {receipts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No verification command ran in this run's worktrees.</p>
+          <p className="text-sm text-muted-foreground">No verification command ran in this run's worktrees or on its pull requests' commits.</p>
         ) : (
           <ul className="space-y-2">
             {receipts.map((receipt) => (
@@ -410,6 +415,8 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
                     <span className="text-xs text-muted-foreground">
                       {receipt.sessionStatus}
                       {receipt.superseded && receipt.sessionStatus !== "superseded" ? ", superseded" : ""} · {dateTime(receipt.startedAt)}
+                      {receipt.hostLabel === null ? "" : ` · on ${receipt.hostLabel}`}
+                      {receipt.matchedBy === "head" ? " · matched by commit" : ""}
                     </span>
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">{receipt.requirements.join(", ")}</span>
@@ -439,6 +446,11 @@ function ArtifactsTab({ detail }: { detail: RunDetail }) {
       </Section>
     </div>
   );
+}
+
+/** "7 passed, 1 failed, 1 pending" of a pull request's hosted checks. */
+function checksLabel(checks: NonNullable<PrRef["checks"]>): string {
+  return [`${checks.passed} passed`, checks.failed > 0 ? `${checks.failed} failed` : null, checks.pending > 0 ? `${checks.pending} pending` : null].filter(Boolean).join(", ");
 }
 
 function MetadataTab({ detail }: { detail: RunDetail }) {

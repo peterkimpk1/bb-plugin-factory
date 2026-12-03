@@ -44,7 +44,13 @@ Factory is a BB plugin that reads, except for one message box. It adds a
     turns in a column, closer than a block's least height, draw as one block
     showing the worst outcome; its popover lists them.
   - Agents.
-  - Artifacts: pull requests, verification receipts and task screenshots.
+  - Artifacts: pull requests with their hosted checks on GitHub,
+    verification receipts and task screenshots. A receipt belongs to the run
+    when its worktree names one of the run's threads, or when its head is a
+    commit an open pull request's branch held (read from BB's git status
+    every 10 minutes and kept after a rebase or merge). So commands witnessed
+    on an orb or imported from CI show too, marked "matched by commit", with
+    the machine they ran on.
   - Metadata.
 
   The page loads one span at a time: the latest day of the run, at most 300

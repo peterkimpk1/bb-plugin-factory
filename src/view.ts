@@ -434,7 +434,7 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
     agents,
     blocks,
     gaps,
-    artifacts: { prs: prs.slice(0, PAGE_MAX_PRS), receipts: receiptSessions(rows).slice(0, PAGE_MAX_RECEIPTS), screenshots: extras.screenshots },
+    artifacts: { prs: prs.slice(0, PAGE_MAX_PRS), receipts: receiptSessions(extras.verification).slice(0, PAGE_MAX_RECEIPTS), screenshots: extras.screenshots },
     metadata,
     unavailable: [...extras.unavailable],
     window: {

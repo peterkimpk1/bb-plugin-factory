@@ -20,6 +20,10 @@ export const prRefSchema = z.object({
   title: z.string(),
   state: z.enum(["draft", "open", "merged", "closed"]),
   inMergeQueue: z.boolean(),
+  /** The pull request's hosted checks on GitHub, from BB's PR status; null when it has not reported them. */
+  checks: z
+    .object({ state: z.enum(["passing", "failing", "pending", "no_checks", "unknown"]), total: z.number(), passed: z.number(), failed: z.number(), pending: z.number() })
+    .nullable(),
 });
 export type PrRef = z.infer<typeof prRefSchema>;
 
@@ -121,6 +125,8 @@ const receiptSchema = z.object({
   running: z.number(),
   other: z.number(),
   requirements: z.array(z.string()),
+  hostLabel: z.string().nullable(),
+  matchedBy: z.enum(["worktree", "head"]),
 });
 const screenshotSchema = z.object({
   id: z.string(),
