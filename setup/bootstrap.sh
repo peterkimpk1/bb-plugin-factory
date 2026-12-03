@@ -4,10 +4,10 @@
 #
 #   gh api -H "Accept: application/vnd.github.raw" repos/peterkimpk1/bb-plugin-factory/contents/setup/bootstrap.sh | sh
 #
-# It downloads setup/bootstrap.mjs and setup/defaults.json from GitHub with
-# your GitHub sign-in, runs them with Node, and deletes them again. To try a
-# branch, put FACTORY_SETUP_REF=<branch> before sh and add ?ref=<branch> to
-# the path after gh api.
+# It downloads setup/bootstrap.mjs, setup/defaults.json and the routing file
+# setup/registry.json from GitHub with your GitHub sign-in, runs them with
+# Node, and deletes them again. To try a branch, put FACTORY_SETUP_REF=<branch>
+# before sh and add ?ref=<branch> to the path after gh api.
 set -eu
 
 repo=peterkimpk1/bb-plugin-factory
@@ -36,7 +36,7 @@ fi
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/factory-setup.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
-for file in bootstrap.mjs defaults.json; do
+for file in bootstrap.mjs defaults.json registry.json; do
   if ! gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/setup/$file?ref=$ref" >"$dir/$file" 2>"$dir/error"; then
     echo "Could not download setup/$file from $repo ($ref): $(head -n 1 "$dir/error")" >&2
     echo "If you are not signed in to GitHub, run: gh auth login. If GitHub says Not Found, ask Peter for access to $repo." >&2

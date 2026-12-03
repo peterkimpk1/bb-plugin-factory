@@ -3,19 +3,26 @@
 // the one stack the Factory supports (setup/defaults.json `stack`: a Mac with
 // Apple silicon set up like Peter's), then checks BB, GitHub and git,
 // installs the Factory and Discord Notifications plugins from their GitHub
-// repositories, writes the settings this repository gives them through BB's
-// own settings command, and checks the Claude login through BB. It prints
-// what is done and the one thing to do next. Running it again only does what
-// is not done yet.
+// repositories, copies the routing file and writes the settings this
+// repository gives them through BB's own settings command, and checks the
+// Claude login and the Discord bot through BB. Once that setup is done it
+// checks what runs on npi-manager need: the repository, the project in BB and
+// the Codex CLI that reviews each run. It prints what is done, the one thing
+// to do next, and last, which part of the guide this Mac is on.
+// Running it again only does what is not done yet.
 //
 // It never asks for, reads, prints or stores a password or a token. BB
-// reports a secret setting to it as set or not set, never its value.
+// reports a secret setting to it as set or not set, never its value; the Jev
+// key Peter sends a person is one of those.
 //
 // A person runs it through setup/bootstrap.sh (docs/collaborator-setup.md).
 // From a clone: node setup/bootstrap.mjs [--ref <branch>]. --ref installs
 // the Factory from that branch; the other plugins keep their own ref.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const GUIDE = "the Factory setup guide";
@@ -24,6 +31,9 @@ const INSTALL_TIMEOUT_MS = 15 * 60_000;
 /** Setting names that look like credentials. The repository never sets one. */
 const CREDENTIAL_NAME = /token|secret|password|webhook|api.?key/i;
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
+const SETUP_FILE = /^[\w-]+\.json$/;
+/** A relative path under the home folder: plain names, none of them "." or "..". */
+const underHome = (path) => typeof path === "string" && path.split("/").every((part) => /^[\w.-]+$/.test(part) && part !== "." && part !== "..");
 
 // ---------- the repository's defaults ----------
 
@@ -57,7 +67,35 @@ export function parseDefaults(value, ref = null) {
     const ownRef = ref !== null && plugin.repository === value.repository ? ref : plugin.ref;
     return { id: plugin.id, name: plugin.name, repository: plugin.repository, ref: ownRef, settings };
   });
-  return { repository: value.repository, minimumVersion, stack, plugins };
+  const routing = parseRouting(value.routing, plugins, fail);
+  const project = parseProject(value.project, fail);
+  return { repository: value.repository, minimumVersion, stack, plugins, routing, project };
+}
+
+/**
+ * The routing file: a file in setup/ that the setup copies to a path under
+ * the person's home, and the plugin setting that points at the copy.
+ */
+function parseRouting(routing, plugins, fail) {
+  if (routing === undefined) return null;
+  if (!isObject(routing)) fail("routing is not an object");
+  if (typeof routing.file !== "string" || !SETUP_FILE.test(routing.file)) fail("routing.file must be a .json file name in setup/");
+  if (!underHome(routing.installTo)) fail("routing.installTo must be a path under the home folder");
+  if (!plugins.some((plugin) => plugin.id === routing.plugin)) fail("routing.plugin must be one of the plugins");
+  if (typeof routing.setting !== "string" || routing.setting === "" || CREDENTIAL_NAME.test(routing.setting)) fail("routing.setting must name a plain setting");
+  return { file: routing.file, installTo: routing.installTo, plugin: routing.plugin, setting: routing.setting };
+}
+
+/** The repository a person's runs work on, for the part of the guide after the setup. */
+function parseProject(project, fail) {
+  if (project === undefined) return null;
+  if (!isObject(project)) fail("project is not an object");
+  for (const key of ["name", "repository", "preflight"]) {
+    if (typeof project[key] !== "string" || project[key] === "") fail(`project.${key} must be text`);
+  }
+  if (!REPOSITORY.test(project.repository)) fail("project.repository must be owner/name");
+  if (parseVersion(project.codex) === null) fail("project.codex must be the Codex CLI version the project's review admits, such as 0.173.0");
+  return { name: project.name, repository: project.repository, preflight: project.preflight, codex: project.codex };
 }
 
 /**
@@ -451,6 +489,74 @@ function applySettings(run, plugin) {
   return { done: `${plugin.name} settings: ${parts.join("; ")}.` };
 }
 
+const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/**
+ * Copies the repository's routing file to the person's home. Beside it, a
+ * `.sha256` file records the copy the setup wrote last, so a later run can
+ * tell the repository's newer version from the person's own edit: it updates
+ * a copy nobody changed and keeps one the person edited, saying so.
+ * Returns the outcome and, unless the copy failed, the path to point at.
+ */
+export function installRouting(disk, routing, text) {
+  const target = join(disk.home, routing.installTo);
+  const shown = `~/${routing.installTo}`;
+  const again = ["Then run the setup command again. If it fails the same way, send Peter the lines above."];
+  let registry = null;
+  try {
+    registry = text === null ? null : JSON.parse(text);
+  } catch {
+    // Reported below.
+  }
+  if (!isObject(registry) || !isObject(registry.seats)) return todo(`The setup's routing file (setup/${routing.file}) is missing or damaged.`, "Run the setup command again", again);
+  const summary = `routing v${registry.version}, ${plural(Object.keys(registry.seats).length, "seat")}`;
+  const want = sha256(text);
+  const mark = `${target}.sha256`;
+  try {
+    const have = disk.read(target);
+    const wrote = disk.read(mark)?.trim() ?? null;
+    const write = () => {
+      disk.write(target, text);
+      disk.write(mark, `${want}\n`);
+    };
+    if (have === null) {
+      write();
+      return { done: `Routing file copied to ${shown} (${summary}).`, path: target };
+    }
+    const current = sha256(have);
+    if (current === want) {
+      if (wrote !== want) disk.write(mark, `${want}\n`);
+      return { done: `Routing file is up to date (${summary}).`, path: target };
+    }
+    if (current === wrote) {
+      write();
+      return { done: `Routing file updated to the repository's (${summary}).`, path: target };
+    }
+    return { done: `Kept your edited routing file at ${shown}; the repository's (${summary}) is different. To use the repository's, delete yours and run the setup again.`, path: target };
+  } catch (error) {
+    return todo(`The routing file could not be copied to ${shown}: ${firstLine(error.message)}`, "Run the setup command again", again);
+  }
+}
+
+/** The person's files, for the routing file. Writes go through a temporary file and a rename. */
+export const systemDisk = {
+  home: homedir(),
+  read(path) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  },
+  write(path, text) {
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, text);
+    renameSync(temporary, path);
+  },
+};
+
 // BB installs Claude Code and signs it in from its setup guide; Settings →
 // Providers only orders and turns providers on or off.
 const SETUP_GUIDE = "In BB, open Settings → General and choose Show setup guide.";
@@ -487,8 +593,9 @@ function checkClaude(run) {
   }
 }
 
-const FIRST_MESSAGE = [
-  "In your Discord channel, send: fix the typo on the login page #dry",
+/** The first message. Without the Jev key the bot routes only a message that names its kind of work. */
+const firstMessage = (jev) => [
+  `In your Discord channel, send: fix the typo on the login page ${jev ? "" : "#ui-small "}#dry`,
   "Your bot replies in a thread under your message. The reply is a dry run: it starts nothing.",
 ];
 
@@ -508,36 +615,134 @@ function checkDiscord(run) {
       return todo("Your Discord bot is connecting.", "Wait a minute, then run the setup command again", []);
     case "ready": {
       const name = typeof bot.user === "string" ? ` ${bot.user}` : "";
+      // BB says only whether the key is set, never the key.
+      const jev = intake.jevConfigured === false ? { note: JEV_NOTE } : {};
       if (!bot.channels) {
-        return todo(`Your bot${name} is connected but reads no channel yet.`, "Add your Discord channel in BB", [`Follow “Add your channel” in ${GUIDE}.`, "Then run the setup command again."]);
+        return { ...todo(`Your bot${name} is connected but reads no channel yet.`, "Add your Discord channel in BB", [`Follow “Add your channel” in ${GUIDE}.`, "Then run the setup command again."]), ...jev };
       }
-      const routed = typeof intake.registry === "string" && /^v\d+ /.test(intake.registry);
-      return {
-        done: `Your bot${name} is connected and reads ${plural(bot.channels, "channel")}.`,
-        last: {
-          title: "Send your bot a first message",
-          detail: routed ? FIRST_MESSAGE : [...FIRST_MESSAGE, "Until the routing file is set up, the reply says “No route”. That still shows your bot works."],
-        },
-      };
+      // The setup copies the routing file; a bot that cannot read it answers "No route" and records nothing.
+      if (typeof intake.registry !== "string" || !/^v\d+ /.test(intake.registry)) {
+        return { ...todo(`Your bot${name} cannot read its routing file: ${firstLine(intake.registry ?? "BB did not say why")}.`, "Fix the routing file", [
+          "If you edited ~/.config/bb-factory/registry.json, delete it. The setup command copies the repository's again.",
+          "If you set Routing registry path yourself in Settings → Discord Notifications, empty that box.",
+          "Then run the setup command again.",
+        ]), ...jev };
+      }
+      const reads = `Your bot${name} is connected and reads ${plural(bot.channels, "channel")}`;
+      if (typeof intake.messages === "number" && intake.messages > 0) {
+        return { done: `${reads}, and has read ${plural(intake.messages, "message")} there.`, answered: true, ...jev };
+      }
+      return { done: `${reads}.`, ...jev, last: { title: "Send your bot a first message", detail: firstMessage(intake.jevConfigured !== false) } };
     }
     default:
       return todo(`Your Discord bot is not connected: ${firstLine(bot.reason ?? bot.state)}.`, "Fix your Discord bot", [`See “If your bot does not answer” in ${GUIDE}.`, "Then run the setup command again."]);
   }
 }
 
+const JEV_NOTE = "The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev.";
+
+/** owner/name of a GitHub remote URL, in lower case, or null. */
+export function githubRepository(url) {
+  return /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(typeof url === "string" ? url.trim() : "")?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * What runs need from the setup's side, checked only once the setup is done:
+ * access to the project's repository, and the project in BB. The machine
+ * check itself is the project's own command, run from a BB thread.
+ */
+function checkProject(run, project) {
+  const again = "Then run the setup command again.";
+  const access = run("gh", ["api", `repos/${project.repository}`, "--jq", ".full_name"]);
+  if (access.code !== 0) {
+    if (/HTTP 404|Not Found/i.test(access.stderr)) {
+      return todo(`Your GitHub account cannot open ${project.repository} yet.`, `Ask Peter for access to ${project.name}`, [
+        `Send Peter your GitHub user name and ask for access to ${project.repository}.`,
+        "Accept the invitation GitHub emails you (or open github.com/notifications).",
+        again,
+      ]);
+    }
+    return todo(`GitHub did not answer about ${project.repository}: ${failure(access)}`, "Check your internet connection", [again]);
+  }
+  const list = run("bb", ["project", "list", "--json"]);
+  const listed = list.code === 0 ? parseJson(list) : null;
+  const projects = Array.isArray(listed) ? listed : Array.isArray(listed?.projects) ? listed.projects : null;
+  if (projects === null) return todo(`BB did not list its projects: ${failure(list)}`, "Run the setup command again", ["If it fails the same way, send Peter the lines above."]);
+  const found = projects.find((entry) => githubRepository(entry?.gitRemoteUrl) === project.repository.toLowerCase());
+  if (found === undefined) {
+    return todo(`${project.name} is not in your BB yet.`, `Add ${project.name} to BB`, [
+      `In Terminal, run: gh repo clone ${project.repository} ~/Projects/${project.name}`,
+      `In BB, open Settings → Projects → Add a project, and choose the ${project.name} folder inside Projects in your home folder.`,
+      again,
+    ]);
+  }
+  const name = typeof found.name === "string" ? found.name : project.name;
+  return { done: `You can open ${project.repository}, and ${name} is a project in your BB.`, projectName: name };
+}
+
+/**
+ * Every run on the project ends with a Codex review, so runs need the Codex
+ * CLI signed in with the person's own ChatGPT account. The project's machine
+ * check decides whether the installed version is one its review admits.
+ */
+function checkCodex(run, project) {
+  const install = `In Terminal, run: npm install -g @openai/codex@${project.codex}`;
+  const version = run("codex", ["--version"]);
+  if (version.missing || version.code !== 0) {
+    return todo("The Codex CLI is not installed. Runs need it for their review.", "Install the Codex CLI and sign in", [install, ...CODEX_SIGN_IN]);
+  }
+  const have = /(\d+\.\d+\.\d+)/.exec(version.stdout)?.[1] ?? (firstLine(version.stdout) || "of an unknown version");
+  if (run("codex", ["login", "status"]).code !== 0) {
+    return todo(`Codex CLI ${have} is not signed in.`, "Sign in to Codex", CODEX_SIGN_IN);
+  }
+  const note = have === project.codex ? {} : { note: `This setup was written for Codex CLI ${project.codex}. The machine check says whether ${project.name} accepts ${have}; if it does not: ${install.replace(/^In Terminal, run: /, "")}` };
+  return { done: `Codex CLI ${have} is signed in.`, ...note };
+}
+
+/**
+ * The machine check is the project's own npm script. Until it is on the
+ * project's main branch, a thread asked to run it finds nothing, so Part 8
+ * waits for Peter instead of sending the person there.
+ */
+function checkMachineCheck(run, project) {
+  const script = /^npm run (\S+)$/.exec(project.preflight)?.[1] ?? null;
+  const read = run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${project.repository}/contents/package.json`]);
+  let scripts = null;
+  try {
+    scripts = read.code === 0 ? JSON.parse(read.stdout)?.scripts : null;
+  } catch {
+    // Reported below.
+  }
+  if (isObject(scripts) && script !== null && typeof scripts[script] === "string") return { done: `${project.name}'s machine check (${project.preflight}) is ready.` };
+  const why = read.code !== 0 ? `could not be checked: ${failure(read)}` : "is not in its main branch yet";
+  return todo(`${project.name}'s machine check (${project.preflight}) ${why}.`, "Wait for Peter to say the machine check is ready", ["Peter tells you when it is. Then run the setup command again."]);
+}
+
+const CODEX_SIGN_IN = [
+  "In Terminal, run: codex login",
+  "It opens your browser. Sign in there with your ChatGPT account; Peter tells you which account to use.",
+  "Then run the setup command again.",
+];
+
 // ---------- the run ----------
 
-/** Runs the setup. Returns the process exit code: 0 unless a step failed or could not start. */
-export function setup({ defaults, run = systemRun, exists = existsSync, print = (line) => console.log(line) }) {
+/**
+ * Runs the setup. Returns the process exit code: 0 unless a step failed or
+ * could not start. `routingText` is the repository's routing file, as the
+ * setup downloaded it; `disk` is where it goes.
+ */
+export function setup({ defaults, routingText = null, disk = systemDisk, run = systemRun, exists = existsSync, print = (line) => console.log(line) }) {
   print("Setting up the Factory in your BB.");
   print("");
   let next = null;
+  let setupDone = false;
   const show = (outcome) => {
     if ("done" in outcome) print(`✓ ${outcome.done}`);
     else {
       print(`✗ ${outcome.problem}`);
       next ??= outcome.next;
     }
+    if (typeof outcome.note === "string") print(`• ${outcome.note}`);
     return outcome;
   };
   const finish = (code) => {
@@ -548,6 +753,12 @@ export function setup({ defaults, run = systemRun, exists = existsSync, print = 
     if (code === 0) {
       print("");
       print("You can run the setup command again at any time. It only does what is not done yet, and brings both plugins up to date.");
+    }
+    if (defaults.project !== null) {
+      print("");
+      print(setupDone
+        ? `This Mac is past the setup and on Part 8 of ${GUIDE}: runs on ${defaults.project.name}. Start it when Peter says so.`
+        : `This Mac is on the setup, Parts 1 to 7 of ${GUIDE}. Part 8, runs on ${defaults.project.name}, comes after it.`);
     }
     return code;
   };
@@ -560,13 +771,35 @@ export function setup({ defaults, run = systemRun, exists = existsSync, print = 
 
   const installs = installPlugins(run, defaults.plugins, print, show);
   if (installs.some((outcome) => outcome.stop)) return finish(1);
-  for (const outcome of installs) if ("done" in outcome) show(applySettings(run, outcome.plugin));
+  // The routing file goes in before the settings, so the setting never points at nothing.
+  const routing = defaults.routing === null ? null : show(installRouting(disk, defaults.routing, routingText));
+  for (const outcome of installs) {
+    if (!("done" in outcome)) continue;
+    const plugin = routing?.path !== undefined && outcome.plugin.id === defaults.routing.plugin
+      ? { ...outcome.plugin, settings: { ...outcome.plugin.settings, [defaults.routing.setting]: routing.path } }
+      : outcome.plugin;
+    show(applySettings(run, plugin));
+  }
 
   show(checkClaude(run));
   const discord = installs.find((outcome) => outcome.plugin.id === "discord-notifications" && "done" in outcome);
   if (discord !== undefined) {
     const bot = show(checkDiscord(run));
     if ("last" in bot) next ??= bot.last;
+    setupDone = next === null && bot.answered === true;
+  }
+  if (setupDone && defaults.project !== null) {
+    // Part 8 starts when Peter says so; its steps say that in the next step itself.
+    const part8 = (outcome) => show("next" in outcome ? { ...outcome, next: { ...outcome.next, title: `Part 8, when Peter says so: ${outcome.next.title}` } } : outcome);
+    const project = part8(checkProject(run, defaults.project));
+    if ("done" in project && "done" in part8(checkCodex(run, defaults.project))) part8(checkMachineCheck(run, defaults.project));
+    next ??= {
+      title: "Part 8, when Peter says so: Check this Mac for runs",
+      detail: [
+        `In BB, start a new thread in ${project.projectName ?? defaults.project.name}, in a new worktree, and send: Run ${defaults.project.preflight} and tell me what it says.`,
+        `Then follow “Check this Mac for runs” in ${GUIDE}.`,
+      ],
+    };
   }
   return finish(0);
 }
@@ -585,7 +818,14 @@ export function main(argv = process.argv.slice(2), { defaultsUrl = new URL("./de
     console.error(`The setup files are damaged: ${error.message}. Send Peter this line.`);
     return 1;
   }
-  return setup({ defaults });
+  // A missing routing file is reported as a step, so the rest of the setup still runs.
+  let routingText = null;
+  try {
+    routingText = defaults.routing === null ? null : systemDisk.read(fileURLToPath(new URL(`./${defaults.routing.file}`, defaultsUrl)));
+  } catch {
+    // Reported as a missing routing file.
+  }
+  return setup({ defaults, routingText });
 }
 
 /**

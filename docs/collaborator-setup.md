@@ -1,16 +1,23 @@
 # Factory setup guide
 
 This guide sets up your own BB on your own Mac, with the Factory and your own
-Discord bot. At the end you send your bot a message in Discord and it answers
-you.
+Discord bot, and then readies your Mac for runs on npi-manager. It has two
+halves:
 
-Everything here runs on your Mac and belongs to you: your BB, your Claude
-account, your Discord bot and its token. The only things you share with Peter
-are the GitHub repositories and their pull requests. Peter is the only person
-who merges.
+- **The setup, Parts 1 to 7.** At the end you send your bot a message in
+  Discord and it answers you. It takes about an hour.
+- **Runs, [Part 8](#part-8-runs-on-npi-manager).** You ask BB for a change to
+  npi-manager, and the run ends at a draft pull request for Peter. Start it
+  when Peter tells you to.
 
-It takes about an hour. Do the steps in order. Each step ends with what you
-should see when it worked. If you see something else, stop there and look at
+Everything here runs on your Mac and belongs to you: your BB, your Claude and
+Codex sign-ins, your Discord bot and its token. You share three things with
+Peter: the GitHub repositories and their pull requests; the routing file,
+which the setup command copies from the Factory repository; and the Jev key,
+which Peter lends you. Peter is the only person who merges.
+
+Do the steps in order. Each step ends with what you should see when it
+worked. If you see something else, stop there and look at
 [If something goes wrong](#if-something-goes-wrong).
 
 ## What you need before you start
@@ -31,6 +38,11 @@ The Factory is set up one way only, on the same stack as Peter's Macs:
     [github.com](https://github.com) if you need to.
   - A **Discord** account, and a Discord server where you may add a bot. Your
     own server is simplest; step 10 shows how to make one.
+  - For Part 8 only: a **ChatGPT** account to sign in to the Codex command
+    line tool. Peter tells you which account to use.
+- **For Part 8 only:** 16 GB of memory or more, and 40 GB of free disk space.
+  To check: Apple menu → About This Mac shows **Memory**; System Settings →
+  General → Storage shows what is free.
 
 Part 1 installs every app and tool in this list. If your Mac already has some
 of them, keep them. The setup command checks the whole stack first, and if
@@ -45,8 +57,9 @@ Return.
 > Terminal is your Mac's own login password, when Homebrew asks for it in
 > step 1. Terminal shows nothing while you type it; that is normal. You never
 > type a token into Terminal, and you never send a password or token to
-> anyone, Peter included. Other sign-ins happen in your browser. The one token
-> you handle, your Discord bot's, goes only into BB's settings (step 14).
+> anyone, Peter included. Other sign-ins happen in your browser. You handle
+> two keys, and both go only into BB's settings: your Discord bot's token
+> (step 14) and the Jev key Peter sends you (step 17).
 
 ---
 
@@ -225,9 +238,12 @@ Keep BB open. In Terminal, paste this one line and press Return:
 gh api -H "Accept: application/vnd.github.raw" repos/peterkimpk1/bb-plugin-factory/contents/setup/bootstrap.sh | sh
 ```
 
-It checks your Mac's stack, BB, GitHub and Claude Code, installs both plugins into your BB,
-writes their starting settings, and tells you the one thing to do next. The
-first time, installing takes a few minutes.
+It checks your Mac's stack, BB, GitHub and Claude Code, installs both plugins
+into your BB, and writes their starting settings. It also copies the routing
+file, which tells your bot which kind of work goes to which agent, to
+`~/.config/bb-factory/registry.json`, and points the bot at it. Then it tells
+you the one thing to do next, and on its last line, which part of this guide
+your Mac is on. The first time, installing takes a few minutes.
 
 **You should see** something like this (your names and numbers differ):
 
@@ -242,8 +258,9 @@ Setting up the Factory in your BB.
 ✓ Factory installed.
   Installing Discord Notifications from github.com/peterkimpk1/bb-plugin-discord-notifications (main). This can take a few minutes.
 ✓ Discord Notifications installed.
+✓ Routing file copied to ~/.config/bb-factory/registry.json (routing v1, 5 seats).
 ✓ Factory settings: 1 setting already as the repository sets it.
-✓ Discord Notifications settings: set notifyStops = false; 1 setting already as the repository sets it.
+✓ Discord Notifications settings: set notifyStops = false, registryPath = "/Users/you/.config/bb-factory/registry.json"; 1 setting already as the repository sets it.
 ✓ Claude Code is signed in as you@example.com (Max).
 ✗ Your Discord bot is not set up yet.
 
@@ -253,6 +270,8 @@ Next: Create your own Discord bot and give BB its token
   Never paste it into Terminal, a chat or a message.
 
 You can run the setup command again at any time. It only does what is not done yet, and brings both plugins up to date.
+
+This Mac is on the setup, Parts 1 to 7 of the Factory setup guide. Part 8, runs on npi-manager, comes after it.
 ```
 
 Each `✓` is done. Each `✗` is not done yet, and the **Next:** line says what
@@ -293,8 +312,6 @@ Discord account.
 2. Choose **New Application**. Give it a name, such as `Your Name Factory`,
    agree to the terms, and choose **Create**.
 
-> **[Picture D1, to come]** The "Create an application" box with a name typed
-> in and the terms box ticked.
 
 **You should see:** your application's **General Information** page, with its
 name at the top.
@@ -309,38 +326,41 @@ The bot needs to read the words of the messages you send it.
    **Server Members Intent** off.
 4. Choose **Save Changes** in the bar at the bottom.
 
-> **[Picture D2, to come]** The Bot page's Privileged Gateway Intents, with
-> only Message Content Intent turned on and the Save Changes bar showing.
 
 **You should see:** Message Content Intent stays on after you reload the page.
 
 ### 13. Invite the bot to your server
 
 1. In the menu on the left, choose **OAuth2**.
-2. Under **OAuth2 URL Generator**, tick **bot** in **Scopes**. Tick nothing
-   else there.
-3. In **Bot Permissions**, which appears below, tick these five:
+2. Under **OAuth2 URL Generator**, in **Scopes**, tick **bot**. Tick nothing
+   else there. This box matters most: without it, your app shows up under
+   your server's **Integrations**, but the bot itself never joins the server.
+3. In **Bot Permissions**, which appears below, tick these eight:
    - **View Channels**
    - **Send Messages**
-   - **Create Public Threads**
    - **Send Messages in Threads**
+   - **Create Public Threads**
    - **Read Message History**
+   - **Embed Links**
+   - **Attach Files**
+   - **Add Reactions**
 4. If it shows **Integration Type**, choose **Guild Install**.
 5. At the bottom, copy the **Generated URL** and open it in your browser.
 6. Under **Add to server**, choose your server, then **Continue**, then
    **Authorize**.
+7. **If your channel is private** (a lock next to its name), the bot also
+   needs the channel's own permission. In Discord, right-click the channel →
+   **Edit Channel** → **Permissions** → **Add members or roles**, and choose
+   your bot. Then allow the same eight permissions for it and choose **Save
+   Changes**. A private channel's own permissions win over the ones the
+   invite gave.
 
-> **[Picture D3, to come]** OAuth2 URL Generator with only "bot" ticked in
-> Scopes.
->
-> **[Picture D4, to come]** Bot Permissions with the five boxes ticked, and
-> the Generated URL below.
->
-> **[Picture D5, to come]** Discord's "Add to server" page with a server
-> chosen, before Authorize.
+Server Settings → **Integrations** → your app → **Command Permissions** is
+about slash commands only. It does not let the bot see a channel, so you can
+leave it alone.
 
-**You should see:** your bot in your server's member list, shown as offline.
-It comes online in the next step.
+**You should see:** your bot in your server's member list, shown as offline,
+and in your channel's member list too. It comes online in the next step.
 
 ### 14. Give BB the bot's token
 
@@ -358,8 +378,6 @@ message or a screenshot.
 5. Find **Discord bot token**, near the bottom. Click in its box, paste
    (⌘ V), then click anywhere outside the box.
 
-> **[Picture D6, to come]** The Bot page's Token section *before* Reset Token
-> is pressed, showing the Reset Token button and no token.
 
 **You should see:** the **Discord bot token** box shows `[set]`. In BB, open
 **Discord intake** from the bar on the left. Within a minute, the top of the
@@ -385,11 +403,6 @@ Developer Mode is on.
 3. Right-click your own name, in the member list or on one of your messages,
    and choose **Copy User ID**. Keep it too.
 
-> **[Picture D7, to come]** Discord's User Settings → Advanced, with Developer
-> Mode turned on.
->
-> **[Picture D8, to come]** The right-click menu on a channel, with Copy
-> Channel ID at the bottom.
 
 **You should see:** two long numbers of 17 to 20 digits. These are not
 secrets.
@@ -403,7 +416,27 @@ secrets.
 **You should see:** on the **Discord intake** page, the "Owner's Discord ID not
 set" warning is gone.
 
-### 17. Add your channel
+### 17. Paste Peter's Jev key
+
+Jev reads each message and decides which kind of work it is. It uses a
+TypeSafe key that Peter lends you; usage bills to his TypeSafe account, and he
+changes the key when someone stops working with him.
+
+1. Peter sends you the key himself, privately. Do not ask for it in a shared
+   channel, and do not forward it to anyone.
+2. In BB, open Settings → **Discord Notifications**.
+3. Find **TypeSafe API key for Jev**. Click in its box, paste (⌘ V), then
+   click anywhere outside the box.
+
+The setup command never asks for this key and cannot read it. Until the key
+is in, your bot still answers, but it routes only a message that names its
+kind of work, such as `#ui-small`, and the setup command reminds you on a
+line that starts with `•`.
+
+**You should see:** the **TypeSafe API key for Jev** box shows `[set]`, and
+on the **Discord intake** page the "No TypeSafe key" warning is gone.
+
+### 18. Add your channel
 
 A channel in BB needs a BB project. If you added none in step 5, add one now:
 Settings → **Projects** → **Add a project**, and choose a folder. Any folder
@@ -427,7 +460,7 @@ works for this first test, such as a new folder named `Factory` in Documents.
 page, and at the top of the page, **Bot online as** your bot, reading 1
 channel.
 
-### 18. Add yourself to People
+### 19. Add yourself to People
 
 Your bot answers only people it knows, so add yourself.
 
@@ -444,13 +477,7 @@ Your bot answers only people it knows, so add yourself.
 
 ## Part 7. The first message
 
-### 19. Send your bot a first message
-
-Run the setup command from step 9 once more. Its last step should now be:
-
-```text
-Next: Send your bot a first message
-```
+### 20. Send your bot a first message
 
 In your Discord channel, send:
 
@@ -458,17 +485,167 @@ In your Discord channel, send:
 fix the typo on the login page #dry
 ```
 
-**You should see:** within a few seconds, your bot opens a thread under your
-message and replies in it. The reply is a dry run: it says what would happen
-and starts nothing.
+If the Jev key is not in yet (step 17), name the kind of work yourself:
 
-> **[Coming later: routing setup.]** Until the routing setup is shared from
-> the repository, the reply says: "**No route.** The bot could not read its
-> routing setup, so it cannot route this." That reply still shows your bot
-> works: it read your message in your channel and answered you. When the
-> routing setup arrives, the same message gets a reply that names the route.
+```text
+fix the typo on the login page #ui-small #dry
+```
+
+**You should see:** within a few seconds, your bot opens a thread under your
+message and replies in it. The reply is a dry run: it names the kind of work
+your message is, such as `ui-small`, and the agent seat that would take it.
+It starts nothing. When Jev is not sure, the bot asks you to pick between its
+two best guesses.
+
+Then run the setup command from step 9 once more. It should say your bot has
+read your message, and its last line should now be:
+
+```text
+This Mac is past the setup and on Part 8 of the Factory setup guide: runs on npi-manager. Start it when Peter says so.
+```
+
+From now on the command also checks what Part 8 needs, so it may show a `✗`
+about npi-manager or Codex. That is expected. Its **Next:** then starts with
+**Part 8, when Peter says so**: leave it until Peter tells you to start
+Part 8.
 
 You are set up.
+
+#### Which sign-in each kind of work needs
+
+The routing file sends each kind of work to a seat, and each seat runs on
+Claude or on Codex. Your bot only replies for now, so every route works
+before you sign in to Codex in Part 8.
+
+| Kind of work | Seat | Runs on |
+| --- | --- | --- |
+| `ui`, `ui-small` | ui-author | Claude |
+| `long-horizon` | lead | Claude |
+| `triage` | light | Claude |
+| `complex-backend` | hard-backend | Codex |
+| `review`, `chore`, `planning` | chores-reviews | Codex |
+| `ui-revamp-pair` | ui-author and hard-backend | Claude and Codex |
+
+> **[Coming next: routing that updates itself.]** Today your copy of the
+> routing file changes only when you run the setup command again. Your bot
+> picking up a newer one on its own, and Jev's kinds of work as files in the
+> repository, come next.
+
+---
+
+## Part 8. Runs on npi-manager
+
+Start this part when Peter tells you to.
+
+A run works like this. In BB, you ask for a change to npi-manager in a
+thread. Agents build it on your Mac, check it on your Mac, and open a **draft
+pull request** on GitHub. The run stops there. Peter reviews the pull request,
+marks it ready, and is the only one who merges. Before he merges, his merge
+queue checks it again from GitHub; it does not reuse your checks.
+
+Your Mac needs 16 GB of memory or more and 40 GB of free disk space. A run
+with the full database checks can take 2 to 4 hours. Keep your Mac awake,
+plugged in and online, with Docker Desktop running, until the run opens its
+draft pull request.
+
+Your Discord bot does not start runs. Start them from a BB thread.
+
+### 21. Get access to npi-manager
+
+Peter invites you to `peterkimpk1/NPI-manager`. Accept the invitation GitHub
+emails you, or accept it on the
+[npi-manager invitation page](https://github.com/peterkimpk1/NPI-manager/invitations).
+
+**You should see:**
+[github.com/peterkimpk1/NPI-manager](https://github.com/peterkimpk1/NPI-manager)
+opens in your browser instead of showing "404".
+
+### 22. Add npi-manager to BB
+
+1. In Terminal, run:
+
+   ```sh
+   gh repo clone peterkimpk1/NPI-manager ~/Projects/npi-manager
+   ```
+
+   It copies the repository into a folder named `npi-manager`, inside
+   `Projects` in your home folder. It takes a few minutes.
+2. In BB, open Settings → **Projects** → **Add a project**, and choose that
+   folder.
+
+Never put a file named `.env`, `.env.local` or anything like it into this
+folder, and never ask anyone for a database password. Runs use a database
+that lives in Docker on your Mac.
+
+**You should see:** npi-manager in BB's list of projects.
+
+### 23. Install the Codex command and sign in
+
+Every run ends with a review by Codex, OpenAI's coding agent. npi-manager
+accepts only some versions of its command; this guide uses 0.173.0.
+
+1. In Terminal, run:
+
+   ```sh
+   npm install -g @openai/codex@0.173.0
+   ```
+
+2. Then run:
+
+   ```sh
+   codex login
+   ```
+
+   It opens your browser. Sign in there with your ChatGPT account; Peter
+   tells you which account to use.
+
+**You should see:** `codex --version` prints `codex-cli 0.173.0`, and
+`codex login status` prints `Logged in using ChatGPT`. Run the setup command
+from step 9 again; its **Next:** now ends in **Check this Mac for runs**. If
+it ends in **Wait for Peter to say the machine check is ready**, the check is
+not in npi-manager yet; Peter tells you when it is.
+
+### 24. Check this Mac for runs
+
+1. In BB, choose **New thread**. Pick **npi-manager** as its project, and a
+   new worktree as the place it runs.
+2. Send:
+
+   ```text
+   Run npm run machine:preflight and tell me what it says.
+   ```
+
+The check only reads your Mac. It starts no database or browser and installs
+nothing.
+
+**You should see:** a list of checks. Each one passes, fails with what to do,
+or says **not checked** for something only a real run can test, such as the
+browser that takes screenshots. If one fails, ask the same thread to fix it
+and run the check again. A fix that needs you, such as a sign-in, says what
+to do.
+
+If the thread says npi-manager has no script named `machine:preflight`, stop
+and tell Peter. Do not ask the thread to write one.
+
+### 25. Your first run
+
+1. In BB, start a new thread in npi-manager, in a new worktree, the same way
+   as step 24.
+2. Ask for one small change in plain words. Say where it is, what is wrong
+   and what it should be, in this shape:
+   `On the <page> page, <what is wrong>. Make it <what it should be>.`
+3. Let it work, and answer in the thread if it asks you something.
+
+The thread follows npi-manager's rules for contributors: it opens the pull
+request as a draft and leaves it a draft, writes nothing to Peter's task
+list, and skips the steps that belong to Peter (his machines, his merge queue
+and deploys), saying so in the pull request.
+
+**You should see:** a draft pull request among
+[npi-manager's pull requests](https://github.com/peterkimpk1/NPI-manager/pulls),
+with the checks it ran on your Mac and its Codex review. In BB, the
+**Factory** page lists your run, started by "you". Peter takes it from
+there; GitHub does not let anyone but him merge.
 
 ---
 
@@ -497,6 +674,25 @@ You are set up.
 - **"The bb command is not installed".** Do step 6.
 - **"BB is not answering".** Open BB and wait for its window, then run the
   command again.
+- **"The setup's routing file … is missing or damaged".** Run the command
+  again. If it says the same, send Peter the lines it printed.
+- **"Kept your edited routing file".** You or someone on your Mac changed
+  `~/.config/bb-factory/registry.json`, so the command left it alone. To use
+  the repository's copy again, delete that file and run the command again.
+- **A line that starts with `•`.** A note, not a step: for example, that the
+  Jev key is not in yet (step 17). The setup goes on without it.
+- **"Your bot … cannot read its routing file".** Do what **Next:** says:
+  delete an edited routing file, or empty a **Routing registry path** you set
+  yourself, then run the command again.
+- **A `✗` about npi-manager or Codex after you are set up.** That is Part 8.
+  Its **Next:** starts with **Part 8, when Peter says so**; leave it until
+  Peter tells you to start.
+- **"npi-manager's machine check … is not in its main branch yet".** Part 8
+  waits for Peter. He tells you when the check is ready.
+- **"Your GitHub account cannot open peterkimpk1/NPI-manager yet".** That is
+  Part 8: do step 21 when Peter tells you to start it.
+- **"The Codex CLI is not installed"** or **"is not signed in".** Also Part 8:
+  do step 23 when Peter tells you to start it.
 - **Anything else with a `✗`.** Do what **Next:** says. If the same thing
   fails twice, send Peter the lines the command printed. They never contain a
   password or token.
@@ -512,7 +708,7 @@ Open **Discord intake** in BB and read the line at the top of the page.
 | **Bot stopped: Discord rejected the bot token** | The token is wrong or was reset. Do step 14 again with a new token. |
 | **Bot stopped: The bot token is not in the shape Discord issues** | Something other than the token was pasted. Do step 14 again. |
 | **Intake paused** | In Settings → **Discord Notifications**, turn off **Pause Discord intake**. |
-| **Bot online as …, reads 0 channels** | Do step 17. |
+| **Bot online as …, reads 0 channels** | Do step 18. |
 | **Bot online as …, reads 1 channel**, but no reply | See below. |
 
 If the bot is online but does not reply to you:
@@ -523,11 +719,13 @@ If the bot is online but does not reply to you:
   and that you are on the **People** tab.
 - Send a new message. The bot does not read edited messages, Discord replies,
   forwards or quotes, or anything sent while intake was paused.
-- If the bot never shows up in your server, do step 13 again.
-- If the bot is in your server but cannot reply, the channel may block it.
-  In Discord, open the channel's settings → **Permissions**, and let your
-  bot View Channel, Send Messages, Create Public Threads, Send Messages in
-  Threads and Read Message History.
+- If the bot never shows up in your server's member list, the invite left
+  out the **bot** scope. Do step 13 again and tick **bot** under **Scopes**.
+- If the bot is in your server but not in your channel's member list, or
+  cannot reply there, the channel blocks it. This is usual for a private
+  channel. Do step 13, part 7: add the bot under **Edit Channel** →
+  **Permissions** → **Add members or roles**, and allow the eight
+  permissions.
 
 ---
 
@@ -541,15 +739,18 @@ yet:
 - It writes a starting setting only while that setting still has the
   plugin's own default. A setting you changed stays as you set it, and the
   command says it kept it.
-- It never touches your tokens. It cannot read them.
+- It updates your routing file when the repository has a newer one, unless
+  you edited yours. Then it keeps yours and says so in one line; it never
+  overwrites your copy without telling you.
+- It never touches your tokens or the Jev key. It cannot read them.
 
 ---
 
 ## What is yours and what is shared
 
-- **Yours:** your BB, its settings, your Claude account, your Discord bot and
-  its token, your channels and your People list. Peter cannot see them, and
-  you cannot see his.
+- **Yours:** your BB, its settings, your Claude and Codex sign-ins, your
+  Discord bot and its token, your channels and your People list. Peter cannot
+  see them, and you cannot see his.
 - **Your bot reads only your channels**: the ones on your Discord intake page.
   Peter's bot reads only his.
 - **In a shared channel**, if you and Peter ever add the same Discord channel,
@@ -557,6 +758,12 @@ yet:
   **People without a record** on a channel is **Stay silent** by default.
 - **Shared:** the GitHub repositories and their pull requests. Your work
   reaches the Factory as a pull request, and only Peter merges.
+- **Shared from the repository:** the routing file. Everyone starts from the
+  same one, and the setup command keeps your copy up to date unless you
+  edited it.
+- **Lent by Peter:** the Jev key. Jev's usage bills to his TypeSafe account,
+  and he changes the key when someone stops working with him. Keep it in BB
+  only.
 
 > **[Coming later: the Learning seed.]** The bot's Learning tab starts empty
 > in your BB. A shared starting set of labelled examples is coming.
@@ -564,10 +771,7 @@ yet:
 > **[Coming later: run cards that name their owner.]** On the Factory's Runs
 > page, the runs you start read "you". Cards that name whose run it is, once
 > runs from several people appear together, are coming.
->
-> **[Coming later: checks and screenshots on your Mac.]** This guide does not
-> set up a project's own checks, tests or screenshots on your Mac, or the
-> Node.js version a project may ask for. That is a separate guide.
+
 
 ---
 
@@ -575,15 +779,17 @@ yet:
 
 ### Pictures to take
 
-Take these while you create your own bot. Never show a token: take D6 before
-you press Reset Token, and crop out email addresses and private server names.
+The guide's Discord steps are text only for now (Peter, 2026-12-03). A
+picture can go beside its step later. Take these while you create your own
+bot. Never show a token: take D6 before you press Reset Token, and crop out
+email addresses and private server names.
 
 | Slot | Step | The picture |
 | --- | --- | --- |
 | D1 | 11 | "Create an application" box, name typed, terms ticked |
 | D2 | 12 | Bot → Privileged Gateway Intents, only Message Content Intent on, Save Changes bar showing |
 | D3 | 13 | OAuth2 → OAuth2 URL Generator, only "bot" ticked in Scopes |
-| D4 | 13 | Bot Permissions with the five boxes ticked, Generated URL below |
+| D4 | 13 | Bot Permissions with the eight boxes ticked, Generated URL below |
 | D5 | 13 | Discord's "Add to server" page, a server chosen, before Authorize |
 | D6 | 14 | Bot → Token section before Reset Token is pressed (no token visible) |
 | D7 | 15 | Discord User Settings → Advanced, Developer Mode on |
@@ -596,15 +802,33 @@ is the `stack` list in `setup/defaults.json`: the macOS floor, the apps and the
 commands, each with how it is installed. The setup command checks it first and
 stops a Mac outside it. Change the list there, and this section of the guide
 with it. It holds the tools on your MacBook that npi-manager's own scripts
-call. It leaves out Codex (a separate paid account), Vercel (deploys, which
-only you run), and ffmpeg and bun, which few scripts call. Add any of them to
-the list if collaborators need them.
+call. It leaves out Vercel (deploys, which only you run), and ffmpeg and bun,
+which few scripts call. Add any of them to the list if collaborators need
+them.
+
+Codex is not in the stack: the setup does not need it. Part 8 installs the
+Codex CLI at the version in `project.codex` of `setup/defaults.json`, which
+is 0.173.0, the newest that npi-manager's review admits on main as of
+2026-12-03 (`CODEX_REVIEW_CLI_VERSIONS` in
+`scripts/dev/lib/codex-review-rollout.mjs`: 0.171.0, 0.172.0 and 0.173.0).
+When the review admits a newer one, change `project.codex` and step 23
+together. Who pays for each collaborator's ChatGPT account is yours to tell
+them; the guide names no plan or price.
+
+### The routing file
+
+`setup/registry.json` is the routing registry you approved on NM-3409, byte
+for byte the copy on the mini (sha256 `b7769ce3433b66ce…`). The setup copies
+it to `~/.config/bb-factory/registry.json` and sets Discord Notifications'
+`registryPath` to it. A `.sha256` file beside the copy records what the
+setup wrote last, so a later run updates a copy nobody changed and keeps one
+the person edited. To change everyone's routing, change this file. The bot
+reloading it on a pull, and Jev's work types as files, are the next slice.
 
 ### Placeholders in this guide
 
 | Placeholder | Where | Waiting on |
 | --- | --- | --- |
-| Routing setup | Step 19 | Repository-backed configuration, which includes the routing registry the bot reads |
 | Learning seed | What is yours and what is shared | The Learning seed |
 | Run cards that name their owner | What is yours and what is shared | Run cards that name their owner |
-| Checks and screenshots on a collaborator's Mac | What is yours and what is shared | NM-3475, waiting on NM-3478 |
+| Part 8's machine check (`npm run machine:preflight`) | Step 24 | npi-manager #3974 (NM-3475), being brought up to date and requalified under NM-3515 |

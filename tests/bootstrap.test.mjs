@@ -9,10 +9,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { atLeast, gitSource, parseDefaults, redact, setup } from "../setup/bootstrap.mjs";
+import { atLeast, githubRepository, gitSource, parseDefaults, redact, setup } from "../setup/bootstrap.mjs";
 
 const DEFAULTS_JSON = JSON.parse(readFileSync(new URL("../setup/defaults.json", import.meta.url), "utf8"));
 const DEFAULTS = parseDefaults(DEFAULTS_JSON);
+const ROUTING = readFileSync(new URL("../setup/registry.json", import.meta.url), "utf8");
+const HOME = "/Users/alice";
+const ROUTING_PATH = `${HOME}/.config/bb-factory/registry.json`;
 const FACTORY = "peterkimpk1/bb-plugin-factory";
 const DISCORD = "peterkimpk1/bb-plugin-discord-notifications";
 const SECRET_KEYS = ["discordBotToken", "webhookUrl", "typesafeApiKey", "channelWebhooks"];
@@ -28,6 +31,7 @@ const SCHEMAS = {
     enabled: { type: "boolean", label: "Send Discord notifications", default: true },
     notifyStops: { type: "boolean", label: "Notify when a thread completes or stops", default: true },
     learningMode: { type: "select", label: "Learning", options: ["off", "propose", "apply"], default: "propose" },
+    registryPath: { type: "string", label: "Routing registry path", default: "" },
     typesafeApiKey: { type: "string", label: "TypeSafe API key for Jev", secret: true },
     discordBotToken: { type: "string", label: "Discord bot token", secret: true },
   },
@@ -62,8 +66,17 @@ function newWorld(changes = {}) {
     updates: new Map(),
     updateFails: new Map(),
     claude: { status: "ok", accountEmail: "alice@example.com", planLabel: "Max" },
+    // The Codex CLI: null when it is not installed.
+    codex: { version: "0.173.0", signedIn: true },
     bot: { state: "off", reason: "No bot token is set", user: null, channels: 0 },
     registry: "Set registryPath to the routing registry.json",
+    jevConfigured: true,
+    messages: 0,
+    // The person's files: path → text.
+    files: new Map(),
+    projects: [],
+    // Whether npi-manager's main branch has the machine check script.
+    machineCheckOnMain: true,
     calls: [],
     ...changes,
   };
@@ -82,6 +95,11 @@ function fakeRun(world) {
     if (command === "sysctl") return world.mac?.arm64 ? ok("1\n") : fail("sysctl: unknown oid 'hw.optional.arm64'");
     if (line === "--version" && world.missingCommands.has(command)) return missing;
     if (line === "--version" && command === "node") return ok(`v${world.nodeVersion}\n`);
+    if (command === "codex") {
+      if (world.codex === null) return missing;
+      if (line === "--version") return ok(`codex-cli ${world.codex.version}\n`);
+      if (line === "login status") return world.codex.signedIn ? ok("Logged in using ChatGPT\n") : fail("Not logged in");
+    }
     if (line === "--version" && STACK_ONLY.includes(command)) return ok(`${command} 1.0.0\n`);
     if (command === "bb") {
       if (!world.bbCli) return { missing: true, code: null, stdout: "", stderr: "" };
@@ -131,16 +149,22 @@ function fakeRun(world) {
       }
       if (line === "settings usage --refresh --json") return json({ codex: { status: "unauthenticated" }, "claude-code": world.claude });
       if (line === "discord-notifications status --json") {
-        return json({ enabled: true, configured: false, intake: { bot: world.bot, channels: world.bot.channels, registry: world.registry } });
+        return json({ enabled: true, configured: false, intake: { bot: world.bot, channels: world.bot.channels, registry: world.registry, jevConfigured: world.jevConfigured, messages: world.messages } });
       }
+      if (line === "project list --json") return json(world.projects);
     }
     if (command === "gh") {
       if (!world.gh) return { missing: true, code: null, stdout: "", stderr: "" };
       if (line === "--version") return ok("gh version 2.100.0 (2026-09-03)\n");
       if (line === "auth status --hostname github.com") return world.ghSignedIn ? ok() : fail("You are not logged into any GitHub hosts. To log in, run: gh auth login");
       if (line === "api user --jq .login") return ok(`${world.login}\n`);
+      if (line === "api -H Accept: application/vnd.github.raw repos/peterkimpk1/NPI-manager/contents/package.json") {
+        if (!world.readable.has("peterkimpk1/NPI-manager")) return fail("gh: Not Found (HTTP 404)");
+        return json({ name: "npi-manager", scripts: { "machine:status": "node scripts/dev/machine.mjs status", ...(world.machineCheckOnMain ? { "machine:preflight": "node scripts/dev/machine-preflight.mjs" } : {}) } });
+      }
       if (args[0] === "api" && args[1].startsWith("repos/")) {
         const repository = args[1].slice("repos/".length);
+        if (world.githubDown) return fail("error connecting to api.github.com");
         return world.readable.has(repository) ? ok(`${repository}\n`) : fail("gh: Not Found (HTTP 404)");
       }
       if (line === "auth setup-git --hostname github.com") {
@@ -156,9 +180,18 @@ function fakeRun(world) {
   };
 }
 
-function runSetup(world, defaults = DEFAULTS) {
+/** The person's home folder, held in the world so a second run sees what the first wrote. */
+function fakeDisk(world) {
+  return {
+    home: HOME,
+    read: (path) => world.files.get(path) ?? null,
+    write: (path, text) => void world.files.set(path, text),
+  };
+}
+
+function runSetup(world, defaults = DEFAULTS, routingText = ROUTING) {
   const lines = [];
-  const code = setup({ defaults, run: fakeRun(world), exists: existsIn(world), print: (line) => lines.push(line) });
+  const code = setup({ defaults, routingText, disk: fakeDisk(world), run: fakeRun(world), exists: existsIn(world), print: (line) => lines.push(line) });
   const output = lines.join("\n");
   const next = lines.filter((line) => line.startsWith("Next: "));
   assert.equal(next.length, 1, `exactly one next step:\n${output}`);
@@ -181,8 +214,12 @@ test("a first run on a new BB installs both plugins from GitHub, writes the repo
       ["git:https://github.com/peterkimpk1/bb-plugin-discord-notifications.git@main", "--yes", "--json"],
     ],
   );
-  // windowDays and learningMode already equal the plugin defaults; only notifyStops differs.
-  assert.deepEqual(writes(first.calls).map((call) => call.slice(3)), [["discord-notifications", "set", "notifyStops", "false"]]);
+  // windowDays and learningMode already equal the plugin defaults; notifyStops differs, and registryPath points at the copied routing file.
+  assert.deepEqual(writes(first.calls).map((call) => call.slice(3)), [
+    ["discord-notifications", "set", "notifyStops", "false"],
+    ["discord-notifications", "set", "registryPath", ROUTING_PATH],
+  ]);
+  assert.equal(world.files.get(ROUTING_PATH), ROUTING, "the routing file is copied byte for byte");
   assert.equal(world.values["discord-notifications"].notifyStops, false);
   assert.ok(first.calls.some((call) => call.join(" ") === "gh auth setup-git --hostname github.com"), "git learns to use the gh sign-in");
   assert.match(first.output, /^✓ This Mac is on the Factory's stack: macOS 26\.5\.2 on Apple silicon, Node\.js 25\.2\.0, and all 12 apps and commands\.\n✓ BB 0\.50\.1 is running\./m);
@@ -190,6 +227,8 @@ test("a first run on a new BB installs both plugins from GitHub, writes the repo
   assert.match(first.output, /✓ Factory installed\./);
   assert.match(first.output, /✓ Discord Notifications installed\./);
   assert.match(first.output, /✓ Claude Code is signed in as alice@example\.com \(Max\)\./);
+  assert.match(first.output, /✓ Routing file copied to ~\/\.config\/bb-factory\/registry\.json \(routing v1, 5 seats\)\./);
+  assert.match(first.output, /\nThis Mac is on the setup, Parts 1 to 7 of the Factory setup guide\. Part 8, runs on npi-manager, comes after it\.$/);
   assert.equal(first.next, "Next: Create your own Discord bot and give BB its token");
   assert.match(first.output, /Paste the token only into BB: Settings → Discord Notifications → Discord bot token\./);
 });
@@ -205,7 +244,8 @@ test("a second run installs nothing, writes nothing, and names the same next ste
   assert.ok(!second.calls.some((call) => call.join(" ").startsWith("gh auth setup-git")), "git already uses the sign-in");
   assert.match(second.output, /✓ Factory was already installed\./);
   assert.match(second.output, /✓ Discord Notifications was already installed\./);
-  assert.match(second.output, /✓ Discord Notifications settings: 2 settings already as the repository sets them\./);
+  assert.match(second.output, /✓ Discord Notifications settings: 3 settings already as the repository sets them\./);
+  assert.match(second.output, /✓ Routing file is up to date \(routing v1, 5 seats\)\./);
   assert.equal(second.next, first.next);
 });
 
@@ -243,7 +283,7 @@ test("when BB cannot check for updates, an installed plugin is still reported as
   runSetup(world);
   const run = fakeRun(world);
   const lines = [];
-  setup({ defaults: DEFAULTS, run: (command, args, options) => (args.join(" ") === "plugin outdated --json" ? fail("bb did not respond") : run(command, args, options)), exists: existsIn(world), print: (line) => lines.push(line) });
+  setup({ defaults: DEFAULTS, routingText: ROUTING, disk: fakeDisk(world), run: (command, args, options) => (args.join(" ") === "plugin outdated --json" ? fail("bb did not respond") : run(command, args, options)), exists: existsIn(world), print: (line) => lines.push(line) });
   assert.match(lines.join("\n"), /✓ Factory was already installed\. BB could not check it for updates this time\./);
   assert.deepEqual(updates(world.calls.splice(0)), []);
 });
@@ -293,6 +333,8 @@ test("a Mac missing parts of the stack is told every missing part and the Homebr
     "  Open Docker Desktop once and accept its terms. That adds the docker command.",
     "  “What you need before you start” in the Factory setup guide lists the whole stack.",
     "  Then run the setup command again.",
+    "",
+    "This Mac is on the setup, Parts 1 to 7 of the Factory setup guide. Part 8, runs on npi-manager, comes after it.",
   ]);
   assert.ok(!result.calls.some((call) => call[0] === "bb"), "BB is not asked until the Mac is on the stack");
 });
@@ -364,7 +406,7 @@ test("git that still cannot use the GitHub sign-in after gh auth setup-git stops
     return run(command, args, options);
   };
   const lines = [];
-  const code = setup({ defaults: DEFAULTS, run: stubborn, exists: existsIn(world), print: (line) => lines.push(line) });
+  const code = setup({ defaults: DEFAULTS, routingText: ROUTING, disk: fakeDisk(world), run: stubborn, exists: existsIn(world), print: (line) => lines.push(line) });
   assert.equal(code, 1);
   assert.match(lines.join("\n"), /✗ Git cannot download peterkimpk1\/bb-plugin-factory \(main\) and peterkimpk1\/bb-plugin-discord-notifications \(main\)\./);
   assert.ok(lines.includes("Next: Let git use your GitHub sign-in"));
@@ -410,17 +452,146 @@ test("the Discord bot's state picks the step after the token: the channel, then 
   assert.equal(noChannel.next, "Next: Add your Discord channel in BB");
   assert.match(noChannel.output, /✗ Your bot alice-factory is connected but reads no channel yet\./);
 
-  const ready = runSetup(newWorld({ bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
+  const ready = runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
   assert.equal(ready.next, "Next: Send your bot a first message");
   assert.match(ready.output, /✓ Your bot alice-factory is connected and reads 1 channel\./);
-  assert.match(ready.output, /the reply says “No route”/);
+  assert.match(ready.output, /send: fix the typo on the login page #dry\n/);
 
-  const routed = runSetup(newWorld({ registry: "v3 with 6 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
-  assert.doesNotMatch(routed.output, /No route/);
+  // A bot that cannot read its routing file answers "No route" and records nothing, so it is a step, not a loop.
+  const unrouted = runSetup(newWorld({ registry: "Routing registry: ENOENT: no such file", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
+  assert.match(unrouted.output, /✗ Your bot alice-factory cannot read its routing file: Routing registry: ENOENT: no such file\./);
+  assert.equal(unrouted.next, "Next: Fix the routing file");
+  assert.match(unrouted.output, /If you edited ~\/\.config\/bb-factory\/registry\.json, delete it\./);
 
   const intent = runSetup(newWorld({ bot: { state: "stopped", reason: "The Message Content intent is not enabled for this bot in the Discord developer portal (close 4014)", user: null, channels: 1 } }));
   assert.equal(intent.next, "Next: Fix your Discord bot");
   assert.match(intent.output, /Message Content intent is not enabled/);
+});
+
+test("the routing file: a later run updates a copy nobody changed, keeps one the person edited, and says which", () => {
+  const world = newWorld();
+  runSetup(world);
+  const newer = ROUTING.replace('"version": 1', '"version": 2');
+
+  const updated = runSetup(world, DEFAULTS, newer);
+  assert.match(updated.output, /✓ Routing file updated to the repository's \(routing v2, 5 seats\)\./);
+  assert.equal(world.files.get(ROUTING_PATH), newer);
+
+  const edited = newer.replace('"effortFloor": "high"', '"effortFloor": "xhigh"');
+  world.files.set(ROUTING_PATH, edited);
+  const kept = runSetup(world, DEFAULTS, newer.replace('"version": 2', '"version": 3'));
+  assert.match(kept.output, /✓ Kept your edited routing file at ~\/\.config\/bb-factory\/registry\.json; the repository's \(routing v3, 5 seats\) is different\. To use the repository's, delete yours and run the setup again\./);
+  assert.equal(world.files.get(ROUTING_PATH), edited, "never overwritten silently");
+  assert.deepEqual(writes(kept.calls), []);
+});
+
+test("a copy that already matches is left alone, and a routing path the person chose is kept", () => {
+  const world = newWorld();
+  world.files.set(ROUTING_PATH, ROUTING);
+  world.values["discord-notifications"].registryPath = "/Users/alice/routing/mine.json";
+  const result = runSetup(world);
+  assert.match(result.output, /✓ Routing file is up to date \(routing v1, 5 seats\)\./);
+  assert.match(result.output, /kept your registryPath \(yours: "\/Users\/alice\/routing\/mine\.json"; the repository's: "\/Users\/alice\/\.config\/bb-factory\/registry\.json"\)/);
+  assert.equal(world.values["discord-notifications"].registryPath, "/Users/alice/routing/mine.json");
+});
+
+test("without the routing file the setup says so, sets no routing path, and still checks the rest", () => {
+  const world = newWorld();
+  const result = runSetup(world, DEFAULTS, null);
+  assert.match(result.output, /✗ The setup's routing file \(setup\/registry\.json\) is missing or damaged\./);
+  assert.ok(!writes(result.calls).some((call) => call[5] === "registryPath"));
+  assert.equal(world.files.size, 0);
+  assert.match(result.output, /✓ Claude Code is signed in/);
+  assert.equal(result.next, "Next: Run the setup command again");
+});
+
+test("a missing Jev key is a note with where to paste Peter's key, never a step that holds the person up", () => {
+  const world = newWorld({ jevConfigured: false, registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } });
+  const result = runSetup(world);
+  assert.match(result.output, /\n• The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small\. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev\.\n/);
+  assert.equal(result.next, "Next: Send your bot a first message");
+  assert.match(result.output, /send: fix the typo on the login page #ui-small #dry\n/, "without Jev the first message names its kind of work");
+  assert.doesNotMatch(runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })).output, /Jev key/);
+});
+
+const answered = (changes = {}) => newWorld({ registry: "v1 with 5 seats", messages: 2, bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 }, ...changes });
+const NPI = { name: "npi-manager", gitRemoteUrl: "https://github.com/peterkimpk1/NPI-manager.git" };
+
+test("once the bot has answered, the setup is done and the next steps are Part 8's: access, the project, Codex, the machine check", () => {
+  const noAccess = runSetup(answered());
+  assert.match(noAccess.output, /✓ Your bot alice-factory is connected and reads 1 channel, and has read 2 messages there\./);
+  assert.match(noAccess.output, /✗ Your GitHub account cannot open peterkimpk1\/NPI-manager yet\./);
+  assert.equal(noAccess.next, "Next: Part 8, when Peter says so: Ask Peter for access to npi-manager");
+  assert.match(noAccess.output, /\nThis Mac is past the setup and on Part 8 of the Factory setup guide: runs on npi-manager\. Start it when Peter says so\.$/);
+
+  const readable = new Set([FACTORY, DISCORD, "peterkimpk1/NPI-manager"]);
+  const noProject = runSetup(answered({ readable }));
+  assert.equal(noProject.next, "Next: Part 8, when Peter says so: Add npi-manager to BB");
+  assert.match(noProject.output, /In Terminal, run: gh repo clone peterkimpk1\/NPI-manager ~\/Projects\/npi-manager\n  In BB, open Settings → Projects → Add a project/);
+
+  const noCodex = runSetup(answered({ readable, projects: [NPI], codex: null }));
+  assert.match(noCodex.output, /✓ You can open peterkimpk1\/NPI-manager, and npi-manager is a project in your BB\./);
+  assert.equal(noCodex.next, "Next: Part 8, when Peter says so: Install the Codex CLI and sign in");
+  assert.match(noCodex.output, /\n  In Terminal, run: npm install -g @openai\/codex@0\.173\.0\n  In Terminal, run: codex login\n/);
+
+  const signedOut = runSetup(answered({ readable, projects: [NPI], codex: { version: "0.173.0", signedIn: false } }));
+  assert.equal(signedOut.next, "Next: Part 8, when Peter says so: Sign in to Codex");
+  assert.doesNotMatch(signedOut.output, /npm install/);
+
+  const ready = runSetup(answered({ readable, projects: [{ ...NPI, name: "NPI" }] }));
+  assert.match(ready.output, /✓ Codex CLI 0\.173\.0 is signed in\./);
+  assert.match(ready.output, /✓ npi-manager's machine check \(npm run machine:preflight\) is ready\./);
+  assert.equal(ready.next, "Next: Part 8, when Peter says so: Check this Mac for runs");
+  assert.match(ready.output, /In BB, start a new thread in NPI, in a new worktree, and send: Run npm run machine:preflight and tell me what it says\./);
+
+  const other = runSetup(answered({ readable, projects: [NPI], codex: { version: "0.172.0", signedIn: true } }));
+  assert.match(other.output, /• This setup was written for Codex CLI 0\.173\.0\. The machine check says whether npi-manager accepts 0\.172\.0/);
+  assert.equal(other.next, "Next: Part 8, when Peter says so: Check this Mac for runs");
+
+  // Until the machine check is on npi-manager's main branch, Part 8 waits for Peter instead of sending the person to a script that is not there.
+  const early = runSetup(answered({ readable, projects: [NPI], machineCheckOnMain: false }));
+  assert.match(early.output, /✗ npi-manager's machine check \(npm run machine:preflight\) is not in its main branch yet\./);
+  assert.equal(early.next, "Next: Part 8, when Peter says so: Wait for Peter to say the machine check is ready");
+  assert.doesNotMatch(early.output, /send: Run npm run machine:preflight/);
+});
+
+test("a Codex CLI that prints no version is named in one line, never its raw output", () => {
+  const world = answered({ readable: new Set([FACTORY, DISCORD, "peterkimpk1/NPI-manager"]), projects: [NPI], codex: { version: "dev build\nline two", signedIn: true } });
+  const result = runSetup(world);
+  assert.match(result.output, /✓ Codex CLI codex-cli dev build is signed in\./);
+  assert.doesNotMatch(result.output, /line two/);
+});
+
+test("Part 8 waits for the setup: nothing about npi-manager is asked while a setup step is open", () => {
+  for (const world of [answered({ claude: { status: "unauthenticated" } }), newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })]) {
+    const result = runSetup(world);
+    assert.ok(!result.calls.some((call) => call.join(" ").includes("NPI-manager") || call[0] === "codex" || call.join(" ") === "bb project list --json"), result.output);
+    assert.match(result.output, /This Mac is on the setup, Parts 1 to 7/);
+  }
+});
+
+test("a project's GitHub remote is recognised however it is written", () => {
+  for (const url of ["https://github.com/peterkimpk1/NPI-manager.git", "git@github.com:peterkimpk1/NPI-manager.git", "https://github.com/PeterKimPK1/npi-manager/", "ssh://git@github.com/peterkimpk1/NPI-manager"]) {
+    assert.equal(githubRepository(url), "peterkimpk1/npi-manager", url);
+  }
+  assert.equal(githubRepository("https://gitlab.com/peterkimpk1/NPI-manager.git"), null);
+  assert.equal(githubRepository(null), null);
+});
+
+test("the defaults' routing file and project are checked when read", () => {
+  assert.deepEqual(DEFAULTS.routing, { file: "registry.json", installTo: ".config/bb-factory/registry.json", plugin: "discord-notifications", setting: "registryPath" });
+  for (const [change, error] of [
+    [{ installTo: "../elsewhere/registry.json" }, /routing\.installTo must be a path under the home folder/],
+    [{ installTo: "/etc/registry.json" }, /routing\.installTo must be a path under the home folder/],
+    [{ file: "../server.ts" }, /routing\.file must be a \.json file name in setup\//],
+    [{ plugin: "trail" }, /routing\.plugin must be one of the plugins/],
+    [{ setting: "typesafeApiKey" }, /routing\.setting must name a plain setting/],
+  ]) {
+    assert.throws(() => parseDefaults({ ...DEFAULTS_JSON, routing: { ...DEFAULTS_JSON.routing, ...change } }), error);
+  }
+  assert.throws(() => parseDefaults({ ...DEFAULTS_JSON, project: { ...DEFAULTS_JSON.project, codex: "latest" } }), /project\.codex must be the Codex CLI version/);
+  const registry = JSON.parse(ROUTING);
+  assert.ok(Object.keys(registry.seats).length > 0 && registry.work !== undefined, "the routing file is a routing registry");
 });
 
 test("it never passes a secret setting to BB and never prints a credential", () => {
