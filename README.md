@@ -39,15 +39,21 @@ the command formats.
 
 [`docs/collaborator-setup.md`](docs/collaborator-setup.md) takes a person from
 a new Mac to their own BB with the Factory, the Discord Notifications plugin
-and their own Discord bot. Its one setup command is
+and their own Discord bot (Parts 1 to 7), then readies the Mac for runs on
+npi-manager that end at a draft pull request (Part 8). Its one setup command is
 [`setup/bootstrap.sh`](setup/bootstrap.sh). It first checks that the Mac is
 on the one supported stack (the `stack` list in `setup/defaults.json`: Apple
 silicon, macOS 14 or newer, Docker Desktop, Chrome, BB and Peter's command
 line tools) and stops, naming what is missing, when it is not. Then it checks
-BB, GitHub and the Claude login, installs or updates both plugins from GitHub, writes the
+BB, GitHub and the Claude login, installs or updates both plugins from GitHub,
+copies the routing file [`setup/registry.json`](setup/registry.json) to
+`~/.config/bb-factory/` (keeping a copy the person edited), writes the
 settings in [`setup/defaults.json`](setup/defaults.json) through
-`bb plugin config`, and prints the one next step. It never reads or writes a
-secret, and running it again only does what is not done yet.
+`bb plugin config`, and checks the Discord bot. Once the bot has answered, it
+checks what runs need: access to npi-manager, the project in BB, and the
+Codex CLI signed in. It prints the one next step and, last, which part of the
+guide the Mac is on. It never reads or writes a secret, and running it again
+only does what is not done yet.
 
 ## Layout
 
@@ -64,7 +70,7 @@ secret, and running it again only does what is not done yet.
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |
-| `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`) and the settings it writes (`defaults.json`) |
+| `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`), the settings it writes (`defaults.json`) and the routing file it copies (`registry.json`) |
 | `docs/` | The setup guide for a collaborator's own BB |
 | `tests/` | `node:test` suites: run index, timeline, server on the SDK fake host |
 

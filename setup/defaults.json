@@ -92,5 +92,17 @@
         "learningMode": "propose"
       }
     }
-  ]
+  ],
+  "routing": {
+    "file": "registry.json",
+    "installTo": ".config/bb-factory/registry.json",
+    "plugin": "discord-notifications",
+    "setting": "registryPath"
+  },
+  "project": {
+    "name": "npi-manager",
+    "repository": "peterkimpk1/NPI-manager",
+    "preflight": "npm run machine:preflight",
+    "codex": "0.173.0"
+  }
 }
