@@ -816,6 +816,15 @@ function printComparison(beforeFile, afterFile) {
     const met = (row.target === null ? "" : row.under && !row.jumps ? "yes" : "no") + jumps;
     console.log(`| ${row.combo} | ${fmt(row.target)} | ${old ? `${fmt(old.p50)} / ${fmt(old.p95)}` : "-"} | ${fmt(row.p50)} / ${fmt(row.p95)} | ${change} | ${met} |`);
   }
+  // The loop's stall measure: across the targeted combinations still over target before,
+  // the geometric mean of after/before p95 (a live p95 of 0 counts as 1 ms).
+  const ratios = now
+    .filter((row) => row.target !== null && was.get(row.combo) && !was.get(row.combo).under && Number.isFinite(row.p95) && Number.isFinite(was.get(row.combo).p95))
+    .map((row) => Math.max(row.p95, 1) / Math.max(was.get(row.combo).p95, 1));
+  if (ratios.length > 0) {
+    const mean = Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length);
+    console.log(`\nOver-target combinations before: ${ratios.length}. Geometric mean p95 change: ${Math.round((mean - 1) * 1000) / 10}%. Met after: ${now.filter((row) => row.under === true).length} of ${now.filter((row) => row.target !== null).length} targeted.`);
+  }
 }
 
 async function main() {
