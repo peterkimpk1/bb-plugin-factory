@@ -9,7 +9,7 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { latestBlockedNote } = await import("../src/blocked.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, summarize } = await import("../src/view.ts");
-const { coordinatorLine, listOrder, scopeRuns, statusCounts, statusLine } = await import("../src/ui/glance.ts");
+const { ANY_SCOPE, coordinatorLine, listOrder, scopeOptions, scopeRuns, seatLine, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
 
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -92,7 +92,7 @@ test("a coordinator is excluded from the Running count", () => {
   const runs = listRuns(index);
   const coordinator = runs.find((run) => run.rootId === "thr_queue");
   assert.equal(coordinator.workItems, 8, "the queue is a standing coordinator");
-  const counted = scopeRuns(runs, false);
+  const counted = scopeRuns(runs, ANY_SCOPE);
   assert.ok(!counted.some((run) => run.rootId === "thr_queue"), "the coordinator is not a run in the list");
   assert.equal(statusCounts(counted).get("running"), 2, "the lone run and the working item, not the coordinator");
 });
@@ -111,4 +111,69 @@ test("the status line of a run that needs Peter says so first", () => {
   const items = [{ status: "waiting" }, { status: "waiting" }, { status: "running" }, ...Array(8).fill({ status: "failed" }), { status: "blocked" }, { status: "complete" }];
   assert.equal(coordinatorLine(items, 81), "2 need you · 1 working · 8 failed · 1 blocked · 81 work items");
   assert.equal(coordinatorLine([{ status: "failed" }, { status: "complete" }], 5), "Nothing working · 1 failed · 5 work items");
+});
+
+test("a run names its seats, its outcome and its review rounds", () => {
+  resetSeq();
+  const pr = (state) => ({ number: 41, url: "https://github.com/o/r/pull/41", title: "Fix ingest", state, inMergeQueue: false });
+  const turns = (model, reasoning) => [raw.request(T0, { execution: { model, reasoningLevel: reasoning } }), raw.started(T0), raw.completed(T0 + 10 * MIN)];
+  const lead = thread("thr_root", { title: "Fix ingest (NM-41)" });
+  const build = thread("thr_build", { parentId: "thr_root", title: "Build the fix" });
+  const review = thread("thr_review", { parentId: "thr_root", title: "Review PR #41" });
+  const again = thread("thr_review2", { parentId: "thr_root", title: "Review PR #41 again" });
+  const idle = thread("thr_idle", { parentId: "thr_root", title: "Never started" });
+  const activities = new Map([
+    ["thr_root", turns("claude-opus-5-5", "xhigh")],
+    ["thr_build", turns("claude-opus-5-5", "xhigh")],
+    ["thr_review", turns("gpt-5.6", "high")],
+    ["thr_review2", turns("claude-opus-5-5", "xhigh")],
+  ].map(([id, events]) => [id, deriveActivity(id, events.map((event) => slimEvent(event, { hasParent: id !== "thr_root" })).filter(Boolean), id === "thr_root")]));
+  const threads = [lead, build, review, again, idle];
+  const run = (state, now = T0 + 10 * HOUR) => {
+    const prs = new Map([["env_thr_root", pr(state)]]);
+    return summarize(buildIndex(snapshot({ now, threads, activities, prs })), "thr_root");
+  };
+
+  const merged = run("merged");
+  assert.equal(merged.outcome, "merged");
+  assert.equal(merged.reviewRounds, 2, "two agents worked in Review");
+  assert.deepEqual(merged.seats, [
+    { model: "claude-opus-5-5", reasoning: "xhigh", agents: 3 },
+    { model: "gpt-5.6", reasoning: "high", agents: 1 },
+  ], "the agent with no turn has no seat");
+  assert.equal(merged.statusReason, "PR #41 merged after 2 review rounds");
+  assert.equal(seatLine(merged), "5 agents · Opus 5.5 xhigh ×3, GPT-5.6 high");
+
+  assert.equal(run("closed").outcome, "closed");
+  const open = run("open");
+  assert.equal(open.outcome, "ended", "stopped with its pull request open, but not for a week");
+  assert.equal(open.statusReason, "PR #41 open, nothing working");
+  const left = run("open", T0 + 8 * DAY);
+  assert.equal(left.outcome, "abandoned");
+  assert.equal(statusLine(left, T0 + 8 * DAY), "PR #41 left open · idle 7d 23h");
+
+  const working = summarize(buildIndex(snapshot({ threads: [lead, { ...build, status: "active" }], activities, prs: new Map([["env_thr_root", pr("open")]]) })), "thr_root");
+  assert.equal(working.outcome, null, "a run in flight has no outcome yet");
+});
+
+test("the list filters by who started the work and the machine it runs on", () => {
+  const run = (rootId, starter, hostLabel, partOf = null) => ({ rootId, starter: { kind: starter === "Peter" ? "peter" : "automation", label: starter }, hostLabel, partOf, workItems: null });
+  const queue = { ...run("thr_queue", "Peter", "Mac mini"), workItems: 2 };
+  const runs = [
+    queue,
+    run("thr_item", "Merge queue", "Mac mini", { rootId: "thr_queue", title: "Merge queue" }),
+    run("thr_nightly", "Nightly sweep", "Mac mini"),
+    run("thr_mine", "Peter", "MacBook Pro"),
+    run("thr_nowhere", "Peter", null),
+  ];
+  const coordinators = coordinatorsIn(runs);
+  assert.equal(personOf(runs[1], coordinators), "Peter", "a work item is from whoever started its coordinator");
+  assert.deepEqual(scopeRuns(runs, { person: "Peter", machine: null }).map((entry) => entry.rootId), ["thr_item", "thr_mine", "thr_nowhere"]);
+  assert.deepEqual(scopeRuns(runs, { person: null, machine: "Mac mini" }).map((entry) => entry.rootId), ["thr_item", "thr_nightly"]);
+  assert.deepEqual(scopeRuns(runs, { person: "Peter", machine: "Unknown machine" }).map((entry) => entry.rootId), ["thr_nowhere"]);
+  assert.deepEqual(scopeOptions(scopeRuns(runs, ANY_SCOPE), machineOf), [
+    { value: "Mac mini", count: 2 },
+    { value: "MacBook Pro", count: 1 },
+    { value: "Unknown machine", count: 1 },
+  ]);
 });

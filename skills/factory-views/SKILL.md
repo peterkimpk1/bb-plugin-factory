@@ -14,9 +14,14 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   stands where it does: a waiting run names the question and how long it has
   waited; a blocked run says "Blocked for 3d" and the first line of the
   task's latest `Blocked:` comment (or that there is none); a failed run says
-  how long ago it failed and the first line of its last error. Filters: Mine,
-  Waiting on you, Running, Blocked, Failed, Complete. Failed and Blocked list
-  oldest first, so what has sat longest leads; the rest newest first.
+  how long ago it failed and the first line of its last error; a run that
+  ended says how (below). The line ends with how many agents and the model
+  and effort they ran on. Filters: **Started by** (a work item counts as
+  whoever started its coordinator), **Machine**, then Waiting on you,
+  Running, Blocked, Failed, Complete. This BB sees only its own runs: a
+  collaborator's runs reach Peter through GitHub, as their pull requests, so
+  an empty filter never means they have none. Failed and Blocked list oldest
+  first, so what has sat longest leads; the rest newest first.
   **Coordinators** lists each standing coordinator (below) with its work
   items. Its line leads with how many items need you, then what is working,
   failed and blocked, then how many items it has started. The tab says
@@ -94,6 +99,13 @@ Status checks run in this order; the first match wins:
 4. **Blocked**: the run's task is open and has the `blocked` label, and the
    run's own work is unfinished.
 5. **Complete**: none of the above.
+
+A run that stopped has an **outcome**: merged or closed (from its pull
+request), failed, abandoned (its pull request still open after 7 days with
+nothing done) or ended (any other stop). Review rounds count the agents that
+worked in the Review column. The run page's Metadata tab lists the outcome,
+its review rounds and the run's seats: each model and effort with how many
+agents last ran on it.
 
 A run's own state wins over its task's label. A run whose pull request
 merged is finished. So is a work item whose child's last turn ended normally

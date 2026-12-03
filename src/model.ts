@@ -107,5 +107,14 @@ export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
   complete: "Complete",
 };
 
+/**
+ * How a run that stopped ended. Merged and closed come from its pull request;
+ * abandoned is a stopped run whose pull request is still open after a week
+ * with nothing done; ended is any other stop. A run still in flight, waiting
+ * or blocked has no outcome yet.
+ */
+export const RUN_OUTCOMES = ["merged", "closed", "failed", "abandoned", "ended"] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+
 export type StarterKind = "peter" | "automation" | "desk" | "thread" | "unknown";
 export type Starter = { kind: StarterKind; label: string };

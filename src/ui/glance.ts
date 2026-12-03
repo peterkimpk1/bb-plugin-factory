@@ -2,7 +2,7 @@
 // working now, then what failed or is blocked and for how long, then counts.
 import type { RunSummary } from "../contract";
 import type { RunStatus } from "../model";
-import { ago, duration, plural } from "./format";
+import { ago, duration, modelName, plural } from "./format";
 
 /**
  * A coordinator's line from its work items: what needs Peter first, then what
@@ -36,15 +36,54 @@ export function statusLine(run: Pick<RunSummary, "status" | "statusReason" | "si
   if (run.status === "blocked") return reason === null ? `Blocked for ${age}` : `Blocked for ${age} · ${reason}`;
   if (run.status === "failed") return reason === null ? `Failed ${ago(run.since, now)}` : `Failed ${ago(run.since, now)} · ${reason}`;
   if (run.status === "waiting") return reason === null ? `Waiting for ${age}` : `${reason} · for ${age}`;
+  if (run.status === "complete") return reason === null ? `Idle for ${age}` : `${reason} · idle ${age}`;
   return reason;
 }
 
-/** The runs the Runs list counts and filters: never a coordinator, and with Mine only Peter's (a work item is his when its coordinator is). */
-export function scopeRuns(runs: readonly RunSummary[], mine: boolean): RunSummary[] {
-  const coordinators = new Map(runs.filter((run) => run.workItems !== null).map((run) => [run.rootId, run]));
+/** How many agents and what they ran on: "3 agents · Opus 5.5 xhigh", "4 agents · Opus 5.5 xhigh ×3, Sonnet 5.5 high". */
+export function seatLine(run: Pick<RunSummary, "threadCount" | "seats">): string {
+  const agents = plural(run.threadCount, "agent");
+  const known = run.seats.filter((seat) => seat.model !== null);
+  if (known.length === 0) return agents;
+  const label = (seat: RunSummary["seats"][number]) => [modelName(seat.model), seat.reasoning].filter(Boolean).join(" ");
+  if (run.seats.length === 1) return `${agents} · ${label(known[0]!)}`;
+  const shown = known.slice(0, 2).map((seat) => (seat.agents === 1 ? label(seat) : `${label(seat)} ×${seat.agents}`));
+  return `${agents} · ${shown.join(", ")}${known.length > 2 ? ", …" : ""}`;
+}
+
+/** Narrow the list to runs from one person, on one machine, or both; null is anyone, anywhere. */
+export type RunScope = { person: string | null; machine: string | null };
+export const ANY_SCOPE: RunScope = { person: null, machine: null };
+
+/**
+ * Who a run is from: whoever started it, and for a work item whoever started
+ * its coordinator, since the coordinator thread started the item.
+ */
+export function personOf(run: RunSummary, coordinators: ReadonlyMap<string, RunSummary>): string {
+  return (coordinators.get(run.partOf?.rootId ?? "") ?? run).starter.label;
+}
+
+export function machineOf(run: Pick<RunSummary, "hostLabel">): string {
+  return run.hostLabel ?? "Unknown machine";
+}
+
+export function coordinatorsIn(runs: readonly RunSummary[]): Map<string, RunSummary> {
+  return new Map(runs.filter((run) => run.workItems !== null).map((run) => [run.rootId, run]));
+}
+
+/** The runs the Runs list counts and filters: never a coordinator, and only those in scope. */
+export function scopeRuns(runs: readonly RunSummary[], scope: RunScope): RunSummary[] {
+  const coordinators = coordinatorsIn(runs);
   return runs.filter(
-    (run) => run.workItems === null && (!mine || run.starter.kind === "peter" || coordinators.get(run.partOf?.rootId ?? "")?.starter.kind === "peter"),
+    (run) => run.workItems === null && (scope.person === null || personOf(run, coordinators) === scope.person) && (scope.machine === null || machineOf(run) === scope.machine),
   );
+}
+
+/** Each person or machine the runs name, with how many runs, the most first; the chosen one stays listed at 0. */
+export function scopeOptions(runs: readonly RunSummary[], key: (run: RunSummary) => string, chosen: string | null = null): { value: string; count: number }[] {
+  const counts = new Map<string, number>(chosen === null ? [] : [[chosen, 0]]);
+  for (const run of runs) counts.set(key(run), (counts.get(key(run)) ?? 0) + 1);
+  return [...counts].map(([value, count]) => ({ value, count })).sort((left, right) => right.count - left.count || left.value.localeCompare(right.value));
 }
 
 /** How many runs stand in each status. */

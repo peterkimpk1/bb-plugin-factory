@@ -4,15 +4,17 @@
 // with what needs Peter and heads its work items. Its work items are runs and
 // stay in the Runs list, each with its own status and pull request; the counts
 // and filters see them, never the coordinator. Failed and Blocked read oldest
-// first, each with how long it has sat and why.
+// first, each with how long it has sat and why. Both tabs filter by who
+// started the work and the machine it runs on; this BB sees only its own runs.
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import type { RunSummary } from "../contract";
 import { ago, dateTime, plural } from "./format";
-import { coordinatorLine, listOrder, scopeRuns, statusCounts, statusLine } from "./glance";
+import { ANY_SCOPE, coordinatorLine, coordinatorsIn, listOrder, machineOf, personOf, scopeOptions, scopeRuns, seatLine, statusCounts, statusLine, type RunScope } from "./glance";
 import { useHost, useLoad, useNow } from "./host";
 import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 
@@ -25,17 +27,27 @@ const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "c
 const OFFSCREEN_ROW = "[content-visibility:auto] [contain-intrinsic-size:auto_60px]";
 const OFFSCREEN_GROUP = "[content-visibility:auto] [contain-intrinsic-size:auto_390px]";
 
+/** Each BB is its own server, so a filter never claims a collaborator has no runs. */
+const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's runs reach you through GitHub, as their pull requests.";
+
 export function RunsPage() {
   const host = useHost();
   const now = useNow();
   const { data, error, loading } = useLoad("runs_list", () => host.runsList());
   const [section, setSection] = useState<"runs" | "coordinators">("runs");
-  const [mine, setMine] = useState(false);
+  const [scope, setScope] = useState<RunScope>(ANY_SCOPE);
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [query, setQuery] = useState("");
 
-  const coordinators = useMemo(() => new Map((data?.runs ?? []).filter((run) => run.workItems !== null).map((run) => [run.rootId, run])), [data]);
-  const scoped = useMemo(() => scopeRuns(data?.runs ?? [], mine), [data, mine]);
+  const coordinators = useMemo(() => coordinatorsIn(data?.runs ?? []), [data]);
+  const everyRun = useMemo(() => scopeRuns(data?.runs ?? [], ANY_SCOPE), [data]);
+  const scoped = useMemo(() => scopeRuns(data?.runs ?? [], scope), [data, scope]);
+  // Each menu counts the runs the other filter leaves.
+  const people = useMemo(
+    () => scopeOptions(scopeRuns(data?.runs ?? [], { ...scope, person: null }), (run) => personOf(run, coordinators), scope.person),
+    [data, scope, coordinators],
+  );
+  const machines = useMemo(() => scopeOptions(scopeRuns(data?.runs ?? [], { ...scope, machine: null }), machineOf, scope.machine), [data, scope]);
   /** Each coordinator with every work item the list holds, newest coordinator first. */
   const groups = useMemo(() => {
     const items = new Map<string, RunSummary[]>();
@@ -47,11 +59,11 @@ export function RunsPage() {
     }
     const needle = query.trim().toLowerCase();
     return [...coordinators.values()]
-      .filter((coordinator) => !mine || coordinator.starter.kind === "peter")
+      .filter((coordinator) => (scope.person === null || coordinator.starter.label === scope.person) && (scope.machine === null || machineOf(coordinator) === scope.machine))
       .filter((coordinator) => needle === "" || coordinator.title.toLowerCase().includes(needle))
       .sort((left, right) => right.startedAt - left.startedAt)
       .map((coordinator) => ({ coordinator, items: (items.get(coordinator.rootId) ?? []).sort((left, right) => right.startedAt - left.startedAt) }));
-  }, [data, coordinators, mine, query]);
+  }, [data, coordinators, scope, query]);
   const counts = useMemo(() => statusCounts(scoped), [scoped]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -96,9 +108,8 @@ export function RunsPage() {
         onChange={setSection}
       />
       <div className="flex flex-wrap items-center gap-2">
-        <FilterChip active={mine} onClick={() => setMine((value) => !value)} title="Runs you started yourself, not through a desk or an automation">
-          Mine
-        </FilterChip>
+        <ScopeMenu label="Started by" anyLabel="Anyone" value={scope.person} options={people} note={ONLY_THIS_BB} onChange={(person) => setScope((current) => ({ ...current, person }))} />
+        <ScopeMenu label="Machine" anyLabel="Any machine" value={scope.machine} options={machines} onChange={(machine) => setScope((current) => ({ ...current, machine }))} />
         {section === "runs" ? (
           <>
             <span className="mx-1 h-5 w-px bg-border" aria-hidden />
@@ -111,13 +122,13 @@ export function RunsPage() {
             ))}
           </>
         ) : null}
-        {(section === "runs" && status !== null) || mine ? (
+        {(section === "runs" && status !== null) || scope.person !== null || scope.machine !== null ? (
           <button
             type="button"
             className="cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             onClick={() => {
               setStatus(null);
-              setMine(false);
+              setScope(ANY_SCOPE);
             }}
           >
             Clear
@@ -138,7 +149,7 @@ export function RunsPage() {
       {section === "coordinators" ? (
         groups.length === 0 ? (
           <EmptyState icon="Layers" title={coordinators.size === 0 ? "No standing coordinators" : "No coordinators match"}>
-            {coordinators.size === 0 ? "A thread that keeps starting work as its children over days is listed here, apart from runs." : "Change the filters or the search."}
+            {coordinators.size === 0 ? "A thread that keeps starting work as its children over days is listed here, apart from runs." : `Change the filters or the search. ${ONLY_THIS_BB}`}
           </EmptyState>
         ) : (
           <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
@@ -156,8 +167,8 @@ export function RunsPage() {
           </ul>
         )
       ) : shown.length === 0 ? (
-        <EmptyState icon="ListFilter" title={scoped.length === 0 ? "No runs yet" : "No runs match"}>
-          {scoped.length === 0 ? "Runs appear here as BB threads start." : "Change the filters or the search."}
+        <EmptyState icon="ListFilter" title={everyRun.length === 0 ? "No runs yet" : "No runs match"}>
+          {everyRun.length === 0 ? "Runs appear here as BB threads start." : `Change the filters or the search. ${ONLY_THIS_BB}`}
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
@@ -198,6 +209,62 @@ function FilterChip({ active, attention = false, onClick, children, title }: { a
     >
       {children}
     </button>
+  );
+}
+
+/** A filter with a list of values: who started the work, or the machine it runs on. Shows its value while one is chosen. */
+function ScopeMenu({
+  label,
+  anyLabel,
+  value,
+  options,
+  note,
+  onChange,
+}: {
+  label: string;
+  anyLabel: string;
+  value: string | null;
+  options: { value: string; count: number }[];
+  note?: string;
+  onChange: (value: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const choose = (next: string | null) => {
+    onChange(next);
+    setOpen(false);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        className={cn(
+          "inline-flex h-8 max-w-56 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          value === null ? "border-border text-muted-foreground hover:bg-state-hover hover:text-foreground" : "border-foreground bg-foreground text-background",
+        )}
+        aria-label={value === null ? `${label}: ${anyLabel}` : `${label}: ${value}`}
+      >
+        <span className="truncate">{value ?? label}</span>
+        <Icon name="ChevronDown" className="size-3.5 shrink-0 opacity-70" aria-hidden />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 p-1" aria-label={label}>
+        <div role="listbox" aria-label={label} className="max-h-80 overflow-y-auto">
+          {[{ value: null, count: null }, ...options].map((option) => (
+            <button
+              key={option.value ?? ""}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              onClick={() => choose(option.value)}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none"
+            >
+              <Icon name="Check" className={cn("size-4 shrink-0", option.value === value ? "opacity-100" : "opacity-0")} aria-hidden />
+              <span className="min-w-0 flex-1 truncate">{option.value ?? anyLabel}</span>
+              {option.count === null ? null : <span className="font-mono text-xs text-muted-foreground">{option.count}</span>}
+            </button>
+          ))}
+        </div>
+        {note === undefined ? null : <p className="border-t border-border px-2 pb-1 pt-2 text-xs text-muted-foreground">{note}</p>}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -271,7 +338,7 @@ const RunRow = memo(function RunRow({ run, now, nested = false, onOpen: openRun 
   const onOpen = () => openRun(run.rootId);
   const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
   // In a coordinator's group the coordinator is the heading; in the Runs list a work item names it.
-  const second = [statusLine(run, now), plural(run.threadCount, "agent"), nested || run.partOf === null ? null : `via ${run.partOf.title}`].filter(Boolean).join(" · ");
+  const second = [statusLine(run, now), seatLine(run), nested || run.partOf === null ? null : `via ${run.partOf.title}`].filter(Boolean).join(" · ");
   // The whole row opens the run: its button stretches over the row. The pull
   // request is a link of its own, never inside the button; the cluster it sits
   // in rises above the button so its tooltips show, and opens the run too.

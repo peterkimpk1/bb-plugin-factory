@@ -2,7 +2,7 @@
 // server gathered (desks, Trail, Tasks, pull requests). Pure: the server
 // passes everything in, so tests can build any run from fixtures.
 import { columnFor } from "./columns";
-import { COLUMN_LABELS, type Column, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
+import { COLUMN_LABELS, type Column, type RunOutcome, type RunStatus, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
 import { groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
 import { idleGaps, stepAt, turnBlock, verificationBlock, type Block } from "./timeline";
 import { receiptSessions } from "./verification";
@@ -195,6 +195,9 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
   const finished = pr?.state === "merged" || itemEnded;
   const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
+  const lastActive = lastActiveAt(index, members);
+  const outcome = outcomeOf(status, pr, lastActive, index.snapshot.now);
+  const reviewRounds = members.filter((thread) => activityOf(index, thread.id).turns.length > 0 && columnFor({ ...seatOf(index, thread), trailStep: null }) === "review").length;
   // Failed and Blocked say why in one line and since when, so a pile of them can be read oldest first.
   const failure = rootActivity.lastFailure;
   const note = taskKey === null ? undefined : index.snapshot.blockedNotes.get(taskKey);
@@ -208,14 +211,14 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
           ? "The root thread stopped with an error"
           : "The root thread's last turn failed",
     blocked: note !== undefined ? note.line : taskKey === null ? null : `No Blocked: comment on ${taskKey}`,
-    complete: pr?.state === "merged" ? `PR #${pr.number} merged` : null,
+    complete: completeReason(outcome, pr, reviewRounds),
   };
   const since: Record<typeof status, number | null> = {
     waiting: waiting?.since ?? null,
     running: null,
     failed: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
     blocked: note?.at ?? null,
-    complete: null,
+    complete: outcome === "abandoned" ? lastActive : null,
   };
   return {
     rootId,
@@ -225,7 +228,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     projectName: index.snapshot.projectNames.get(root.projectId) ?? null,
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
-    lastActiveAt: lastActiveAt(index, members),
+    lastActiveAt: lastActive,
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
@@ -235,7 +238,47 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     pr,
     workItems: index.standing.get(rootId)?.length ?? null,
     partOf: coordinator === undefined ? null : { rootId: coordinator.id, title: coordinator.title },
+    outcome,
+    reviewRounds,
+    seats: seatsOf(index, members),
   };
+}
+
+const OUTCOME_LABELS: Record<RunOutcome, string> = { merged: "Merged", closed: "Closed without merging", failed: "Failed", abandoned: "Abandoned", ended: "Ended" };
+
+/** A stopped run with its pull request still open is abandoned after this long with nothing done. */
+export const ABANDONED_AFTER_MS = 7 * 24 * 60 * 60_000;
+
+function outcomeOf(status: RunStatus, pr: PrRef | null, lastActive: number, now: number): RunOutcome | null {
+  if (status === "failed") return "failed";
+  if (status !== "complete") return null;
+  if (pr?.state === "merged") return "merged";
+  if (pr?.state === "closed") return "closed";
+  if (pr !== null && now - lastActive >= ABANDONED_AFTER_MS) return "abandoned";
+  return "ended";
+}
+
+function completeReason(outcome: RunOutcome | null, pr: PrRef | null, reviewRounds: number): string | null {
+  const rounds = reviewRounds === 0 ? "" : ` after ${reviewRounds} review ${reviewRounds === 1 ? "round" : "rounds"}`;
+  if (pr === null) return outcome === "ended" ? "Ended without a pull request" : null;
+  if (outcome === "merged") return `PR #${pr.number} merged${rounds}`;
+  if (outcome === "closed") return `PR #${pr.number} closed without merging${rounds}`;
+  if (outcome === "abandoned") return `PR #${pr.number} left open`;
+  return `PR #${pr.number} open, nothing working`;
+}
+
+/** The model and effort each agent with a turn last ran on, grouped, the most agents first. */
+function seatsOf(index: Index, members: readonly ThreadFacts[]): RunSummary["seats"] {
+  const seats = new Map<string, RunSummary["seats"][number]>();
+  for (const thread of members) {
+    const activity = activityOf(index, thread.id);
+    if (activity.turns.length === 0) continue;
+    const key = `${activity.model ?? ""}\u0000${activity.reasoning ?? ""}`;
+    const seat = seats.get(key) ?? { model: activity.model, reasoning: activity.reasoning, agents: 0 };
+    seat.agents += 1;
+    seats.set(key, seat);
+  }
+  return [...seats.values()].sort((left, right) => right.agents - left.agents || (left.model ?? "~").localeCompare(right.model ?? "~"));
 }
 
 /** Every run, and each standing coordinator's work items after it. */
@@ -372,7 +415,6 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
   const gaps = idleGaps(busy, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled && view.until === null && end === now });
 
   const root = index.byId.get(rootId)!;
-  const models = [...new Set(members.map((thread) => activityOf(index, thread.id).model).filter((model): model is string => model !== null))];
   const metadata: RunDetail["metadata"] = [
     { label: summary.partOf === null ? "Root thread" : "Work item thread", value: rootId, mono: true },
     ...(summary.partOf === null ? [] : [{ label: "Part of", value: summary.partOf.title, mono: false }]),
@@ -382,7 +424,8 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
     { label: "Branch", value: root.branch ?? "None", mono: true },
     { label: "Task", value: runKeys(members).slice(0, 12).join(", ") || "None", mono: true },
     { label: "Threads", value: String(members.length), mono: true },
-    { label: "Models", value: models.join(", ") || "Unknown", mono: true },
+    { label: "Seats", value: summary.seats.map((seat) => [seat.model ?? "unknown model", seat.reasoning, `x${seat.agents}`].filter(Boolean).join(" ")).join(", ") || "None yet", mono: true },
+    { label: "Outcome", value: summary.outcome === null ? "Not ended" : `${OUTCOME_LABELS[summary.outcome]}, ${summary.reviewRounds} review ${summary.reviewRounds === 1 ? "round" : "rounds"}`, mono: false },
     { label: "Created", value: new Date(root.createdAt).toISOString(), mono: true },
   ];
   return {

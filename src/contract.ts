@@ -3,7 +3,7 @@
 // configured metrics command, which Peter sets in the plugin settings.
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { COLUMNS, RUN_STATUSES, WAIT_REASONS } from "./model";
+import { COLUMNS, RUN_OUTCOMES, RUN_STATUSES, WAIT_REASONS } from "./model";
 
 // The app bundle cannot import the SDK root, and defineRpcContract is an
 // identity function; keep its typing through a type-only import.
@@ -53,6 +53,12 @@ export const runSummarySchema = z.object({
   workItems: z.number().nullable(),
   /** For a work item: the standing coordinator it belongs to. */
   partOf: z.object({ rootId: z.string(), title: z.string() }).nullable(),
+  /** How the run ended; null while it is in flight, waiting or blocked. */
+  outcome: z.enum(RUN_OUTCOMES).nullable(),
+  /** Agents that worked in the Review column: one per review round. */
+  reviewRounds: z.number(),
+  /** The model and effort the run's agents last ran on, the most agents first. */
+  seats: z.array(z.object({ model: z.string().nullable(), reasoning: z.string().nullable(), agents: z.number() })),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 
