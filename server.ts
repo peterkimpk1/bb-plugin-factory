@@ -18,6 +18,7 @@ import { hostContract } from "./src/host-contract";
 import { METRICS_COMMAND_EXAMPLE, parseMetrics } from "./src/metrics";
 import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
+import { latestBlockedNote, type BlockedNote } from "./src/blocked";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
 import { buildIndex, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
@@ -62,6 +63,8 @@ const TRAIL_BROKEN_MS = 30 * 60_000;
 const TASK_TTL_MS = 60_000;
 /** A run page's extras (older Trail views, decisions, screenshots) are reread after this long. */
 const PAGE_EXTRAS_TTL_MS = 2 * 60_000;
+/** How often an open pull request's branch commits are read again. */
+const COMMITS_TTL_MS = 10 * 60_000;
 const PAGE_EXTRAS_MAX = 40;
 const PAGE_QUEUE_MAX = 8;
 const PAGE_IDLE_MS = 60_000;
@@ -139,21 +142,44 @@ const trailViewSchema = z.record(
   z.string(),
   z.object({ needsYou: z.boolean().catch(false), steps: z.array(trailStepSchema).catch([]) }).passthrough().nullable(),
 );
+const prSchema = z.object({
+  number: z.number(),
+  title: z.string().catch(""),
+  url: z.string(),
+  state: z.enum(["draft", "open", "merged", "closed"]),
+  inMergeQueue: z.boolean().nullish().catch(false),
+  checks: z
+    .object({
+      state: z.enum(["passing", "failing", "pending", "no_checks", "unknown"]).catch("unknown"),
+      totalCount: z.number(),
+      passedCount: z.number(),
+      failedCount: z.number(),
+      pendingCount: z.number(),
+    })
+    .nullish()
+    .catch(null),
+});
 const prResultSchema = z.record(
   z.string(),
-  z.union([
-    z.object({
-      outcome: z.literal("available"),
-      pullRequest: z.object({
-        number: z.number(),
-        title: z.string().catch(""),
-        url: z.string(),
-        state: z.enum(["draft", "open", "merged", "closed"]),
-        inMergeQueue: z.boolean().nullish().catch(false),
-      }),
-    }),
-    z.object({ outcome: z.string() }).passthrough(),
-  ]),
+  z.union([z.object({ outcome: z.literal("available"), pullRequest: prSchema }), z.object({ outcome: z.string() }).passthrough()]),
+);
+// BB's git status for an environment: its head and the commits its branch holds past the merge base.
+const SHA = /^[0-9a-f]{7,40}$/;
+const gitStatusSchema = z.record(
+  z.string(),
+  z
+    .object({
+      outcome: z.string(),
+      workspace: z
+        .object({
+          checkout: z.object({ headSha: z.string().nullish().catch(null) }).passthrough().nullish().catch(null),
+          mergeBase: z.object({ commits: z.array(z.object({ sha: z.string() }).passthrough()).catch([]) }).passthrough().nullish().catch(null),
+        })
+        .passthrough()
+        .nullish()
+        .catch(null),
+    })
+    .passthrough(),
 );
 const tasksProjectSchema = z.object({ id: z.string(), prefix: z.string() });
 const taskSchema = z.object({
@@ -168,6 +194,7 @@ const taskSchema = z.object({
 });
 type Task = z.infer<typeof taskSchema>;
 const attachmentSchema = z.object({ id: z.string(), fileName: z.string(), mime: z.string(), isImage: z.boolean(), createdAt: z.string() });
+const commentSchema = z.object({ body: z.string().catch(""), createdAt: z.string().catch("") });
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
 
 export default createFactoryPlugin();
@@ -224,6 +251,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     pageTrail: new Map<string, { at: number; trail: TrailFacts }>(),
     openDecisions: [] as OpenDecision[],
     blockedKeys: new Set<string>(),
+    /** Blocked task key → its latest `Blocked:` comment, read again when the task changes. */
+    blockedNotes: new Map<string, { updatedAt: string; note: BlockedNote | null }>(),
     prs: new Map<string, PrRef>(),
     taskLabels: new Map<string, { labels: string[]; at: number }>(),
     projectNames: new Map<string, string>(),
@@ -400,11 +429,48 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       const result = await callPlugin(signal, "bb--github-pr-status", "pullRequests", { keys }, prResultSchema);
       for (const [environmentId, entry] of Object.entries(result)) {
         if (!("pullRequest" in entry)) continue;
-        const pr = entry.pullRequest as { number: number; title: string; url: string; state: PrRef["state"]; inMergeQueue?: boolean | null };
-        next.set(environmentId, { number: pr.number, title: pr.title, url: pr.url, state: pr.state, inMergeQueue: pr.inMergeQueue === true });
+        const pr = entry.pullRequest as z.infer<typeof prSchema>;
+        const checks = pr.checks ?? null;
+        next.set(environmentId, {
+          number: pr.number,
+          title: pr.title,
+          url: pr.url,
+          state: pr.state,
+          inMergeQueue: pr.inMergeQueue === true,
+          checks:
+            checks === null
+              ? null
+              : { state: checks.state, total: checks.totalCount, passed: checks.passedCount, failed: checks.failedCount, pending: checks.pendingCount },
+        });
       }
     }
     facts.prs = next;
+  }
+
+  /**
+   * Record the commits on each open pull request's branch, so verification
+   * rows that ran outside the run's worktrees (an orb, CI, an imported
+   * command) join the run by head. Each environment is read again only after
+   * COMMITS_TTL_MS; what a branch held stays recorded after a rebase or merge.
+   */
+  const commitsReadAt = new Map<string, number>();
+  async function readCommits(signal: AbortSignal): Promise<void> {
+    const now = Date.now();
+    const due = [...facts.prs]
+      .filter(([environmentId, pr]) => (pr.state === "open" || pr.state === "draft") && now - (commitsReadAt.get(environmentId) ?? 0) >= COMMITS_TTL_MS)
+      .map(([environmentId]) => environmentId);
+    for (let start = 0; start < due.length; start += 20) {
+      const keys = due.slice(start, start + 20);
+      const result = await callPlugin(signal, "bb--git", "status", { keys }, gitStatusSchema);
+      for (const environmentId of keys) {
+        commitsReadAt.set(environmentId, now);
+        const workspace = result[environmentId]?.outcome === "available" ? result[environmentId]?.workspace : null;
+        if (workspace == null) continue;
+        const shas = [workspace.checkout?.headSha ?? "", ...(workspace.mergeBase?.commits ?? []).map((commit) => commit.sha)].filter((sha) => SHA.test(sha));
+        if (shas.length > 0) store.putCommits(environmentId, [...new Set(shas)].slice(0, 200), now);
+      }
+    }
+    for (const environmentId of commitsReadAt.keys()) if (!facts.prs.has(environmentId)) commitsReadAt.delete(environmentId);
   }
 
   // Tasks: projects and labels change rarely, so they are cached for a few minutes.
@@ -467,11 +533,23 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         }
       }
       if (blockedLabel !== undefined) {
-        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) blocked.add(task.key);
+        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) {
+          blocked.add(task.key);
+          // A new comment changes the task's updatedAt; until then the note read last time stands.
+          if (facts.blockedNotes.get(task.key)?.updatedAt === task.updatedAt) continue;
+          try {
+            const { comments } = await tasksCall(signal, "listComments", { taskId: task.id }, z.object({ comments: z.array(commentSchema) }));
+            facts.blockedNotes.set(task.key, { updatedAt: task.updatedAt, note: latestBlockedNote(comments) });
+          } catch (error) {
+            // The label still stands without its reason; the next pass reads the comments again.
+            if (signal.aborted) throw error;
+          }
+        }
       }
     }
     facts.openDecisions = decisions;
     facts.blockedKeys = blocked;
+    for (const key of facts.blockedNotes.keys()) if (!blocked.has(key)) facts.blockedNotes.delete(key);
     const now = Date.now();
     for (const key of hotKeys) {
       const cached = facts.taskLabels.get(key);
@@ -548,6 +626,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       trail,
       openDecisions: facts.openDecisions,
       blockedKeys: facts.blockedKeys,
+      blockedNotes: new Map([...facts.blockedNotes].flatMap(([key, entry]) => (entry.note === null ? [] : [[key, entry.note] as const]))),
       prs: facts.prs,
       taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
     });
@@ -658,6 +737,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       facts.trail = await readTrail(hot.map((thread) => thread.id), signal);
     });
     await source("Pull requests", signal, () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))], signal));
+    await source("Branch commits", signal, () => readCommits(signal));
     await source("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
     facts.pendingThreads = backlog;
     await rebuild(signal);
@@ -988,7 +1068,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           index,
           rootId,
           {
-            verification: store.verificationRows(members),
+            verification: store.verificationRows(
+              members,
+              members.map((id) => index.byId.get(id)?.environmentId ?? null).filter((id): id is string => id !== null),
+            ),
             decisions: extras?.decisions ?? [],
             screenshots: extras?.screenshots ?? [],
             unavailable: [...new Set([...facts.unavailable.keys(), ...(extras?.unavailable ?? [])])],

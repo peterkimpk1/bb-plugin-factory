@@ -69,6 +69,8 @@ export type ThreadActivity = {
   reasoning: string | null;
   /** The permission mode of the thread's latest request, such as "full"; null when no request said. */
   permission: string | null;
+  /** The thread's latest failed turn: when it ended and the error it reported, if any. */
+  lastFailure: { at: number; error: string | null } | null;
 };
 
 /** One verification command from the per-project verification command. */
@@ -87,6 +89,8 @@ export type VerificationRow = {
   leaseWaitMs: number | null;
   sessionStatus: string;
   superseded: boolean;
+  /** How the row reached a run, set when it is read for one: its worktree names a run thread, or its commit is on a run's pull request. */
+  matchedBy?: "worktree" | "head";
 };
 
 export const WAIT_REASONS = ["question", "gate", "decision", "usage-limit", "lease", "merge-queue"] as const;
@@ -104,6 +108,15 @@ export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
   blocked: "Blocked",
   complete: "Complete",
 };
+
+/**
+ * How a run that stopped ended. Merged and closed come from its pull request;
+ * abandoned is a stopped run whose pull request is still open after a week
+ * with nothing done; ended is any other stop. A run still in flight, waiting
+ * or blocked has no outcome yet.
+ */
+export const RUN_OUTCOMES = ["merged", "closed", "failed", "abandoned", "ended"] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
 export type StarterKind = "peter" | "automation" | "desk" | "thread" | "unknown";
 export type Starter = { kind: StarterKind; label: string };

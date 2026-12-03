@@ -2,10 +2,11 @@
 // server gathered (desks, Trail, Tasks, pull requests). Pure: the server
 // passes everything in, so tests can build any run from fixtures.
 import { columnFor } from "./columns";
-import { COLUMN_LABELS, type Column, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
+import { COLUMN_LABELS, type Column, type RunOutcome, type RunStatus, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
 import { groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
 import { idleGaps, stepAt, turnBlock, verificationBlock, type Block } from "./timeline";
 import { receiptSessions } from "./verification";
+import type { BlockedNote } from "./blocked";
 import { waitSignals, type DecisionTask, type TrailStep } from "./waits";
 import type { AgentRow, PrRef, RunDetail, RunSummary } from "./contract";
 
@@ -22,6 +23,8 @@ export type Snapshot = {
   trail: ReadonlyMap<string, TrailFacts>;
   openDecisions: readonly OpenDecision[];
   blockedKeys: ReadonlySet<string>;
+  /** Blocked task key → its latest `Blocked:` comment; a blocked key with none is absent. */
+  blockedNotes: ReadonlyMap<string, BlockedNote>;
   /** Environment id → its pull request, when the PR status plugin knows one. */
   prs: ReadonlyMap<string, PrRef>;
   /** Task key → its label names, lowercased, for the column function. */
@@ -88,7 +91,7 @@ export function buildIndex(snapshot: Snapshot): Index {
   return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
-const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null };
+const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
 const QUIET_GAP_MS = 15 * 60_000;
 
 function activityOf(index: Index, threadId: string): ThreadActivity {
@@ -129,19 +132,25 @@ function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
   return [...seen.values()];
 }
 
-/** Why a run waits on Peter now, or null. */
-function peterWait(index: Index, members: readonly ThreadFacts[]): string | null {
+/** Why a run waits on Peter now, and since when when the index knows; null when it does not wait. */
+function peterWait(index: Index, members: readonly ThreadFacts[]): { reason: string; since: number | null } | null {
   for (const thread of members) {
     const question = activityOf(index, thread.id).questions.find((entry) => entry.end === null);
-    if (thread.hasPendingInteraction || question !== undefined) return `A question in ${thread.title}`;
+    if (thread.hasPendingInteraction || question !== undefined) return { reason: `A question in ${thread.title}`, since: question?.start ?? null };
   }
   for (const thread of members) {
     const trail = index.snapshot.trail.get(thread.id);
-    if (trail?.needsYou) return trail.gateSummary === null ? `A Trail gate in ${thread.title}` : `Trail gate: ${trail.gateSummary}`;
+    if (trail?.needsYou) return { reason: trail.gateSummary === null ? `A Trail gate in ${thread.title}` : `Trail gate: ${trail.gateSummary}`, since: null };
   }
   const keys = new Set(runKeys(members));
   const decision = index.snapshot.openDecisions.find((entry) => keys.has(entry.key) || (entry.parentKey !== null && keys.has(entry.parentKey)));
-  return decision === undefined ? null : `Decision ${decision.key}: ${decision.title}`;
+  return decision === undefined ? null : { reason: `Decision ${decision.key}: ${decision.title}`, since: null };
+}
+
+/** The first line of an error, cut to a line's length. */
+function firstLine(text: string): string {
+  const line = text.trim().split("\n")[0]!.trim();
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
 function latestTurnColumn(index: Index, members: readonly ThreadFacts[]): Column | null {
@@ -186,12 +195,30 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
   const finished = pr?.state === "merged" || itemEnded;
   const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
+  const lastActive = lastActiveAt(index, members);
+  const outcome = outcomeOf(status, pr, lastActive, index.snapshot.now);
+  const reviewRounds = members.filter((thread) => activityOf(index, thread.id).turns.length > 0 && columnFor({ ...seatOf(index, thread), trailStep: null }) === "review").length;
+  // Failed and Blocked say why in one line and since when, so a pile of them can be read oldest first.
+  const failure = rootActivity.lastFailure;
+  const note = taskKey === null ? undefined : index.snapshot.blockedNotes.get(taskKey);
   const reason: Record<typeof status, string | null> = {
-    waiting,
+    waiting: waiting?.reason ?? null,
     running: !working && queued ? `PR #${pr.number} is queued for merge` : stage === null ? null : `Now in ${COLUMN_LABELS[stage]}`,
-    failed: root.status === "error" ? "The root thread stopped with an error" : "The root thread's last turn failed",
-    blocked: taskKey === null ? null : `${taskKey} is labelled blocked`,
-    complete: pr?.state === "merged" ? `PR #${pr.number} merged` : null,
+    failed:
+      failure?.error != null && failure.error.trim() !== ""
+        ? firstLine(failure.error)
+        : root.status === "error"
+          ? "The root thread stopped with an error"
+          : "The root thread's last turn failed",
+    blocked: note !== undefined ? note.line : taskKey === null ? null : `No Blocked: comment on ${taskKey}`,
+    complete: completeReason(outcome, pr, reviewRounds),
+  };
+  const since: Record<typeof status, number | null> = {
+    waiting: waiting?.since ?? null,
+    running: null,
+    failed: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    blocked: note?.at ?? null,
+    complete: outcome === "abandoned" ? lastActive : null,
   };
   return {
     rootId,
@@ -201,16 +228,57 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     projectName: index.snapshot.projectNames.get(root.projectId) ?? null,
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
-    lastActiveAt: lastActiveAt(index, members),
+    lastActiveAt: lastActive,
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
+    since: since[status],
     threadCount: members.length,
     stage,
     pr,
     workItems: index.standing.get(rootId)?.length ?? null,
     partOf: coordinator === undefined ? null : { rootId: coordinator.id, title: coordinator.title },
+    outcome,
+    reviewRounds,
+    seats: seatsOf(index, members),
   };
+}
+
+const OUTCOME_LABELS: Record<RunOutcome, string> = { merged: "Merged", closed: "Closed without merging", failed: "Failed", abandoned: "Abandoned", ended: "Ended" };
+
+/** A stopped run with its pull request still open is abandoned after this long with nothing done. */
+export const ABANDONED_AFTER_MS = 7 * 24 * 60 * 60_000;
+
+function outcomeOf(status: RunStatus, pr: PrRef | null, lastActive: number, now: number): RunOutcome | null {
+  if (status === "failed") return "failed";
+  if (status !== "complete") return null;
+  if (pr?.state === "merged") return "merged";
+  if (pr?.state === "closed") return "closed";
+  if (pr !== null && now - lastActive >= ABANDONED_AFTER_MS) return "abandoned";
+  return "ended";
+}
+
+function completeReason(outcome: RunOutcome | null, pr: PrRef | null, reviewRounds: number): string | null {
+  const rounds = reviewRounds === 0 ? "" : ` after ${reviewRounds} review ${reviewRounds === 1 ? "round" : "rounds"}`;
+  if (pr === null) return outcome === "ended" ? "Ended without a pull request" : null;
+  if (outcome === "merged") return `PR #${pr.number} merged${rounds}`;
+  if (outcome === "closed") return `PR #${pr.number} closed without merging${rounds}`;
+  if (outcome === "abandoned") return `PR #${pr.number} left open`;
+  return `PR #${pr.number} open, nothing working`;
+}
+
+/** The model and effort each agent with a turn last ran on, grouped, the most agents first. */
+function seatsOf(index: Index, members: readonly ThreadFacts[]): RunSummary["seats"] {
+  const seats = new Map<string, RunSummary["seats"][number]>();
+  for (const thread of members) {
+    const activity = activityOf(index, thread.id);
+    if (activity.turns.length === 0) continue;
+    const key = `${activity.model ?? ""}\u0000${activity.reasoning ?? ""}`;
+    const seat = seats.get(key) ?? { model: activity.model, reasoning: activity.reasoning, agents: 0 };
+    seat.agents += 1;
+    seats.set(key, seat);
+  }
+  return [...seats.values()].sort((left, right) => right.agents - left.agents || (left.model ?? "~").localeCompare(right.model ?? "~"));
 }
 
 /** Every run, and each standing coordinator's work items after it. */
@@ -347,7 +415,6 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
   const gaps = idleGaps(busy, signals, { minGapMs: QUIET_GAP_MS, now, trailing: !settled && view.until === null && end === now });
 
   const root = index.byId.get(rootId)!;
-  const models = [...new Set(members.map((thread) => activityOf(index, thread.id).model).filter((model): model is string => model !== null))];
   const metadata: RunDetail["metadata"] = [
     { label: summary.partOf === null ? "Root thread" : "Work item thread", value: rootId, mono: true },
     ...(summary.partOf === null ? [] : [{ label: "Part of", value: summary.partOf.title, mono: false }]),
@@ -357,7 +424,8 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
     { label: "Branch", value: root.branch ?? "None", mono: true },
     { label: "Task", value: runKeys(members).slice(0, 12).join(", ") || "None", mono: true },
     { label: "Threads", value: String(members.length), mono: true },
-    { label: "Models", value: models.join(", ") || "Unknown", mono: true },
+    { label: "Seats", value: summary.seats.map((seat) => [seat.model ?? "unknown model", seat.reasoning, `x${seat.agents}`].filter(Boolean).join(" ")).join(", ") || "None yet", mono: true },
+    { label: "Outcome", value: summary.outcome === null ? "Not ended" : `${OUTCOME_LABELS[summary.outcome]}, ${summary.reviewRounds} review ${summary.reviewRounds === 1 ? "round" : "rounds"}`, mono: false },
     { label: "Created", value: new Date(root.createdAt).toISOString(), mono: true },
   ];
   return {
@@ -366,7 +434,7 @@ export function runDetail(index: Index, rootId: string, extras: DetailExtras, vi
     agents,
     blocks,
     gaps,
-    artifacts: { prs: prs.slice(0, PAGE_MAX_PRS), receipts: receiptSessions(rows).slice(0, PAGE_MAX_RECEIPTS), screenshots: extras.screenshots },
+    artifacts: { prs: prs.slice(0, PAGE_MAX_PRS), receipts: receiptSessions(extras.verification).slice(0, PAGE_MAX_RECEIPTS), screenshots: extras.screenshots },
     metadata,
     unavailable: [...extras.unavailable],
     window: {

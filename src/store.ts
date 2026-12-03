@@ -37,6 +37,15 @@ export const STORE_MIGRATIONS = [
      thread_id TEXT NOT NULL, end_seq INTEGER NOT NULL, payload TEXT NOT NULL,
      PRIMARY KEY (thread_id, end_seq));
    UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
+  // Receipts by commit: a row whose worktree names no run thread (an orb, CI,
+  // an imported command) still belongs to a run when its head is a commit on
+  // one of the run's branches. The commits each environment's branch has held.
+  `ALTER TABLE verification_rows ADD COLUMN head_sha TEXT;
+   UPDATE verification_rows SET head_sha = json_extract(payload, '$.headSha');
+   CREATE INDEX verification_rows_head ON verification_rows(head_sha);
+   CREATE TABLE environment_commits (
+     environment_id TEXT NOT NULL, sha TEXT NOT NULL, seen_at INTEGER NOT NULL,
+     PRIMARY KEY (environment_id, sha));`,
 ];
 
 export type CommandKind = "metrics" | "verification";
@@ -72,8 +81,12 @@ export function createStore(db: Database) {
      ON CONFLICT(thread_id) DO UPDATE SET last_seq = excluded.last_seq, read_updated_at = excluded.read_updated_at`,
   );
   const upsertRow = db.prepare(
-    `INSERT INTO verification_rows (session_id, command_id, project_id, thread_id, started_at, payload) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(session_id, command_id) DO UPDATE SET payload = excluded.payload, thread_id = excluded.thread_id`,
+    `INSERT INTO verification_rows (session_id, command_id, project_id, thread_id, started_at, payload, head_sha) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id, command_id) DO UPDATE SET payload = excluded.payload, thread_id = excluded.thread_id, head_sha = excluded.head_sha`,
+  );
+  const upsertCommit = db.prepare(
+    `INSERT INTO environment_commits (environment_id, sha, seen_at) VALUES (?, ?, ?)
+     ON CONFLICT(environment_id, sha) DO UPDATE SET seen_at = excluded.seen_at`,
   );
   const upsertResult = db.prepare(
     `INSERT INTO command_results (project_id, kind, host_id, ran_at, ok, duration_ms, error, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -139,13 +152,34 @@ export function createStore(db: Database) {
     },
     putVerificationRows(projectId: string, rows: readonly VerificationRow[]): void {
       transaction(() => {
-        for (const row of rows) upsertRow.run(row.sessionId, row.commandId, projectId, row.threadId, row.startedAt, JSON.stringify(row));
+        for (const row of rows) upsertRow.run(row.sessionId, row.commandId, projectId, row.threadId, row.startedAt, JSON.stringify(row), row.headSha === "" ? null : row.headSha);
       });
     },
-    verificationRows(threadIds: readonly string[]): VerificationRow[] {
-      if (threadIds.length === 0) return [];
-      const select = db.prepare(`SELECT payload FROM verification_rows WHERE thread_id = ? ORDER BY started_at`);
-      return threadIds.flatMap((id) => (select.all(id) as { payload: string }[]).map((row) => JSON.parse(row.payload) as VerificationRow));
+    /** Record the commits an environment's branch holds now; earlier ones stay, so a rebased or merged branch keeps its receipts. */
+    putCommits(environmentId: string, shas: readonly string[], at: number): void {
+      transaction(() => {
+        for (const sha of shas) upsertCommit.run(environmentId, sha, at);
+      });
+    },
+    /**
+     * A run's verification rows: those whose worktree names one of its
+     * threads, then those whose head is a commit on one of its environments'
+     * branches. Each row once, oldest first.
+     */
+    verificationRows(threadIds: readonly string[], environmentIds: readonly string[] = []): VerificationRow[] {
+      const byThread = db.prepare(`SELECT payload FROM verification_rows WHERE thread_id = ?`);
+      const byHead = db.prepare(
+        `SELECT DISTINCT r.payload FROM environment_commits c JOIN verification_rows r ON r.head_sha = c.sha WHERE c.environment_id = ?`,
+      );
+      const rows = new Map<string, VerificationRow>();
+      const add = (payload: string, matchedBy: "worktree" | "head") => {
+        const row = JSON.parse(payload) as VerificationRow;
+        const key = `${row.sessionId}\u0000${row.commandId}`;
+        if (!rows.has(key)) rows.set(key, { ...row, matchedBy });
+      };
+      for (const id of threadIds) for (const row of byThread.all(id) as { payload: string }[]) add(row.payload, "worktree");
+      for (const id of environmentIds) for (const row of byHead.all(id) as { payload: string }[]) add(row.payload, "head");
+      return [...rows.values()].sort((left, right) => left.startedAt - right.startedAt);
     },
     putCommandResult(result: CommandResult): void {
       upsertResult.run(
@@ -198,6 +232,7 @@ export function createStore(db: Database) {
           dropThread.run(id);
         }
         db.prepare(`DELETE FROM verification_rows WHERE started_at < ?`).run(cutoff);
+        db.prepare(`DELETE FROM environment_commits WHERE seen_at < ?`).run(cutoff);
       });
     },
   };

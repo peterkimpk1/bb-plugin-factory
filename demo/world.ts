@@ -54,7 +54,7 @@ function thread(id: string, facts: Partial<ThreadFacts> & { title: string; creat
 
 type From = "peter" | "agent" | "bb" | "automation";
 /** One turn: the request, its start and (unless still running) its end, plus its closing reply. */
-function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
+function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed", error: string | null = null) {
   const model = models.get(id)!;
   const list = events.get(id)!;
   const text = from === "automation" ? `[bb automation nightly-deps] ${prompt}` : prompt;
@@ -66,7 +66,7 @@ function turn(id: string, from: From, start: number, end: number | null, prompt:
   });
   list.push({ seq: ++seq, type: "turn/started", createdAt: ago(start) + 5_000, data: {} });
   if (end !== null) {
-    list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
+    list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: error === null ? { status: outcome } : { status: outcome, error: { message: error } } });
     replies.get(id)!.set(seq, reply === "" ? { at: 0, text: null } : { at: ago(end) - 20_000, text: reply });
   }
   const facts = threads.find((entry) => entry.id === id)!;
@@ -161,7 +161,7 @@ turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake agains
 // ---------- G: failed, started by the Chief desk ----------
 
 const G = thread("thr_g0000fail0", { parentId: "thr_chiefdesk0", title: "Rebuild the verification cache", createdAt: ago(470), status: "error" });
-turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed");
+turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed", "ENOSPC: no space left on device, write '/Users/peterkim/.cache/npi-manager/verify.db'");
 
 // ---------- H–M: complete ----------
 
@@ -211,10 +211,10 @@ const workItems = itemStarts.map((start, index) => {
 // ---------- facts from other plugins ----------
 
 const prs = new Map<string, PrRef>([
-  [`env_${Aqual}`, { number: 2871, title: "Unify supplier import errors", url: "https://github.com/example/npi-manager/pull/2871", state: "open", inMergeQueue: false }],
-  [`env_${Dtable}`, { number: 2866, title: "Vendor scorecard page", url: "https://github.com/example/npi-manager/pull/2866", state: "draft", inMergeQueue: false }],
-  [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false }],
-  [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true }],
+  [`env_${Aqual}`, { number: 2871, title: "Unify supplier import errors", url: "https://github.com/example/npi-manager/pull/2871", state: "open", inMergeQueue: false, checks: { state: "pending", total: 14, passed: 12, failed: 0, pending: 2 } }],
+  [`env_${Dtable}`, { number: 2866, title: "Vendor scorecard page", url: "https://github.com/example/npi-manager/pull/2866", state: "draft", inMergeQueue: false, checks: null }],
+  [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false, checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
+  [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true, checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
 ]);
 workItems.forEach((id, index) => {
   if (index === 3) return;
@@ -224,6 +224,7 @@ workItems.forEach((id, index) => {
     url: `https://github.com/example/npi-manager/pull/${2900 - index}`,
     state: index <= 2 ? "open" : "merged",
     inMergeQueue: index === 2,
+    checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 },
   });
 });
 const trail = new Map<string, TrailFacts>([
@@ -273,6 +274,11 @@ const verification: VerificationRow[] = [
   row("vs_3412_c", "e71f5a2", "01-lint", "lint", "npm run verify:lint", 50, 48, "passed", null),
   row("vs_3412_c", "e71f5a2", "02-types", "typecheck", "npm run verify:typecheck", 48, 45, "passed", null),
   row("vs_3412_c", "e71f5a2", "04-db", "database-tests", "npm run test:db", 44, null, "running", null),
+  // Witnessed on an orb, outside the run's worktree: it reaches the run by its commit.
+  ...[
+    row("vs_orb_9d03", "9d03e7a", "01-lint", "lint", "npm run verify:lint", 86, 85, "passed", null),
+    row("vs_orb_9d03", "9d03e7a", "04-db", "database-tests", "npm run test:db", 85, 74, "passed", null),
+  ].map((entry): VerificationRow => ({ ...entry, threadId: null, worktree: "orb-3/npi-manager", hostLabel: "orb-3", matchedBy: "head" })),
 ];
 
 /** A flat synthetic screenshot, drawn as SVG so the demo stays one file. */
@@ -318,6 +324,8 @@ const index = buildIndex({
   trail,
   openDecisions,
   blockedKeys: new Set(["NM-3377"]),
+  // The builder's comment on NM-3377 when it stopped.
+  blockedNotes: new Map([["NM-3377", { at: ago(60 * 20), line: "the Okta sandbox tenant needs an admin to approve the app" }]]),
   prs,
   taskLabels: new Map(),
 });
@@ -330,7 +338,8 @@ export function demoRunDetail(rootId: string, view: PageView & { before: number 
     index,
     rootId,
     {
-      verification,
+      // The server reads only the rows that reached this run; here they are all NM-3412's.
+      verification: rootId === A ? verification : [],
       decisions: decisionsByRoot.get(rootId) ?? [],
       screenshots: screenshotsByRoot.get(rootId) ?? [],
       unavailable: [],

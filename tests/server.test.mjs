@@ -28,12 +28,14 @@ const PLUGIN_READS = new Set([
   "bots-sidebar.bots_list",
   "trail.trail_view",
   "bb--github-pr-status.pullRequests",
+  "bb--git.status",
   "tasks.listProjects",
   "tasks.listLabels",
   "tasks.listTasks",
   "tasks.getTask",
   "tasks.getTaskByKey",
   "tasks.listAttachments",
+  "tasks.listComments",
 ]);
 
 function bbThread(id, overrides = {}) {
@@ -107,10 +109,20 @@ const TASKS = [
   { id: "task_3500", key: "NM-3500", title: "Fix the login copy", status: "in_progress", parentTaskId: null, createdAt: at(5 * HOUR), updatedAt: at(HOUR), labelIds: ["lbl_blocked"] },
 ];
 
+/** Comments on the blocked task: an older `Blocked:` line, a newer one, and a comment that blocks nothing. */
+const COMMENTS = [
+  { taskId: "task_3500", body: "Blocked: waiting on the copy deck", createdAt: at(4 * HOUR) },
+  { taskId: "task_3500", body: "**Blocked:** waiting on legal to approve the new copy\nThey answer on Fridays.", createdAt: at(2 * HOUR) },
+  { taskId: "task_3500", body: "Picked this up again.", createdAt: at(HOUR) },
+];
+
 /** `tasks.listTasks` on a task list: every label asked for, and one of the statuses when given. */
 function listedTasks(tasks, input) {
   return tasks.filter((task) => (input.labelIds ?? []).every((label) => task.labelIds.includes(label)) && (input.statuses === undefined || input.statuses.includes(task.status)));
 }
+
+const HEAD_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const EARLIER_SHA = "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567";
 
 function pluginRpc({ pluginId, method, input }) {
   const key = `${pluginId}.${method}`;
@@ -127,6 +139,14 @@ function pluginRpc({ pluginId, method, input }) {
             : [id, { outcome: "none" }],
         ),
       );
+    case "bb--git.status":
+      return Object.fromEntries(
+        input.keys.map((id) =>
+          id === "env_thr_root000001"
+            ? [id, { outcome: "available", workspace: { checkout: { kind: "branch", branchName: "fv-41", headSha: HEAD_SHA }, mergeBase: { commits: [{ sha: HEAD_SHA }, { sha: EARLIER_SHA }] } } }]
+            : [id, { outcome: "unavailable", failure: { code: "path_not_found", workspacePath: "/gone", message: "gone" } }],
+        ),
+      );
     case "tasks.listProjects":
       return { projects: [{ id: "tproj_nm", prefix: "NM" }] };
     case "tasks.listLabels":
@@ -139,6 +159,8 @@ function pluginRpc({ pluginId, method, input }) {
       return { task: TASKS.find((task) => task.id === input.taskId) ?? null };
     case "tasks.listAttachments":
       return { attachments: [] };
+    case "tasks.listComments":
+      return { comments: COMMENTS.filter((comment) => comment.taskId === input.taskId) };
     default:
       throw new Error(`unexpected plugin RPC ${key}`);
   }
@@ -167,7 +189,7 @@ async function start(
     },
     experimental_callHostRpc: async (call) => {
       hostCalls.push(call);
-      return { code: 0, stdout: METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
+      return { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
     },
   });
   await createFactoryPlugin({ ...FAST, ...tuning })(fake.bb);
@@ -231,8 +253,13 @@ test("an index pass groups threads into runs and explains where each stands", as
   assert.equal(deskRun.starter.kind, "desk");
   assert.equal(deskRun.starter.label, "Chief desk");
   assert.equal(deskRun.status, "blocked");
+  // Why and since when: the newest `Blocked:` comment on NM-3500, not the newest comment.
+  assert.equal(deskRun.statusReason, "waiting on legal to approve the new copy");
+  assert.equal(deskRun.since, Date.parse(at(2 * HOUR)));
 
-  assert.equal(runs.find((run) => run.rootId === "thr_failed0001").status, "failed");
+  const failed = runs.find((run) => run.rootId === "thr_failed0001");
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.since, Date.parse(at(5 * HOUR)), "since its failed turn ended");
   assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });
@@ -689,7 +716,7 @@ test("a work item's own state wins over its task's blocked label", async () => {
   assert.equal(run(ITEM.done).status, "complete", "finished: its task is done");
   assert.equal(run(ITEM.canceled).status, "complete", "finished: its task is canceled");
   assert.equal(run(ITEM.draft).status, "blocked", "unfinished: its pull request is still a draft");
-  assert.equal(run(ITEM.draft).statusReason, `NM-${2000 + ITEM.draft} is labelled blocked`);
+  assert.equal(run(ITEM.draft).statusReason, `No Blocked: comment on NM-${2000 + ITEM.draft}`);
   assert.equal(run(ITEM.interrupted).status, "blocked", "unfinished: its last turn was interrupted");
 
   // The Runs list's Blocked count is the unfinished items only, and the run page agrees.
@@ -698,5 +725,44 @@ test("a work item's own state wins over its task's blocked label", async () => {
   assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.ended) })).summary.status, "complete");
   assert.equal((await harness.callRpc("run_detail", { rootId: id(ITEM.interrupted) })).summary.status, "blocked");
   assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("receipts join a run by its worktree and by the commits on its pull request's branch, with the PR's hosted checks", async () => {
+  const row = (sessionId, worktree, headSha, host, status = "passed") =>
+    JSON.stringify({ sessionId, sessionStatus: "complete", superseded: false, worktree, headSha, host: { label: host }, commandId: `${sessionId}-lint`, requirement: "lint", script: "npm run lint", startedAt: new Date(now - HOUR).toISOString(), finishedAt: new Date(now - HOUR + MIN).toISOString(), status });
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+    hostStdout: [
+      row("vs_worktree", "/work/npi-manager-thr_root000001", EARLIER_SHA, "MacBook Pro"),
+      row("vs_orb", "/orb/npi-manager", HEAD_SHA, "orb-3"),
+      row("vs_other", "/orb/npi-manager", "ffffffffffffffffffffffffffffffffffffffff", "orb-3", "failed"),
+    ].join("\n"),
+    pluginRpc: (call) =>
+      call.pluginId === "bb--github-pr-status"
+        ? Object.fromEntries(
+            call.input.keys.map((id) => [
+              id,
+              id === "env_thr_root000001"
+                ? { outcome: "available", pullRequest: { number: 41, title: "Factory views", url: "https://github.com/example/factory/pull/41", state: "open", inMergeQueue: false, checks: { state: "failing", totalCount: 9, passedCount: 7, failedCount: 1, pendingCount: 1 } } }
+                : { outcome: "none" },
+            ]),
+          )
+        : pluginRpc(call),
+  };
+  const { harness } = await start({ projectCommands: '[{"project": "proj_npi", "verification": "node scripts/verification.mjs"}]' }, {}, world);
+  await indexOnce(harness);
+  await harness.runSchedule("verification-rows");
+  const detail = await eventually(async () => {
+    const page = await harness.callRpc("run_detail", { rootId: "thr_root000001" });
+    return page.artifacts.receipts.length >= 2 ? page : null;
+  });
+  const receipts = new Map(detail.artifacts.receipts.map((receipt) => [receipt.sessionId, receipt]));
+  assert.equal(receipts.get("vs_worktree")?.matchedBy, "worktree");
+  assert.equal(receipts.get("vs_orb")?.matchedBy, "head", "an orb's command on the PR's head joins by commit");
+  assert.equal(receipts.get("vs_orb")?.hostLabel, "orb-3");
+  assert.ok(!receipts.has("vs_other"), "a commit on no run branch stays out");
+  assert.deepEqual(detail.artifacts.prs[0].checks, { state: "failing", total: 9, passed: 7, failed: 1, pending: 1 });
   await harness.dispose();
 });

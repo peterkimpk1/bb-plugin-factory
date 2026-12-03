@@ -75,6 +75,10 @@ export type ReceiptSession = {
   running: number;
   other: number;
   requirements: string[];
+  /** Where the commands ran, when the row says: an orb, CI, a laptop. */
+  hostLabel: string | null;
+  /** Head: reached the run through a commit on its pull request, not its worktree. */
+  matchedBy: "worktree" | "head";
 };
 
 export function receiptSessions(rows: readonly VerificationRow[]): ReceiptSession[] {
@@ -91,6 +95,8 @@ export function receiptSessions(rows: readonly VerificationRow[]): ReceiptSessio
       running: 0,
       other: 0,
       requirements: [],
+      hostLabel: row.hostLabel,
+      matchedBy: row.matchedBy ?? "worktree",
     };
     session.startedAt = Math.min(session.startedAt, row.startedAt);
     if (row.finishedAt === null) session.running += 1;

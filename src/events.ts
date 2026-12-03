@@ -139,6 +139,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
   let reasoning: string | null = null;
   let permission: string | null = null;
   let open: Turn | null = null;
+  let lastFailure: ThreadActivity["lastFailure"] = null;
   let lastAt: number | null = null;
   let lastSeq = 0;
 
@@ -172,6 +173,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
       for (const limit of limits) if (limit.end === null) limit.end = event.at;
     } else if (event.type === "turn-completed") {
       close(event.outcome, event.at, event.seq);
+      if (event.outcome === "failed") lastFailure = { at: event.at, error: event.error };
     } else if (event.type === "interaction") {
       const known = questions.get(event.interactionId);
       if (event.status === "pending") {
@@ -200,6 +202,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
     model,
     reasoning,
     permission,
+    lastFailure,
   };
 }
 
