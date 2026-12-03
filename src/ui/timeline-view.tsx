@@ -136,13 +136,13 @@ export function TimelineView({
 
 const GapBand = memo(function GapBand({ gap, top, height }: { gap: IdleGap; top: number; height: number }) {
   const label = `${gap.open ? "Idle for" : "Idle"} ${duration(gap.end - gap.start)}${gap.reason === null ? "" : ` · ${WAIT_REASON_LABELS[gap.reason]}`}`;
-  const peter = gap.reason === "question" || gap.reason === "gate" || gap.reason === "decision";
+  const yours = gap.reason === "question" || gap.reason === "gate" || gap.reason === "decision";
   return (
     <Popover>
       <PopoverTrigger
         className={cn(
           "absolute inset-x-0 flex cursor-pointer items-center justify-center border-y border-dashed border-border bg-muted/60 px-3 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          peter ? "text-amber-700 dark:text-amber-300" : null,
+          yours ? "text-amber-700 dark:text-amber-300" : null,
         )}
         style={{ top, height }}
       >

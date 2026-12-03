@@ -45,7 +45,7 @@ export function stepAt(steps: readonly { title: string; startedAt: number | null
 }
 
 const REQUESTER_TITLES: Record<Turn["requester"], string> = {
-  peter: "Turn from Peter",
+  you: "Turn from you",
   agent: "Turn from an agent",
   system: "Turn from BB",
   automation: "Turn from an automation",

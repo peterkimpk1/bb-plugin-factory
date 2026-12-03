@@ -30,7 +30,7 @@ export type ThreadFacts = {
 };
 
 /** Who asked for a turn. */
-export const REQUESTERS = ["peter", "agent", "system", "automation", "notification"] as const;
+export const REQUESTERS = ["you", "agent", "system", "automation", "notification"] as const;
 export type Requester = (typeof REQUESTERS)[number];
 
 /** A thread event the index keeps, cut down to the fields it reads. */
@@ -102,7 +102,7 @@ export type WaitSignal = Interval & { reason: WaitReason; detail: string };
 export const RUN_STATUSES = ["waiting", "running", "failed", "blocked", "complete"] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
-  waiting: "Waiting on Peter",
+  waiting: "Waiting on you",
   running: "Running",
   failed: "Failed",
   blocked: "Blocked",
@@ -118,5 +118,5 @@ export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
 export const RUN_OUTCOMES = ["merged", "closed", "failed", "abandoned", "ended"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-export type StarterKind = "peter" | "automation" | "desk" | "thread" | "unknown";
+export type StarterKind = "you" | "automation" | "desk" | "thread" | "unknown";
 export type Starter = { kind: StarterKind; label: string };

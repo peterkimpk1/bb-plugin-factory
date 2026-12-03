@@ -258,6 +258,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     projectNames: new Map<string, string>(),
     hostNames: new Map<string, string>(),
     unavailable: new Map<string, string>(),
+    /** Plugins running when the last pass began; null when BB could not say. */
+    runningPlugins: null as ReadonlySet<string> | null,
     indexedAt: null as number | null,
     pendingThreads: 0,
     /** The thread ids the last pass listed; a deleted thread drops out before the store prunes it. */
@@ -295,6 +297,47 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       facts.unavailable.set(name, String(error).slice(0, 300));
       bb.log.warn(`${name} unavailable: ${String(error)}`);
     }
+  }
+
+  /**
+   * The other plugins the index reads, and what their facts reset to when the
+   * plugin is not running. They are optional: a BB without one of them shows
+   * no desks, gates, pull requests or task labels, and does not list the
+   * plugin as not answering.
+   */
+  const COMPANIONS = {
+    "Bots (desks)": { pluginId: "bots-sidebar", clear: () => void (facts.desks = new Map()) },
+    Trail: { pluginId: "trail", clear: () => void (facts.trail = new Map()) },
+    "Pull requests": { pluginId: "bb--github-pr-status", clear: () => void (facts.prs = new Map()) },
+    // The commits already recorded stay in the store; without BB's git plugin no new ones are read.
+    "Branch commits": { pluginId: "bb--git", clear: () => undefined },
+    Tasks: {
+      pluginId: "tasks",
+      clear: () => {
+        facts.openDecisions = [];
+        facts.blockedKeys = new Set();
+        facts.blockedNotes = new Map();
+        facts.taskLabels = new Map();
+      },
+    },
+  } as const;
+  const isRunning = (pluginId: string) => facts.runningPlugins === null || facts.runningPlugins.has(pluginId);
+  async function readRunningPlugins(signal: AbortSignal): Promise<void> {
+    try {
+      await pace(signal);
+      const { plugins } = await bb.sdk.plugins.list();
+      facts.runningPlugins = new Set(plugins.filter((plugin) => plugin.status === "running").map((plugin) => plugin.id));
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // Unknown: every companion is tried, and one that fails shows as not answering.
+      facts.runningPlugins = null;
+    }
+  }
+  async function companion(name: keyof typeof COMPANIONS, signal: AbortSignal, work: () => Promise<void>): Promise<void> {
+    const { pluginId, clear } = COMPANIONS[name];
+    if (isRunning(pluginId)) return source(name, signal, work);
+    clear();
+    facts.unavailable.delete(name);
   }
 
   // ---------- reads from BB and other plugins; only the background service makes them ----------
@@ -690,6 +733,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const now = Date.now();
     const cutoff = now - (await settings.get()).windowDays * DAY_MS;
     await source("Thread and machine names", signal, readNames);
+    await readRunningPlugins(signal);
     let threads: ThreadFacts[] = [];
     await source("BB threads", signal, async () => {
       threads = [...(await listThreads(false, signal)), ...(await listThreads(true, signal))].filter((thread) => thread.updatedAt >= cutoff || thread.archivedAt === null);
@@ -697,7 +741,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       facts.listed = new Set(threads.map((thread) => thread.id));
     });
     if (threads.length === 0) return 0;
-    await source("Bots (desks)", signal, () => readDesks(signal));
+    await companion("Bots (desks)", signal, () => readDesks(signal));
 
     // Newest first, so the runs at the top of the list fill in first.
     const cursors = store.cursors();
@@ -733,12 +777,12 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     } else facts.unavailable.delete("Thread events");
 
     const hot = threads.filter((thread) => now - thread.updatedAt < HOT_MS);
-    await source("Trail", signal, async () => {
+    await companion("Trail", signal, async () => {
       facts.trail = await readTrail(hot.map((thread) => thread.id), signal);
     });
-    await source("Pull requests", signal, () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))], signal));
-    await source("Branch commits", signal, () => readCommits(signal));
-    await source("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
+    await companion("Pull requests", signal, () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))], signal));
+    await companion("Branch commits", signal, () => readCommits(signal));
+    await companion("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
     facts.pendingThreads = backlog;
     await rebuild(signal);
     await source("Closing replies", signal, () => readRecentReplies(signal));
@@ -800,7 +844,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const scope = built === null ? null : pageScope(built.index, rootId, { threads: PAGE_TRAIL_THREADS, keys: PAGE_TASK_KEYS });
     if (scope === null) return;
     const unavailable: string[] = [];
-    const guard = async <T>(name: string | null, work: () => Promise<T>, fallback: T): Promise<T> => {
+    const guard = async <T>(name: string | null, pluginId: string, work: () => Promise<T>, fallback: T): Promise<T> => {
+      if (!isRunning(pluginId)) return fallback;
       try {
         return await work();
       } catch (error) {
@@ -809,11 +854,11 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         return fallback;
       }
     };
-    const trail = await guard("Trail", () => readTrail(scope.threadIds, signal), new Map<string, TrailFacts>());
+    const trail = await guard("Trail", "trail", () => readTrail(scope.threadIds, signal), new Map<string, TrailFacts>());
     const at = Date.now();
     for (const [id, view] of trail) facts.pageTrail.set(id, { at, trail: view });
-    const decisions = await guard("Tasks", () => decisionHistory(signal, scope.keys), []);
-    const shots = await guard(null, () => screenshots(signal, scope.keys), []);
+    const decisions = await guard("Tasks", "tasks", () => decisionHistory(signal, scope.keys), []);
+    const shots = await guard(null, "tasks", () => screenshots(signal, scope.keys), []);
     pageExtras.delete(rootId);
     pageExtras.set(rootId, { at: Date.now(), decisions, screenshots: shots, unavailable });
     while (pageExtras.size > PAGE_EXTRAS_MAX) pageExtras.delete(pageExtras.keys().next().value!);

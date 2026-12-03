@@ -11,18 +11,18 @@ const slimAll = (events, context = { hasParent: false }) => events.map((event) =
 
 // ---------- who asked for a turn ----------
 
-test("a user request on a root thread is Peter's", () => {
-  assert.equal(classifyRequester({ initiator: "user", source: "spawn", input: [{ text: "Build it" }] }, { hasParent: false }), "peter");
-  assert.equal(classifyRequester({ initiator: "user", source: "tell", input: [{ text: "steer" }] }, { hasParent: true }), "peter");
+test("a user request on a root thread is yours", () => {
+  assert.equal(classifyRequester({ initiator: "user", source: "spawn", input: [{ text: "Build it" }] }, { hasParent: false }), "you");
+  assert.equal(classifyRequester({ initiator: "user", source: "tell", input: [{ text: "steer" }] }, { hasParent: true }), "you");
 });
 
-test("an agent's spawn of a child, an agent tell and a system turn are not Peter's", () => {
+test("an agent's spawn of a child, an agent tell and a system turn are not yours", () => {
   assert.equal(classifyRequester({ initiator: "user", source: "spawn", input: [] }, { hasParent: true }), "agent");
   assert.equal(classifyRequester({ initiator: "agent", source: "tell" }, { hasParent: true }), "agent");
   assert.equal(classifyRequester({ initiator: "system", source: "tell" }, { hasParent: false }), "system");
 });
 
-test("automations and task-comment notifications are told apart from Peter", () => {
+test("automations and task-comment notifications are told apart from you", () => {
   assert.equal(classifyRequester({ initiator: "user", source: "spawn", originPluginId: "automations", input: [] }, { hasParent: false }), "automation");
   assert.equal(classifyRequester({ initiator: "user", input: [{ text: "[bb automation due:auto_1]\n\nWeekly deck" }] }, { hasParent: false }), "automation");
   assert.equal(classifyRequester({ initiator: "user", input: [{ text: "New comment on task NM-12 from Peter: ok" }] }, { hasParent: false }), "notification");
@@ -55,11 +55,11 @@ test("turns open on start and close on completion, with the requester and model 
   assert.deepEqual(
     turns.map((turn) => [turn.startedAt, turn.endedAt, turn.outcome, turn.requester, turn.model]),
     [
-      [T0 + 1000, T0 + 5 * MIN, "completed", "peter", "claude-opus-5-5"],
+      [T0 + 1000, T0 + 5 * MIN, "completed", "you", "claude-opus-5-5"],
       [T0 + 60 * MIN, T0 + 70 * MIN, "failed", "agent", "claude-opus-5-5"],
     ],
   );
-  assert.equal(firstRequest.requester, "peter");
+  assert.equal(firstRequest.requester, "you");
 });
 
 test("a new start with no end in between marks the last turn interrupted", () => {
@@ -157,17 +157,17 @@ test("a parent cycle leaves its threads out instead of looping", () => {
   assert.deepEqual(runs.roots, ["thr_ok"]);
 });
 
-test("the starter is the desk, a missing parent, an automation, or Peter", () => {
+test("the starter is the desk, a missing parent, an automation, or you", () => {
   assert.deepEqual(starterOf({ parentId: "thr_chief", originPluginId: "bots-sidebar" }, null, desks), { kind: "desk", label: "Chief desk" });
   assert.deepEqual(starterOf({ parentId: "thr_gone", originPluginId: null }, null, desks), { kind: "thread", label: "A parent thread" });
   assert.equal(starterOf({ parentId: null, originPluginId: "automations" }, null, desks).kind, "automation");
-  assert.equal(starterOf({ parentId: null, originPluginId: null }, { at: T0, requester: "peter", text: "" }, desks).kind, "peter");
+  assert.equal(starterOf({ parentId: null, originPluginId: null }, { at: T0, requester: "you", text: "" }, desks).kind, "you");
   assert.equal(starterOf({ parentId: null, originPluginId: null }, null, desks).kind, "unknown");
 });
 
-test("run status puts Peter's attention first, then live work, failure, the blocked label", () => {
-  const base = { waitingOnPeter: false, running: false, rootFailed: false, blocked: false, finished: false };
-  assert.equal(runStatus({ ...base, waitingOnPeter: true, running: true, rootFailed: true }), "waiting");
+test("run status puts your attention first, then live work, failure, the blocked label", () => {
+  const base = { waitingOnYou: false, running: false, rootFailed: false, blocked: false, finished: false };
+  assert.equal(runStatus({ ...base, waitingOnYou: true, running: true, rootFailed: true }), "waiting");
   assert.equal(runStatus({ ...base, running: true, blocked: true }), "running");
   assert.equal(runStatus({ ...base, rootFailed: true, blocked: true }), "failed");
   assert.equal(runStatus({ ...base, blocked: true }), "blocked");

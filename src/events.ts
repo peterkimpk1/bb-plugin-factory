@@ -53,7 +53,7 @@ function eventMs(value: number | string): number {
 /**
  * Who asked for a turn. An agent's `bb thread spawn` and an automation's run
  * are both recorded with initiator "user", so the thread's parent and the
- * automation marker tell them apart from Peter.
+ * automation marker tell them apart from you, the person who owns this BB.
  */
 export function classifyRequester(data: Record<string, unknown>, thread: ThreadContext): Requester {
   if (data.initiator === "agent") return "agent";
@@ -62,7 +62,7 @@ export function classifyRequester(data: Record<string, unknown>, thread: ThreadC
   if (NOTIFICATION_RE.test(first)) return "notification";
   if (data.originPluginId === "automations" || AUTOMATION_RE.test(first)) return "automation";
   if (data.source === "spawn" && thread.hasParent) return "agent";
-  return "peter";
+  return "you";
 }
 
 /** "...available at 2026-11-28T17:00:00.156Z..." in an Account Pooler 429. */
