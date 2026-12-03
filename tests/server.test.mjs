@@ -34,6 +34,7 @@ const PLUGIN_READS = new Set([
   "tasks.getTask",
   "tasks.getTaskByKey",
   "tasks.listAttachments",
+  "tasks.listComments",
 ]);
 
 function bbThread(id, overrides = {}) {
@@ -107,6 +108,13 @@ const TASKS = [
   { id: "task_3500", key: "NM-3500", title: "Fix the login copy", status: "in_progress", parentTaskId: null, createdAt: at(5 * HOUR), updatedAt: at(HOUR), labelIds: ["lbl_blocked"] },
 ];
 
+/** Comments on the blocked task: an older `Blocked:` line, a newer one, and a comment that blocks nothing. */
+const COMMENTS = [
+  { taskId: "task_3500", body: "Blocked: waiting on the copy deck", createdAt: at(4 * HOUR) },
+  { taskId: "task_3500", body: "**Blocked:** waiting on legal to approve the new copy\nThey answer on Fridays.", createdAt: at(2 * HOUR) },
+  { taskId: "task_3500", body: "Picked this up again.", createdAt: at(HOUR) },
+];
+
 /** `tasks.listTasks` on a task list: every label asked for, and one of the statuses when given. */
 function listedTasks(tasks, input) {
   return tasks.filter((task) => (input.labelIds ?? []).every((label) => task.labelIds.includes(label)) && (input.statuses === undefined || input.statuses.includes(task.status)));
@@ -139,6 +147,8 @@ function pluginRpc({ pluginId, method, input }) {
       return { task: TASKS.find((task) => task.id === input.taskId) ?? null };
     case "tasks.listAttachments":
       return { attachments: [] };
+    case "tasks.listComments":
+      return { comments: COMMENTS.filter((comment) => comment.taskId === input.taskId) };
     default:
       throw new Error(`unexpected plugin RPC ${key}`);
   }
@@ -231,8 +241,13 @@ test("an index pass groups threads into runs and explains where each stands", as
   assert.equal(deskRun.starter.kind, "desk");
   assert.equal(deskRun.starter.label, "Chief desk");
   assert.equal(deskRun.status, "blocked");
+  // Why and since when: the newest `Blocked:` comment on NM-3500, not the newest comment.
+  assert.equal(deskRun.statusReason, "waiting on legal to approve the new copy");
+  assert.equal(deskRun.since, Date.parse(at(2 * HOUR)));
 
-  assert.equal(runs.find((run) => run.rootId === "thr_failed0001").status, "failed");
+  const failed = runs.find((run) => run.rootId === "thr_failed0001");
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.since, Date.parse(at(5 * HOUR)), "since its failed turn ended");
   assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });
@@ -689,7 +704,7 @@ test("a work item's own state wins over its task's blocked label", async () => {
   assert.equal(run(ITEM.done).status, "complete", "finished: its task is done");
   assert.equal(run(ITEM.canceled).status, "complete", "finished: its task is canceled");
   assert.equal(run(ITEM.draft).status, "blocked", "unfinished: its pull request is still a draft");
-  assert.equal(run(ITEM.draft).statusReason, `NM-${2000 + ITEM.draft} is labelled blocked`);
+  assert.equal(run(ITEM.draft).statusReason, `No Blocked: comment on NM-${2000 + ITEM.draft}`);
   assert.equal(run(ITEM.interrupted).status, "blocked", "unfinished: its last turn was interrupted");
 
   // The Runs list's Blocked count is the unfinished items only, and the run page agrees.

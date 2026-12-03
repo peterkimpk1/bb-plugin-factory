@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
 import type { AgentRow, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
+import { statusLine } from "./glance";
 import { useHost, useLoad, useNow } from "./host";
 import { ColumnChip, EmptyState, PrChip, PrLink, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 import { SummaryPane } from "./summary-pane";
@@ -106,8 +107,11 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className={cn(summary.status === "waiting" ? "text-amber-700 dark:text-amber-300" : null)}>
-            {RUN_STATUS_LABELS[summary.status]}
-            {summary.statusReason === null ? "" : `: ${summary.statusReason}`}
+            {summary.workItems !== null
+              ? `Standing coordinator · ${plural(summary.workItems, "work item")}`
+              : (summary.status === "blocked" || summary.status === "failed") && summary.since !== null
+                ? statusLine(summary, now)
+                : [RUN_STATUS_LABELS[summary.status], statusLine(summary, now)].filter(Boolean).join(": ")}
           </span>
           <span aria-hidden>·</span>
           <span className="inline-flex items-center gap-1">

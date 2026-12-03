@@ -34,8 +34,13 @@ export const runSummarySchema = z.object({
   lastActiveAt: z.number(),
   starter: starterSchema,
   status: z.enum(RUN_STATUSES),
-  /** One line on why: "A question in Build the Factory plugin", "Now in Review". */
+  /**
+   * One line on why: "A question in Build the Factory plugin", "Now in Review";
+   * for a failed run its last error, for a blocked one its latest `Blocked:` comment.
+   */
   statusReason: z.string().nullable(),
+  /** When the run entered its status, when known: the question, the failure, the `Blocked:` comment. */
+  since: z.number().nullable(),
   threadCount: z.number(),
   /** The column of the latest turn. */
   stage: columnSchema.nullable(),

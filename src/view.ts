@@ -6,6 +6,7 @@ import { COLUMN_LABELS, type Column, type ThreadActivity, type ThreadFacts, type
 import { groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
 import { idleGaps, stepAt, turnBlock, verificationBlock, type Block } from "./timeline";
 import { receiptSessions } from "./verification";
+import type { BlockedNote } from "./blocked";
 import { waitSignals, type DecisionTask, type TrailStep } from "./waits";
 import type { AgentRow, PrRef, RunDetail, RunSummary } from "./contract";
 
@@ -22,6 +23,8 @@ export type Snapshot = {
   trail: ReadonlyMap<string, TrailFacts>;
   openDecisions: readonly OpenDecision[];
   blockedKeys: ReadonlySet<string>;
+  /** Blocked task key → its latest `Blocked:` comment; a blocked key with none is absent. */
+  blockedNotes: ReadonlyMap<string, BlockedNote>;
   /** Environment id → its pull request, when the PR status plugin knows one. */
   prs: ReadonlyMap<string, PrRef>;
   /** Task key → its label names, lowercased, for the column function. */
@@ -88,7 +91,7 @@ export function buildIndex(snapshot: Snapshot): Index {
   return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
-const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null };
+const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
 const QUIET_GAP_MS = 15 * 60_000;
 
 function activityOf(index: Index, threadId: string): ThreadActivity {
@@ -129,19 +132,25 @@ function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
   return [...seen.values()];
 }
 
-/** Why a run waits on Peter now, or null. */
-function peterWait(index: Index, members: readonly ThreadFacts[]): string | null {
+/** Why a run waits on Peter now, and since when when the index knows; null when it does not wait. */
+function peterWait(index: Index, members: readonly ThreadFacts[]): { reason: string; since: number | null } | null {
   for (const thread of members) {
     const question = activityOf(index, thread.id).questions.find((entry) => entry.end === null);
-    if (thread.hasPendingInteraction || question !== undefined) return `A question in ${thread.title}`;
+    if (thread.hasPendingInteraction || question !== undefined) return { reason: `A question in ${thread.title}`, since: question?.start ?? null };
   }
   for (const thread of members) {
     const trail = index.snapshot.trail.get(thread.id);
-    if (trail?.needsYou) return trail.gateSummary === null ? `A Trail gate in ${thread.title}` : `Trail gate: ${trail.gateSummary}`;
+    if (trail?.needsYou) return { reason: trail.gateSummary === null ? `A Trail gate in ${thread.title}` : `Trail gate: ${trail.gateSummary}`, since: null };
   }
   const keys = new Set(runKeys(members));
   const decision = index.snapshot.openDecisions.find((entry) => keys.has(entry.key) || (entry.parentKey !== null && keys.has(entry.parentKey)));
-  return decision === undefined ? null : `Decision ${decision.key}: ${decision.title}`;
+  return decision === undefined ? null : { reason: `Decision ${decision.key}: ${decision.title}`, since: null };
+}
+
+/** The first line of an error, cut to a line's length. */
+function firstLine(text: string): string {
+  const line = text.trim().split("\n")[0]!.trim();
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
 function latestTurnColumn(index: Index, members: readonly ThreadFacts[]): Column | null {
@@ -186,12 +195,27 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const itemEnded = coordinator !== undefined && !prOpen && rootActivity.turns.at(-1)?.outcome === "completed";
   const finished = pr?.state === "merged" || itemEnded;
   const status = runStatus({ waitingOnPeter: waiting !== null, running: working || queued, rootFailed, blocked, finished });
+  // Failed and Blocked say why in one line and since when, so a pile of them can be read oldest first.
+  const failure = rootActivity.lastFailure;
+  const note = taskKey === null ? undefined : index.snapshot.blockedNotes.get(taskKey);
   const reason: Record<typeof status, string | null> = {
-    waiting,
+    waiting: waiting?.reason ?? null,
     running: !working && queued ? `PR #${pr.number} is queued for merge` : stage === null ? null : `Now in ${COLUMN_LABELS[stage]}`,
-    failed: root.status === "error" ? "The root thread stopped with an error" : "The root thread's last turn failed",
-    blocked: taskKey === null ? null : `${taskKey} is labelled blocked`,
+    failed:
+      failure?.error != null && failure.error.trim() !== ""
+        ? firstLine(failure.error)
+        : root.status === "error"
+          ? "The root thread stopped with an error"
+          : "The root thread's last turn failed",
+    blocked: note !== undefined ? note.line : taskKey === null ? null : `No Blocked: comment on ${taskKey}`,
     complete: pr?.state === "merged" ? `PR #${pr.number} merged` : null,
+  };
+  const since: Record<typeof status, number | null> = {
+    waiting: waiting?.since ?? null,
+    running: null,
+    failed: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    blocked: note?.at ?? null,
+    complete: null,
   };
   return {
     rootId,
@@ -205,6 +229,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
+    since: since[status],
     threadCount: members.length,
     stage,
     pr,

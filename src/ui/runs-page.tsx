@@ -1,8 +1,10 @@
 // Runs: one row per run, newest first. Who started it, when, where it runs,
 // where it stands, and its pull request. A standing coordinator, such as the
-// merge queue thread, is a group: its row heads its work items, each with its
-// own status and pull request. The counts and filters see the work items, not
-// the coordinator, which is always running.
+// merge queue thread, is not a run: it has its own tab, where its row leads
+// with what needs Peter and heads its work items. Its work items are runs and
+// stay in the Runs list, each with its own status and pull request; the counts
+// and filters see them, never the coordinator. Failed and Blocked read oldest
+// first, each with how long it has sat and why.
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
@@ -10,8 +12,9 @@ import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import type { RunSummary } from "../contract";
 import { ago, dateTime, plural } from "./format";
+import { coordinatorLine, listOrder, scopeRuns, statusCounts, statusLine } from "./glance";
 import { useHost, useLoad, useNow } from "./host";
-import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, UnavailableNote } from "./parts";
+import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 
 /** Peter's attention first, then the rest in the order a run moves through them. */
 const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
@@ -26,23 +29,30 @@ export function RunsPage() {
   const host = useHost();
   const now = useNow();
   const { data, error, loading } = useLoad("runs_list", () => host.runsList());
+  const [section, setSection] = useState<"runs" | "coordinators">("runs");
   const [mine, setMine] = useState(false);
   const [status, setStatus] = useState<RunStatus | null>(null);
   const [query, setQuery] = useState("");
 
   const coordinators = useMemo(() => new Map((data?.runs ?? []).filter((run) => run.workItems !== null).map((run) => [run.rootId, run])), [data]);
-  const scoped = useMemo(
-    () =>
-      (data?.runs ?? []).filter(
-        (run) => run.workItems === null && (!mine || run.starter.kind === "peter" || coordinators.get(run.partOf?.rootId ?? "")?.starter.kind === "peter"),
-      ),
-    [data, mine, coordinators],
-  );
-  const counts = useMemo(() => {
-    const result = new Map<RunStatus, number>(STATUS_ORDER.map((entry) => [entry, 0]));
-    for (const run of scoped) result.set(run.status, (result.get(run.status) ?? 0) + 1);
-    return result;
-  }, [scoped]);
+  const scoped = useMemo(() => scopeRuns(data?.runs ?? [], mine), [data, mine]);
+  /** Each coordinator with every work item the list holds, newest coordinator first. */
+  const groups = useMemo(() => {
+    const items = new Map<string, RunSummary[]>();
+    for (const run of data?.runs ?? []) {
+      if (run.partOf === null) continue;
+      const list = items.get(run.partOf.rootId) ?? [];
+      list.push(run);
+      items.set(run.partOf.rootId, list);
+    }
+    const needle = query.trim().toLowerCase();
+    return [...coordinators.values()]
+      .filter((coordinator) => !mine || coordinator.starter.kind === "peter")
+      .filter((coordinator) => needle === "" || coordinator.title.toLowerCase().includes(needle))
+      .sort((left, right) => right.startedAt - left.startedAt)
+      .map((coordinator) => ({ coordinator, items: (items.get(coordinator.rootId) ?? []).sort((left, right) => right.startedAt - left.startedAt) }));
+  }, [data, coordinators, mine, query]);
+  const counts = useMemo(() => statusCounts(scoped), [scoped]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return scoped
@@ -54,28 +64,8 @@ export function RunsPage() {
           (run.taskKey ?? "").toLowerCase().includes(needle) ||
           (run.partOf?.title ?? "").toLowerCase().includes(needle),
       )
-      .sort((left, right) => right.startedAt - left.startedAt);
+      .sort(listOrder(status));
   }, [scoped, status, query]);
-  /** Shown runs, with each coordinator's work items gathered under it at the place of its newest one. */
-  const rows = useMemo(() => {
-    const result: ({ kind: "run"; run: RunSummary } | { kind: "group"; coordinator: RunSummary; items: RunSummary[] })[] = [];
-    const groups = new Map<string, RunSummary[]>();
-    for (const run of shown) {
-      const coordinator = run.partOf === null ? undefined : coordinators.get(run.partOf.rootId);
-      if (coordinator === undefined) {
-        result.push({ kind: "run", run });
-        continue;
-      }
-      const items = groups.get(coordinator.rootId);
-      if (items !== undefined) items.push(run);
-      else {
-        const created = [run];
-        groups.set(coordinator.rootId, created);
-        result.push({ kind: "group", coordinator, items: created });
-      }
-    }
-    return result;
-  }, [shown, coordinators]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // Stable, so each memoized row renders again only when its run changes.
   const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
@@ -94,21 +84,34 @@ export function RunsPage() {
   }
   // Right after a reload the service is still loading the index from the store.
   if (data.runs.length === 0 && data.sources.threads === 0 && data.sources.indexedAt === null) return <Spinner label="Reading runs" />;
+  const needsYou = groups.some((group) => group.items.some((item) => item.status === "waiting"));
   return (
     <div className="space-y-3">
+      <Tabs
+        value={section}
+        tabs={[
+          { value: "runs", label: "Runs", count: scoped.length },
+          { value: "coordinators", label: needsYou ? "Coordinators · needs you" : "Coordinators", count: coordinators.size },
+        ]}
+        onChange={setSection}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <FilterChip active={mine} onClick={() => setMine((value) => !value)} title="Runs you started yourself, not through a desk or an automation">
           Mine
         </FilterChip>
-        <span className="mx-1 h-5 w-px bg-border" aria-hidden />
-        {STATUS_ORDER.filter((entry) => (counts.get(entry) ?? 0) > 0 || entry === status).map((entry) => (
-          <FilterChip key={entry} active={status === entry} attention={entry === "waiting"} onClick={() => setStatus((current) => (current === entry ? null : entry))}>
-            {entry === "waiting" ? <StatusGlyph status="waiting" className="size-3.5" /> : null}
-            {RUN_STATUS_LABELS[entry]}
-            <span className="font-mono text-xs opacity-70">{counts.get(entry) ?? 0}</span>
-          </FilterChip>
-        ))}
-        {status !== null || mine ? (
+        {section === "runs" ? (
+          <>
+            <span className="mx-1 h-5 w-px bg-border" aria-hidden />
+            {STATUS_ORDER.filter((entry) => (counts.get(entry) ?? 0) > 0 || entry === status).map((entry) => (
+              <FilterChip key={entry} active={status === entry} attention={entry === "waiting"} onClick={() => setStatus((current) => (current === entry ? null : entry))}>
+                {entry === "waiting" ? <StatusGlyph status="waiting" className="size-3.5" /> : null}
+                {RUN_STATUS_LABELS[entry]}
+                <span className="font-mono text-xs opacity-70">{counts.get(entry) ?? 0}</span>
+              </FilterChip>
+            ))}
+          </>
+        ) : null}
+        {(section === "runs" && status !== null) || mine ? (
           <button
             type="button"
             className="cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
@@ -122,37 +125,51 @@ export function RunsPage() {
         ) : null}
         <div className="relative ml-auto w-full sm:w-60">
           <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search runs or task keys" aria-label="Search runs" className="h-8 pl-8 text-sm" />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={section === "runs" ? "Search runs or task keys" : "Search coordinators"}
+            aria-label={section === "runs" ? "Search runs" : "Search coordinators"}
+            className="h-8 pl-8 text-sm"
+          />
         </div>
       </div>
 
-      {shown.length === 0 ? (
+      {section === "coordinators" ? (
+        groups.length === 0 ? (
+          <EmptyState icon="Layers" title={coordinators.size === 0 ? "No standing coordinators" : "No coordinators match"}>
+            {coordinators.size === 0 ? "A thread that keeps starting work as its children over days is listed here, apart from runs." : "Change the filters or the search."}
+          </EmptyState>
+        ) : (
+          <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            {groups.map((group) => (
+              <WorkGroup
+                key={group.coordinator.rootId}
+                coordinator={group.coordinator}
+                items={group.items}
+                now={now}
+                expanded={expanded.has(group.coordinator.rootId)}
+                onToggle={toggle}
+                onOpen={open}
+              />
+            ))}
+          </ul>
+        )
+      ) : shown.length === 0 ? (
         <EmptyState icon="ListFilter" title={scoped.length === 0 ? "No runs yet" : "No runs match"}>
           {scoped.length === 0 ? "Runs appear here as BB threads start." : "Change the filters or the search."}
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-          {rows.map((row) =>
-            row.kind === "run" ? (
-              <RunRow key={row.run.rootId} run={row.run} now={now} onOpen={open} />
-            ) : (
-              <WorkGroup
-                key={row.coordinator.rootId}
-                coordinator={row.coordinator}
-                items={row.items}
-                now={now}
-                expanded={expanded.has(row.coordinator.rootId)}
-                onToggle={toggle}
-                onOpen={open}
-              />
-            ),
-          )}
+          {shown.map((run) => (
+            <RunRow key={run.rootId} run={run} now={now} onOpen={open} />
+          ))}
         </ul>
       )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
-          {plural(shown.length, "run")} · {plural(data.sources.threads, "thread")} indexed
+          {section === "runs" ? plural(shown.length, "run") : plural(groups.length, "coordinator")} · {plural(data.sources.threads, "thread")} indexed
           {data.sources.indexedAt === null ? "" : `, updated ${ago(data.sources.indexedAt, now)}`}
         </span>
         {data.sources.pendingThreads > 0 ? <span>Reading {plural(data.sources.pendingThreads, "thread")}…</span> : null}
@@ -214,7 +231,9 @@ const WorkGroup = memo(function WorkGroup({
         <Icon name="Layers" className="size-4 text-muted-foreground" aria-label="Standing coordinator" />
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium">{coordinator.title}</span>
-          <span className="block truncate text-xs text-muted-foreground">Standing coordinator · {plural(coordinator.workItems ?? items.length, "work item")}</span>
+          <span className={cn("block truncate text-xs", items.some((item) => item.status === "waiting") ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>
+            {coordinatorLine(items, coordinator.workItems ?? items.length)}
+          </span>
         </span>
         <span className="flex items-center gap-2">
           {where === "" ? null : (
@@ -251,7 +270,8 @@ const WorkGroup = memo(function WorkGroup({
 const RunRow = memo(function RunRow({ run, now, nested = false, onOpen: openRun }: { run: RunSummary; now: number; nested?: boolean; onOpen: (rootId: string) => void }) {
   const onOpen = () => openRun(run.rootId);
   const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
-  const second = [run.status === "complete" && run.statusReason === null ? null : run.statusReason, plural(run.threadCount, "agent")].filter(Boolean).join(" · ");
+  // In a coordinator's group the coordinator is the heading; in the Runs list a work item names it.
+  const second = [statusLine(run, now), plural(run.threadCount, "agent"), nested || run.partOf === null ? null : `via ${run.partOf.title}`].filter(Boolean).join(" · ");
   // The whole row opens the run: its button stretches over the row. The pull
   // request is a link of its own, never inside the button; the cluster it sits
   // in rises above the button so its tooltips show, and opens the run too.

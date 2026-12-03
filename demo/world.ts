@@ -54,7 +54,7 @@ function thread(id: string, facts: Partial<ThreadFacts> & { title: string; creat
 
 type From = "peter" | "agent" | "bb" | "automation";
 /** One turn: the request, its start and (unless still running) its end, plus its closing reply. */
-function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed") {
+function turn(id: string, from: From, start: number, end: number | null, prompt: string, reply: string, outcome = "completed", error: string | null = null) {
   const model = models.get(id)!;
   const list = events.get(id)!;
   const text = from === "automation" ? `[bb automation nightly-deps] ${prompt}` : prompt;
@@ -66,7 +66,7 @@ function turn(id: string, from: From, start: number, end: number | null, prompt:
   });
   list.push({ seq: ++seq, type: "turn/started", createdAt: ago(start) + 5_000, data: {} });
   if (end !== null) {
-    list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: { status: outcome } });
+    list.push({ seq: ++seq, type: "turn/completed", createdAt: ago(end), data: error === null ? { status: outcome } : { status: outcome, error: { message: error } } });
     replies.get(id)!.set(seq, reply === "" ? { at: 0, text: null } : { at: ago(end) - 20_000, text: reply });
   }
   const facts = threads.find((entry) => entry.id === id)!;
@@ -161,7 +161,7 @@ turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake agains
 // ---------- G: failed, started by the Chief desk ----------
 
 const G = thread("thr_g0000fail0", { parentId: "thr_chiefdesk0", title: "Rebuild the verification cache", createdAt: ago(470), status: "error" });
-turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed");
+turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed", "ENOSPC: no space left on device, write '/Users/peterkim/.cache/npi-manager/verify.db'");
 
 // ---------- H–M: complete ----------
 
@@ -318,6 +318,8 @@ const index = buildIndex({
   trail,
   openDecisions,
   blockedKeys: new Set(["NM-3377"]),
+  // The builder's comment on NM-3377 when it stopped.
+  blockedNotes: new Map([["NM-3377", { at: ago(60 * 20), line: "the Okta sandbox tenant needs an admin to approve the app" }]]),
   prs,
   taskLabels: new Map(),
 });

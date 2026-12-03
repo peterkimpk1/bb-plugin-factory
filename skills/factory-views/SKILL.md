@@ -8,11 +8,19 @@ description: Read the Factory panel (Runs, run page, Dashboard) and configure it
 Factory is a BB plugin that reads, except for one message box. It adds a
 **Factory** panel with three pages:
 
-- **Runs**: one row per run. A run is a root thread plus all its descendants.
-  Each row shows who started it, when, where it runs, its status and its
-  pull request. Filters: Mine, Waiting on you, Running, Blocked, Failed,
-  Complete. A standing coordinator (below) is a group: its row heads its
-  work items.
+- **Runs**: two tabs. **Runs** has one row per run. A run is a root thread
+  plus all its descendants. Each row shows who started it, when, where it
+  runs, its status and its pull request. Its second line says why the run
+  stands where it does: a waiting run names the question and how long it has
+  waited; a blocked run says "Blocked for 3d" and the first line of the
+  task's latest `Blocked:` comment (or that there is none); a failed run says
+  how long ago it failed and the first line of its last error. Filters: Mine,
+  Waiting on you, Running, Blocked, Failed, Complete. Failed and Blocked list
+  oldest first, so what has sat longest leads; the rest newest first.
+  **Coordinators** lists each standing coordinator (below) with its work
+  items. Its line leads with how many items need you, then what is working,
+  failed and blocked, then how many items it has started. The tab says
+  "needs you" when one does.
 - **Run page**: the selected agent's conversation on the left (on a narrow
   panel, the Conversation tab). It lists each message sent to the agent
   (from Peter, BB, an automation or another thread) and each turn's closing
@@ -98,10 +106,11 @@ starts its own run, and its starter shows as "<Bot> desk".
 
 A **standing coordinator** is a run root with at least 8 children created
 over at least 2 days, such as the merge queue thread. Its children are its
-work items. Each one appears on the Runs page under the coordinator, with its
+work items. Each one appears on the Coordinators tab under the coordinator, with its
 own status and pull request, and opens as its own run page: the child and its
-descendants. The status filters and counts see the work items, not the
-coordinator, which is always running. The coordinator's own run page covers
+descendants. Work items also appear on the Runs tab as runs. The status
+filters and counts see the work items, never the coordinator, which is
+always running. The coordinator's own run page covers
 all its threads, one span at a time.
 
 On the timeline, idle gaps over 15 minutes collapse into one band, the

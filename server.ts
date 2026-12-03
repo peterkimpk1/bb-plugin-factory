@@ -18,6 +18,7 @@ import { hostContract } from "./src/host-contract";
 import { METRICS_COMMAND_EXAMPLE, parseMetrics } from "./src/metrics";
 import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
+import { latestBlockedNote, type BlockedNote } from "./src/blocked";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
 import { buildIndex, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
@@ -168,6 +169,7 @@ const taskSchema = z.object({
 });
 type Task = z.infer<typeof taskSchema>;
 const attachmentSchema = z.object({ id: z.string(), fileName: z.string(), mime: z.string(), isImage: z.boolean(), createdAt: z.string() });
+const commentSchema = z.object({ body: z.string().catch(""), createdAt: z.string().catch("") });
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
 
 export default createFactoryPlugin();
@@ -224,6 +226,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     pageTrail: new Map<string, { at: number; trail: TrailFacts }>(),
     openDecisions: [] as OpenDecision[],
     blockedKeys: new Set<string>(),
+    /** Blocked task key → its latest `Blocked:` comment, read again when the task changes. */
+    blockedNotes: new Map<string, { updatedAt: string; note: BlockedNote | null }>(),
     prs: new Map<string, PrRef>(),
     taskLabels: new Map<string, { labels: string[]; at: number }>(),
     projectNames: new Map<string, string>(),
@@ -467,11 +471,23 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         }
       }
       if (blockedLabel !== undefined) {
-        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) blocked.add(task.key);
+        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) {
+          blocked.add(task.key);
+          // A new comment changes the task's updatedAt; until then the note read last time stands.
+          if (facts.blockedNotes.get(task.key)?.updatedAt === task.updatedAt) continue;
+          try {
+            const { comments } = await tasksCall(signal, "listComments", { taskId: task.id }, z.object({ comments: z.array(commentSchema) }));
+            facts.blockedNotes.set(task.key, { updatedAt: task.updatedAt, note: latestBlockedNote(comments) });
+          } catch (error) {
+            // The label still stands without its reason; the next pass reads the comments again.
+            if (signal.aborted) throw error;
+          }
+        }
       }
     }
     facts.openDecisions = decisions;
     facts.blockedKeys = blocked;
+    for (const key of facts.blockedNotes.keys()) if (!blocked.has(key)) facts.blockedNotes.delete(key);
     const now = Date.now();
     for (const key of hotKeys) {
       const cached = facts.taskLabels.get(key);
@@ -548,6 +564,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       trail,
       openDecisions: facts.openDecisions,
       blockedKeys: facts.blockedKeys,
+      blockedNotes: new Map([...facts.blockedNotes].flatMap(([key, entry]) => (entry.note === null ? [] : [[key, entry.note] as const]))),
       prs: facts.prs,
       taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
     });

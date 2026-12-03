@@ -345,6 +345,7 @@ function snapshot(overrides) {
     trail: new Map(),
     openDecisions: [],
     blockedKeys: new Set(),
+    blockedNotes: new Map(),
     prs: new Map(),
     taskLabels: new Map(),
     ...overrides,

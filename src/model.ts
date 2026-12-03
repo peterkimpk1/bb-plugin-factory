@@ -69,6 +69,8 @@ export type ThreadActivity = {
   reasoning: string | null;
   /** The permission mode of the thread's latest request, such as "full"; null when no request said. */
   permission: string | null;
+  /** The thread's latest failed turn: when it ended and the error it reported, if any. */
+  lastFailure: { at: number; error: string | null } | null;
 };
 
 /** One verification command from the per-project verification command. */
