@@ -6,25 +6,30 @@
 // and filters see them, never the coordinator. Failed and Blocked read oldest
 // first, each with how long it has sat and why. Both tabs filter by who
 // started the work and the machine it runs on; this BB sees only its own runs.
+//
+// Over the Runs tab, the check-ins (src/checkins.ts) filter the page to what
+// Chief's three daily check-ins used to report: Needs you, Stalled and Last 24
+// hours. The filter lives in the path, so `runs/needs-you` can be bookmarked.
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { runMatches, selectCheckIns, type CheckIn } from "../checkins";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
-import type { RunSummary } from "../contract";
+import { NO_CHECK_INS, type RunSummary } from "../contract";
+import { CheckInBar, chipClass } from "./checkin-bar";
+import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
 import { ago, dateTime, plural } from "./format";
-import { ANY_SCOPE, coordinatorLine, coordinatorsIn, listOrder, machineOf, personOf, scopeOptions, scopeRuns, seatLine, statusCounts, statusLine, type RunScope } from "./glance";
-import { useHost, useLoad, useNow } from "./host";
-import { Chip, EmptyState, PrChip, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
+import { ANY_SCOPE, coordinatorLine, coordinatorsIn, listOrder, machineOf, personOf, scopeOptions, scopeRuns, statusCounts, type RunScope } from "./glance";
+import { rememberRunsView, useHost, useLoad, useNow } from "./host";
+import { Chip, EmptyState, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
+import { RunRow } from "./run-row";
 
 /** Your attention first, then the rest in the order a run moves through them. */
 const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
 
-// The list holds every run, a few hundred rows of which a screen shows a
-// dozen: rows out of view skip layout and paint until they near it. Each
-// keeps its last laid-out height once seen; the sizes here are first guesses.
-const OFFSCREEN_ROW = "[content-visibility:auto] [contain-intrinsic-size:auto_60px]";
+// Coordinator groups out of view skip layout and paint until they near it (see run-row.tsx).
 const OFFSCREEN_GROUP = "[content-visibility:auto] [contain-intrinsic-size:auto_390px]";
 
 /** Each BB is its own server, so a filter never claims a collaborator has no runs. */
@@ -49,11 +54,14 @@ function useKept<K extends keyof typeof kept>(key: K) {
   return state;
 }
 
-export function RunsPage() {
+export function RunsPage({ view }: { view: CheckIn }) {
   const host = useHost();
   const now = useNow();
   const { data, error, loading } = useLoad("runs_list", () => host.runsList());
-  const [section, setSection] = useKept("section");
+  const [keptSection, setSection] = useKept("section");
+  // A check-in filters the Runs tab, so a path that names one shows that tab.
+  const section = view === "all" ? keptSection : "runs";
+  useEffect(() => rememberRunsView(view), [view]);
   const [scope, setScope] = useKept("scope");
   const [status, setStatus] = useKept("status");
   const [query, setQuery] = useKept("query");
@@ -84,19 +92,19 @@ export function RunsPage() {
       .map((coordinator) => ({ coordinator, items: (items.get(coordinator.rootId) ?? []).sort((left, right) => right.startedAt - left.startedAt) }));
   }, [data, coordinators, scope, query]);
   const counts = useMemo(() => statusCounts(scoped), [scoped]);
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return scoped
-      .filter((run) => status === null || run.status === status)
-      .filter(
-        (run) =>
-          needle === "" ||
-          run.title.toLowerCase().includes(needle) ||
-          (run.taskKey ?? "").toLowerCase().includes(needle) ||
-          (run.partOf?.title ?? "").toLowerCase().includes(needle),
-      )
-      .sort(listOrder(status));
-  }, [scoped, status, query]);
+  const checkIns = data?.checkIns ?? NO_CHECK_INS;
+  // The check-ins and their chip counts go through the same search, Started by and Machine as the list.
+  const picks = useMemo(() => {
+    const inScope = new Set(scoped.map((run) => run.rootId));
+    const filter = { query, inScope: (run: RunSummary) => inScope.has(run.rootId), scoped: scope.person !== null || scope.machine !== null };
+    return selectCheckIns(everyRun, checkIns, now, filter);
+  }, [everyRun, scoped, scope, query, checkIns, now]);
+  const titles = useMemo(() => new Map((data?.runs ?? []).map((run) => [run.rootId, run.title])), [data]);
+  const titleOf = useCallback((rootId: string) => titles.get(rootId) ?? null, [titles]);
+  const shown = useMemo(
+    () => scoped.filter((run) => (status === null || run.status === status) && runMatches(run, query)).sort(listOrder(status)),
+    [scoped, status, query],
+  );
   const [expanded, setExpanded] = useKept("expanded");
   // Stable, so each memoized row renders again only when its run changes.
   const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
@@ -124,12 +132,16 @@ export function RunsPage() {
           { value: "runs", label: "Runs", count: scoped.length },
           { value: "coordinators", label: needsYou ? "Coordinators · needs you" : "Coordinators", count: coordinators.size },
         ]}
-        onChange={setSection}
+        onChange={(next) => {
+          setSection(next);
+          if (next === "coordinators" && view !== "all") host.go({ page: "runs", view: "all" });
+        }}
       />
+      {section === "runs" ? <CheckInBar value={view} counts={picks.counts} onChange={(next) => host.go({ page: "runs", view: next })} /> : null}
       <div className="flex flex-wrap items-center gap-2">
         <ScopeMenu label="Started by" anyLabel="Anyone" value={scope.person} options={people} note={ONLY_THIS_BB} onChange={(person) => setScope((current) => ({ ...current, person }))} />
         <ScopeMenu label="Machine" anyLabel="Any machine" value={scope.machine} options={machines} onChange={(machine) => setScope((current) => ({ ...current, machine }))} />
-        {section === "runs" ? (
+        {section === "runs" && view === "all" ? (
           <>
             <span className="mx-1 h-5 w-px bg-border" aria-hidden />
             {STATUS_ORDER.filter((entry) => (counts.get(entry) ?? 0) > 0 || entry === status).map((entry) => (
@@ -141,7 +153,7 @@ export function RunsPage() {
             ))}
           </>
         ) : null}
-        {(section === "runs" && status !== null) || scope.person !== null || scope.machine !== null ? (
+        {(section === "runs" && view === "all" && status !== null) || scope.person !== null || scope.machine !== null ? (
           <button
             type="button"
             className="cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
@@ -158,7 +170,7 @@ export function RunsPage() {
           <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={section === "runs" ? "Search runs or task keys" : "Search coordinators"}
+            placeholder={section === "coordinators" ? "Search coordinators" : view === "all" ? "Search runs or task keys" : "Search runs, tasks or keys"}
             aria-label={section === "runs" ? "Search runs" : "Search coordinators"}
             className="h-8 pl-8 text-sm"
           />
@@ -185,6 +197,8 @@ export function RunsPage() {
             ))}
           </ul>
         )
+      ) : view !== "all" ? (
+        <CheckInList view={view} picks={picks} checkIns={checkIns} now={now} searching={query.trim() !== ""} titleOf={titleOf} onOpen={open} />
       ) : shown.length === 0 ? (
         <EmptyState icon="ListFilter" title={everyRun.length === 0 ? "No runs yet" : "No runs match"}>
           {everyRun.length === 0 ? "Runs appear here as BB threads start." : `Change the filters or the search. ${ONLY_THIS_BB}`}
@@ -199,7 +213,8 @@ export function RunsPage() {
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
-          {section === "runs" ? plural(shown.length, "run") : plural(groups.length, "coordinator")} · {plural(data.sources.threads, "thread")} indexed
+          {section === "coordinators" ? plural(groups.length, "coordinator") : view === "all" ? plural(shown.length, "run") : plural(picks.counts[view], "item")} ·{" "}
+          {plural(data.sources.threads, "thread")} indexed
           {data.sources.indexedAt === null ? "" : `, updated ${ago(data.sources.indexedAt, now)}`}
         </span>
         {data.sources.pendingThreads > 0 ? <span>Reading {plural(data.sources.pendingThreads, "thread")}…</span> : null}
@@ -212,22 +227,34 @@ export function RunsPage() {
 /** A filter toggle. `attention` tints it amber while it is off: runs waiting on you. */
 function FilterChip({ active, attention = false, onClick, children, title }: { active: boolean; attention?: boolean; onClick: () => void; children: ReactNode; title?: string }) {
   return (
-    <button
-      type="button"
-      aria-pressed={active}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        active
-          ? "border-foreground bg-foreground text-background"
-          : attention
-            ? "border-amber-500/50 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-200"
-            : "border-border text-muted-foreground hover:bg-state-hover hover:text-foreground",
-      )}
-    >
+    <button type="button" aria-pressed={active} title={title} onClick={onClick} className={chipClass(active, attention)}>
       {children}
     </button>
+  );
+}
+
+/** The list a check-in filter shows. */
+function CheckInList({ view, ...props }: { view: Exclude<CheckIn, "all"> } & Parameters<typeof NeedsYouView>[0]) {
+  const View = { "needs-you": NeedsYouView, stalled: StalledView, "last-24-hours": LastDayView }[view];
+  return (
+    <div className="space-y-3">
+      <View {...props} />
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">What this filter covers</summary>
+        <p className="mt-1">Factory reads up to 5,000 tasks per project for each list. Archived runs use the configured index window (14 days by default), up to 1,000 archived threads per pass.</p>
+        {view === "needs-you" && <p className="mt-1">Trail gates cover threads updated in the last 3 days and recently opened run pages. Undated waits follow waits with a known start.</p>}
+        {view === "stalled" && <>
+          <p className="mt-1">Each pass reads attached-thread lists for up to 40 tasks and checks up to 20 off-list thread IDs directly. For an idle off-list thread, Factory also checks for a pending interaction and uses its BB update time for activity. Tasks wait for confirmed thread states.</p>
+          <p className="mt-1">Factory reads comments for up to 30 tasks per pass, shared with blocked reasons and status changes. For up to 30 quiet candidates it also checks file dates on the task and its comments. Quiet candidates wait for these checks. These reads and thread-state checks refresh after 10 minutes, oldest attempt first.</p>
+          <p className="mt-1">Within 30 minutes of a possible stall, tasks with an attached thread that can receive a wake trigger a project automation check, cached for 30 minutes. A missing list can leave a gated task visible.</p>
+          <p className="mt-1">After 23 hours without an indexed event, Factory checks the newest event for up to 20 working threads per pass, cached for 10 minutes. A working thread awaiting its first check counts as active.</p>
+        </>}
+        {view === "last-24-hours" && <>
+          <p className="mt-1">Each pass checks up to 200 environments with threads updated in the last 3 days, plus 20 older environments with open or draft PRs seen since Factory started. Older PR checks rotate, at least 10 minutes apart. Factory keeps an observed merge or close for 24 hours from the PR update it first saw in that state, including after a reopen.</p>
+          <p className="mt-1">Up to 30 task comment histories per pass are shared with Stalled and blocked reasons. The latest observed run ending and observed task changes stay through their 24-hour windows, including after work resumes. Observation history starts with the service. An abandoned run reaches 7 days without indexed activity while its PR is still open.</p>
+        </>}
+      </details>
+    </div>
   );
 }
 
@@ -349,49 +376,6 @@ const WorkGroup = memo(function WorkGroup({
           {expanded ? "Show fewer" : `Show ${items.length - GROUP_PREVIEW} more`}
         </button>
       ) : null}
-    </li>
-  );
-});
-
-const RunRow = memo(function RunRow({ run, now, nested = false, onOpen: openRun }: { run: RunSummary; now: number; nested?: boolean; onOpen: (rootId: string) => void }) {
-  const onOpen = () => openRun(run.rootId);
-  const where = [run.projectName, run.hostLabel].filter((part): part is string => part !== null).join(" · ");
-  // In a coordinator's group the coordinator is the heading; in the Runs list a work item names it.
-  const second = [statusLine(run, now), seatLine(run), nested || run.partOf === null ? null : `via ${run.partOf.title}`].filter(Boolean).join(" · ");
-  // The whole row opens the run: its button stretches over the row. The pull
-  // request is a link of its own, never inside the button; the cluster it sits
-  // in rises above the button so its tooltips show, and opens the run too.
-  return (
-    <li
-      className={cn(
-        "relative grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 pr-3 hover:bg-state-hover has-[button:focus-visible]:bg-state-hover",
-        nested ? "pl-10" : cn("pl-3", OFFSCREEN_ROW),
-      )}
-    >
-      <StatusGlyph status={run.status} />
-      <button type="button" onClick={onOpen} className="min-w-0 cursor-pointer text-left after:absolute after:inset-0 after:content-[''] focus-visible:outline-none">
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-sm font-medium">{run.title}</span>
-          {run.taskKey === null || run.title.includes(run.taskKey) ? null : <span className="shrink-0 font-mono text-xs text-muted-foreground">{run.taskKey}</span>}
-        </span>
-        <span className={cn("block truncate text-xs", run.status === "waiting" ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>{second}</span>
-      </button>
-      <span className="relative z-10 flex cursor-pointer items-center gap-2" onClick={onOpen}>
-        {run.pr === null ? null : (
-          <span className="hidden sm:inline-flex" onClick={(event) => event.stopPropagation()}>
-            <PrChip pr={run.pr} onPlainClick={onOpen} />
-          </span>
-        )}
-        {where === "" || nested ? null : (
-          <Chip icon="Monitor" title={`Runs in ${where}`} className="hidden md:inline-flex">
-            {where}
-          </Chip>
-        )}
-        {nested ? null : <StarterTile starter={run.starter} />}
-        <span className="w-20 text-right text-xs text-muted-foreground" title={`Started ${dateTime(run.startedAt)}`}>
-          {ago(run.startedAt, now)}
-        </span>
-      </span>
     </li>
   );
 });

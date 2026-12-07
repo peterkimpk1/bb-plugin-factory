@@ -12,7 +12,8 @@ It adds a **Factory** panel with three pages:
   descendants. Each row shows the starter (you, a bot desk, an automation or
   a parent thread), when it started, the project and machine, its status and
   its pull request. A standing coordinator, such as the merge queue thread,
-  heads a group of its work items.
+  heads a group of its work items. Three check-in filters sit over the list,
+  each in place of one of Chief's daily check-ins (see below).
 - **Run page**: a timeline beside the selected agent's conversation: each
   message sent to it and each turn's closing reply, as plain text from the
   index, with a message box under it. **Open thread** opens BB's full thread
@@ -34,6 +35,25 @@ The plugin is read-only except for the run page's message box: it sends what
 a person types there, as their message, to the thread on screen. It sends
 nothing else, spawns no thread, posts no review and merges nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
 the command formats.
+
+## Check-ins
+
+The Runs page has four filters: **All** (the default), **Needs you**,
+**Stalled** and **Last 24 hours**. Each of the last three replaces one of
+Chief's daily check-in automations, so Peter opens it when he wants it
+instead of reading a post at a fixed time. Each has its own path, so a filter
+can be bookmarked: `runs/needs-you`, `runs/stalled`, `runs/last-24-hours`.
+Each chip shows how many rows it holds. Started by, Machine and the search
+narrow every filter and its count.
+
+| Filter | Replaces | What it lists |
+| --- | --- | --- |
+| Needs you | 21:30 decision sweep | Open BB Tasks tasks labelled `decision` or `approval`, by due date, with a link to the task and to the run that asked; then runs waiting on you |
+| Stalled | 12:30 midday sweep | In-progress tasks with no live thread and no wake gate, where neither the task nor its threads moved for 24 hours or more; then runs working or blocked with no new event for 24 hours or more |
+| Last 24 hours | 07:00 morning brief | Runs that started, failed, ended, merged or closed in the last 24 hours; then task status changes in that time, for the tasks Factory reads |
+
+They only read. `skills/factory-views/SKILL.md` gives each rule exactly,
+where its data comes from and what it cannot see.
 
 ## Set it up in your own BB
 
@@ -67,6 +87,7 @@ only does what is not done yet.
 | `src/columns.ts` | `columnFor`: the one function that picks an agent's column |
 | `src/waits.ts`, `src/timeline.ts` | Wait signals, idle gaps, timeline layout |
 | `src/view.ts` | Builds run summaries, standing coordinators' work items and the bounded run page from a snapshot |
+| `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |

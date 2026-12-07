@@ -65,3 +65,11 @@ export function PrAnchor({ url, className, title, children, onPlainClick, onDesk
     children,
   );
 }
+
+/**
+ * A BB Tasks task as an in-app link: the Tasks panel's route for that task,
+ * `/plugins/tasks/tasks/task/<key>`. Null for anything that is not a task key.
+ */
+export function taskHref(key: string): string | null {
+  return /^[A-Z][A-Z0-9]{0,9}-\d+$/.test(key) ? `/plugins/tasks/tasks/task/${key}` : null;
+}

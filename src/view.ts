@@ -27,8 +27,17 @@ export type Snapshot = {
   blockedNotes: ReadonlyMap<string, BlockedNote>;
   /** Environment id → its pull request, when the PR status plugin knows one. */
   prs: ReadonlyMap<string, PrRef>;
+  observedEndings?: ReadonlyMap<string, NonNullable<RunSummary["observedEnding"]>>;
+  recentTerminalPrs?: ReadonlyMap<string, readonly PrRef[]>;
   /** Task key → its label names, lowercased, for the column function. */
   taskLabels: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Thread → when its newest event of any kind happened, read only for a
+   * thread that works with no turn, request or question in about a day. The
+   * index keeps no events inside a turn, so without this a long turn looks
+   * the same as a hung one.
+   */
+  latestEvents?: ReadonlyMap<string, number>;
 };
 
 export type Index = {
@@ -91,7 +100,7 @@ export function buildIndex(snapshot: Snapshot): Index {
   return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
-const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
+const EMPTY_ACTIVITY: ThreadActivity = { turns: [], latestEventAt: null, firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
 const QUIET_GAP_MS = 15 * 60_000;
 
 function activityOf(index: Index, threadId: string): ThreadActivity {
@@ -124,10 +133,10 @@ function pickPr(prs: readonly PrRef[]): PrRef | null {
   return [...prs].sort((left, right) => rank(left) - rank(right) || right.number - left.number)[0] ?? null;
 }
 function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
-  const seen = new Map<number, PrRef>();
+  const seen = new Map<string, PrRef>();
   for (const thread of members) {
     const pr = thread.environmentId === null ? undefined : index.snapshot.prs.get(thread.environmentId);
-    if (pr !== undefined) seen.set(pr.number, pr);
+    if (pr !== undefined && (pr.updatedAt ?? 0) >= (seen.get(pr.url)?.updatedAt ?? 0)) seen.set(pr.url, pr);
   }
   return [...seen.values()];
 }
@@ -163,6 +172,35 @@ function latestTurnColumn(index: Index, members: readonly ThreadFacts[]): Column
   return latest?.column ?? null;
 }
 
+/**
+ * A thread's last sign of life: its newest turn start or end, request,
+ * question or usage limit, or its creation. A working thread counts as moving
+ * now unless the service read its newest event (`latestEvents`), since the
+ * events inside a turn are not indexed. The thread's own `updatedAt` is not
+ * used: BB also bumps it when someone reads, pins or renames the thread.
+ */
+export function threadMovedAt(index: Index, thread: ThreadFacts): number {
+  const at = lastIndexedAt(thread, activityOf(index, thread.id));
+  if (!isWorking(thread)) return at;
+  const latest = index.snapshot.latestEvents?.get(thread.id);
+  return latest === undefined ? index.snapshot.now : Math.max(at, latest);
+}
+
+/** The newest moment the index holds for a thread: a turn start or end, a request, a question, a usage limit, or its creation. */
+export function lastIndexedAt(thread: Pick<ThreadFacts, "createdAt">, activity: ThreadActivity): number {
+  return Math.max(thread.createdAt, activity.latestEventAt ?? 0);
+}
+
+/** The run a thread belongs to: its run root, or for a thread under a standing coordinator, its work item. Null for a desk or an unknown thread. */
+export function runOfThread(index: Index, threadId: string): string | null {
+  const root = index.membership.rootOf.get(threadId);
+  if (root === undefined) return null;
+  if (threadId === root || !index.standing.has(root)) return root;
+  let current = index.byId.get(threadId);
+  while (current !== undefined && current.parentId !== root) current = index.byId.get(current.parentId ?? "");
+  return current?.id ?? root;
+}
+
 function lastActiveAt(index: Index, members: readonly ThreadFacts[]): number {
   let last = 0;
   for (const thread of members) {
@@ -181,7 +219,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const waiting = waitOnYou(index, members);
   const working = members.some(isWorking);
   // A coordinator has no pull request of its own; its work items carry theirs.
-  const pr = index.standing.has(rootId) ? null : pickPr(prsOf(index, members));
+  const prs = index.standing.has(rootId) ? [] : prsOf(index, members);
+  const pr = pickPr(prs);
   // A pull request in GitHub's merge queue keeps the run in flight after its agents go idle.
   const queued = pr !== null && pr.inMergeQueue && pr.state !== "merged" && pr.state !== "closed";
   const rootFailed = root.status === "error" || rootActivity.turns.at(-1)?.outcome === "failed";
@@ -196,7 +235,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const finished = pr?.state === "merged" || itemEnded;
   const status = runStatus({ waitingOnYou: waiting !== null, running: working || queued, rootFailed, blocked, finished });
   const lastActive = lastActiveAt(index, members);
-  const outcome = outcomeOf(status, pr, lastActive, index.snapshot.now);
+  const lastEventAt = Math.max(...members.map((thread) => threadMovedAt(index, thread)));
+  const outcome = outcomeOf(status, pr, lastEventAt, index.snapshot.now);
   const reviewRounds = members.filter((thread) => activityOf(index, thread.id).turns.length > 0 && columnFor({ ...seatOf(index, thread), trailStep: null }) === "review").length;
   // Failed and Blocked say why in one line and since when, so a pile of them can be read oldest first.
   const failure = rootActivity.lastFailure;
@@ -216,10 +256,29 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const since: Record<typeof status, number | null> = {
     waiting: waiting?.since ?? null,
     running: null,
-    failed: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    failed: failure?.at ?? null,
     blocked: note?.at ?? null,
-    complete: outcome === "abandoned" ? lastActive : null,
+    complete: outcome === "abandoned" ? lastEventAt : null,
   };
+  // When it ended, as far as the index knows: not a merge or close, whose time BB does not report.
+  const lastEnd = members.reduce<number | null>((latest, thread) => {
+    const end = activityOf(index, thread.id).turns.at(-1)?.endedAt;
+    return end == null ? latest : Math.max(latest ?? end, end);
+  }, null);
+  const endedAt = outcome === "ended" ? lastEnd : outcome === "abandoned" ? lastEventAt + ABANDONED_AFTER_MS : null;
+  const observed = new Map<string, PrRef>();
+  if (!index.standing.has(rootId)) {
+    for (const thread of members) {
+      const id = thread.environmentId;
+      if (id === null) continue;
+      const records = index.snapshot.recentTerminalPrs?.get(id) ?? [];
+      for (const past of records) observed.set(JSON.stringify([past.url, past.state, past.updatedAt]), past);
+    }
+    // Fixtures and older snapshots can supply current PRs without an observation history.
+    if (!index.snapshot.recentTerminalPrs) {
+      for (const pr of prs) if (pr.state === "merged" || pr.state === "closed") observed.set(pr.url, pr);
+    }
+  }
   return {
     rootId,
     title: root.title,
@@ -229,10 +288,15 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
     lastActiveAt: lastActive,
+    lastEventAt,
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
     since: since[status],
+    failedAt: failure?.at ?? null,
+    endedAt,
+    terminalPrs: [...observed.values()],
+    observedEnding: index.snapshot.observedEndings?.get(rootId) ?? null,
     threadCount: members.length,
     stage,
     pr,

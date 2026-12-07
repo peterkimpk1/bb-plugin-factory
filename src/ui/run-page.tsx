@@ -11,7 +11,7 @@ import { RUN_STATUS_LABELS } from "../model";
 import type { AgentRow, PrRef, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
 import { statusLine } from "./glance";
-import { useHost, useLoad, useNow } from "./host";
+import { runsRoute, useHost, useLoad, useNow } from "./host";
 import { ColumnChip, EmptyState, PrChip, PrLink, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
 import { SummaryPane } from "./summary-pane";
 import { mergeSpans } from "../timeline";
@@ -82,7 +82,7 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
     <div className="flex h-full min-h-0 flex-col">
       <header className="space-y-1 border-b border-border px-4 py-3">
         <nav className="flex items-center gap-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
-          <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go({ page: "runs" })}>
+          <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go(runsRoute())}>
             Runs
           </button>
           <Icon name="ChevronRight" className="size-3" aria-hidden />

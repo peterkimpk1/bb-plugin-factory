@@ -3,15 +3,19 @@
 //
 // One background service does all the work. Its pass lists threads, appends
 // each thread's new events past its sequence cursor, gathers the facts that
-// explain waits (desks, Trail gates, decision tasks, pull requests), and
-// rebuilds the index from the store. RPC handlers only read what it built, so
+// explain waits (desks, Trail gates, decision tasks, pull requests) and the
+// facts behind the Runs page's check-ins (decisions and approvals, in-progress
+// tasks with their threads, status changes, wake gates), and rebuilds the
+// index from the store. RPC handlers only read what it built, so
 // they answer in milliseconds whatever the size of a run. Per-project
 // commands, set in the plugin settings, supply verification rows and the
 // metrics document. The plugin spawns no thread, sends no message, posts no
 // review and merges nothing: every SDK and RPC call here reads.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { CHANGED_CHANNEL, rpcContract, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
+import { CHANGED_CHANNEL, NO_CHECK_INS, rpcContract, type CheckIns, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
+import { askerIn, buildCheckIns, statusChangeIn, type AttachmentState, type TaskFacts } from "./src/checkin-facts";
+import { DAY_MS as CHECK_IN_DAY_MS, isStalledTask } from "./src/checkins";
 import { INDEXED_EVENT_TYPES, REPLY_SCAN, closingReply, deriveActivity, slimEvent, type RawEvent } from "./src/events";
 import { EVENT_WINDOW, conversationPage, type Conversation, type MissingReply } from "./src/messages";
 import { hostContract } from "./src/host-contract";
@@ -21,7 +25,7 @@ import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { latestBlockedNote, type BlockedNote } from "./src/blocked";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
-import { buildIndex, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
+import { buildIndex, lastIndexedAt, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
 import type { DecisionTask, TrailStep } from "./src/waits";
 
 export { rpcContract };
@@ -78,6 +82,20 @@ const REPLIES_PER_PASS = 60;
 const REPLY_QUEUE_MAX = 8;
 /** Handlers this slow are logged. */
 const SLOW_HANDLER_MS = 250;
+/** In-progress tasks whose attached threads are read per pass; each list is kept LABEL_TTL_MS. */
+const TASK_THREAD_READS = 40;
+/** Comment histories shared by status changes, quiet tasks and blocked reasons in one pass. */
+const COMMENT_READS = 30;
+/**
+ * A project's automations are read again after this long, and only while a
+ * task is this close to stalling. The list holds every automation the project
+ * ever had (about 20 MB in a busy project), so the cache outlives changes in
+ * which tasks need it; Stalled shows how old it is.
+ */
+const GATES_TTL_MS = 30 * 60_000;
+/** Working threads whose newest event is read per pass, when nothing the index holds is newer than about a day. */
+const LATEST_EVENT_READS = 20;
+const LATEST_EVENT_TTL_MS = 10 * 60_000;
 type Screenshot = RunDetail["artifacts"]["screenshots"][number];
 
 /**
@@ -148,6 +166,7 @@ const prSchema = z.object({
   url: z.string(),
   state: z.enum(["draft", "open", "merged", "closed"]),
   inMergeQueue: z.boolean().nullish().catch(false),
+  updatedAt: z.string().nullish().catch(null),
   checks: z
     .object({
       state: z.enum(["passing", "failing", "pending", "no_checks", "unknown"]).catch("unknown"),
@@ -161,7 +180,7 @@ const prSchema = z.object({
 });
 const prResultSchema = z.record(
   z.string(),
-  z.union([z.object({ outcome: z.literal("available"), pullRequest: prSchema }), z.object({ outcome: z.string() }).passthrough()]),
+  z.union([z.object({ outcome: z.literal("available"), pullRequest: prSchema }), z.object({ outcome: z.string() })]),
 );
 // BB's git status for an environment: its head and the commits its branch holds past the merge base.
 const SHA = /^[0-9a-f]{7,40}$/;
@@ -181,7 +200,7 @@ const gitStatusSchema = z.record(
     })
     .passthrough(),
 );
-const tasksProjectSchema = z.object({ id: z.string(), prefix: z.string() });
+const tasksProjectSchema = z.object({ id: z.string(), prefix: z.string(), linkedBbProjectId: z.string().nullish().catch(null) });
 const taskSchema = z.object({
   id: z.string(),
   key: z.string(),
@@ -191,10 +210,25 @@ const taskSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   labelIds: z.array(z.string()).catch([]),
+  dueDate: z.string().nullable().catch(null),
+  description: z.string().catch(""),
 });
 type Task = z.infer<typeof taskSchema>;
 const attachmentSchema = z.object({ id: z.string(), fileName: z.string(), mime: z.string(), isImage: z.boolean(), createdAt: z.string() });
-const commentSchema = z.object({ body: z.string().catch(""), createdAt: z.string().catch("") });
+const commentSchema = z.object({ kind: z.string().catch(""), body: z.string().catch(""), createdAt: z.string().catch("") });
+const taskThreadSchema = z.object({ threadId: z.string(), title: z.string().catch(""), liveStatus: z.string().catch(""), updatedAt: z.string().catch("") });
+type TaskThread = z.infer<typeof taskThreadSchema>;
+// An automation as the list returns it, cut to what names a task. Everything
+// else, its environment included, is dropped here.
+const automationsSchema = z.array(
+  z.object({
+    name: z.string().catch(""),
+    enabled: z.boolean().catch(false),
+    problem: z.unknown().optional(),
+    execution: z.object({ mode: z.enum(["script", "agent"]), targetThreadId: z.string().nullish().catch(null) }).nullish().catch(null),
+  }),
+);
+type Gate = NonNullable<TaskFacts["gates"]>[number];
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
 
 export default createFactoryPlugin();
@@ -250,10 +284,23 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     /** Trail views read for an open run page's older threads; kept a few minutes. */
     pageTrail: new Map<string, { at: number; trail: TrailFacts }>(),
     openDecisions: [] as OpenDecision[],
+    /** For the check-ins: open decisions and approvals, in-progress tasks with their threads, status changes, wake gates. */
+    asks: [] as TaskFacts["decisions"],
+    inProgress: [] as (TaskFacts["inProgress"][number] & { bbProjectId: string | null })[],
+    statusMoves: [] as TaskFacts["statusMoves"],
+    gates: null as Gate[] | null,
+    /** False when a stalling task had no BB project to read gates from. */
+    gatesComplete: true,
+    /** When the oldest automations list behind `gates` was read. */
+    gatesCheckedAt: null as number | null,
+    /** Working thread → its newest event, read when the index holds nothing newer than about a day. */
+    latestEvents: new Map<string, { at: number | null; readAt: number }>(),
     blockedKeys: new Set<string>(),
-    /** Blocked task key → its latest `Blocked:` comment, read again when the task changes. */
-    blockedNotes: new Map<string, { updatedAt: string; note: BlockedNote | null }>(),
+    /** Blocked task key → its latest observed `Blocked:` comment. */
+    blockedNotes: new Map<string, BlockedNote>(),
     prs: new Map<string, PrRef>(),
+    recentTerminalPrs: new Map<string, PrRef[]>(),
+    observedEndings: new Map<string, NonNullable<RunSummary["observedEnding"]>>(),
     taskLabels: new Map<string, { labels: string[]; at: number }>(),
     projectNames: new Map<string, string>(),
     hostNames: new Map<string, string>(),
@@ -308,18 +355,29 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   const COMPANIONS = {
     "Bots (desks)": { pluginId: "bots-sidebar", clear: () => void (facts.desks = new Map()) },
     Trail: { pluginId: "trail", clear: () => void (facts.trail = new Map()) },
-    "Pull requests": { pluginId: "bb--github-pr-status", clear: () => void (facts.prs = new Map()) },
+    "Pull requests": { pluginId: "bb--github-pr-status", clear: () => {
+      facts.prs = new Map();
+      for (const [id, prs] of facts.recentTerminalPrs) {
+        const recent = prs.filter((pr) => pr.updatedAt !== null && Date.now() - pr.updatedAt < DAY_MS);
+        if (recent.length) facts.recentTerminalPrs.set(id, recent);
+        else facts.recentTerminalPrs.delete(id);
+      }
+    } },
     // The commits already recorded stay in the store; without BB's git plugin no new ones are read.
     "Branch commits": { pluginId: "bb--git", clear: () => undefined },
     Tasks: {
       pluginId: "tasks",
       clear: () => {
         facts.openDecisions = [];
+        facts.asks = [];
+        facts.inProgress = [];
+        facts.statusMoves = facts.statusMoves.filter((move) => Date.now() - move.at < DAY_MS);
         facts.blockedKeys = new Set();
         facts.blockedNotes = new Map();
         facts.taskLabels = new Map();
       },
     },
+    Automations: { pluginId: "automations", clear: () => void (facts.gates = null) },
   } as const;
   const isRunning = (pluginId: string) => facts.runningPlugins === null || facts.runningPlugins.has(pluginId);
   async function readRunningPlugins(signal: AbortSignal): Promise<void> {
@@ -465,28 +523,68 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     }
     return result;
   }
-  async function readPrs(environmentIds: readonly string[], signal: AbortSignal): Promise<void> {
-    const next = new Map<string, PrRef>();
-    for (let start = 0; start < environmentIds.length; start += 200) {
-      const keys = environmentIds.slice(start, start + 200);
+  // Separate budgets ensure a busy hot set cannot starve PRs whose threads went idle.
+  const hotPrReadAt = new Map<string, number>();
+  const coldPrReadAt = new Map<string, number>();
+  async function readPrs(threads: readonly ThreadFacts[], now: number, signal: AbortSignal): Promise<void> {
+    const indexed = new Set(threads.map((thread) => thread.environmentId));
+    const hot = new Set(threads.filter((thread) => now - thread.updatedAt < HOT_MS)
+      .map((thread) => thread.environmentId).filter((id): id is string => id !== null));
+    const next = new Map(facts.prs);
+    const history = new Map<string, PrRef[]>();
+    for (const [id, records] of facts.recentTerminalPrs) {
+      const recent = records.filter((pr) => pr.updatedAt !== null && now - pr.updatedAt < DAY_MS);
+      if (recent.length) history.set(id, recent);
+    }
+    const cold: string[] = [];
+    for (const [id, pr] of next) {
+      if (!indexed.has(id)) next.delete(id);
+      else if (!hot.has(id)) {
+        if (pr.state === "draft" || pr.state === "open") cold.push(id);
+        else if (pr.updatedAt === null || now - pr.updatedAt >= DAY_MS) next.delete(id);
+      }
+    }
+    for (const id of hotPrReadAt.keys()) if (!hot.has(id)) hotPrReadAt.delete(id);
+    for (const id of coldPrReadAt.keys()) if (!next.has(id) || hot.has(id)) coldPrReadAt.delete(id);
+    const oldestFirst = (attempts: Map<string, number>) => (a: string, b: string) => (attempts.get(a) ?? 0) - (attempts.get(b) ?? 0);
+    const hotKeys = [...hot].sort(oldestFirst(hotPrReadAt)).slice(0, 200);
+    const coldKeys = cold.filter((id) => now - (coldPrReadAt.get(id) ?? 0) >= LABEL_TTL_MS)
+      .sort(oldestFirst(coldPrReadAt)).slice(0, 20);
+    for (const [keys, attempts] of [[hotKeys, hotPrReadAt], [coldKeys, coldPrReadAt]] as const) {
+      if (keys.length === 0) continue;
+      for (const id of keys) attempts.set(id, now);
       const result = await callPlugin(signal, "bb--github-pr-status", "pullRequests", { keys }, prResultSchema);
       for (const [environmentId, entry] of Object.entries(result)) {
-        if (!("pullRequest" in entry)) continue;
-        const pr = entry.pullRequest as z.infer<typeof prSchema>;
+        if (!("pullRequest" in entry)) {
+          if (entry.outcome === "absent") next.delete(environmentId);
+          continue;
+        }
+        const pr = entry.pullRequest;
         const checks = pr.checks ?? null;
-        next.set(environmentId, {
+        const record: PrRef = {
           number: pr.number,
           title: pr.title,
           url: pr.url,
           state: pr.state,
           inMergeQueue: pr.inMergeQueue === true,
+          updatedAt: pr.updatedAt == null || !Number.isFinite(Date.parse(pr.updatedAt)) ? null : Date.parse(pr.updatedAt),
           checks:
             checks === null
               ? null
               : { state: checks.state, total: checks.totalCount, passed: checks.passedCount, failed: checks.failedCount, pending: checks.pendingCount },
-        });
+        };
+        const previous = next.get(environmentId);
+        next.set(environmentId, record);
+        // A second read of a closed PR (including a later edit) is the same observation.
+        if (previous?.url === record.url && previous.state === record.state && previous.updatedAt !== null) continue;
+        if ((record.state === "merged" || record.state === "closed") && record.updatedAt !== null && now - record.updatedAt < DAY_MS) {
+          const recent = history.get(environmentId) ?? [];
+          if (!recent.some((past) => past.url === record.url && past.state === record.state && past.updatedAt === record.updatedAt)) recent.push(record);
+          history.set(environmentId, recent);
+        }
       }
     }
+    facts.recentTerminalPrs = history;
     facts.prs = next;
   }
 
@@ -518,7 +616,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
 
   // Tasks: projects and labels change rarely, so they are cached for a few minutes.
   const tasksCall = <T>(signal: AbortSignal, method: string, input: unknown, schema: z.ZodType<T>) => callPlugin(signal, "tasks", method, input, schema);
-  let trackerCache: { at: number; projects: { id: string; prefix: string; labels: Map<string, string> }[] } | null = null;
+  let trackerCache: { at: number; projects: { id: string; prefix: string; linkedBbProjectId?: string | null; labels: Map<string, string> }[] } | null = null;
   async function trackers(signal: AbortSignal) {
     if (trackerCache !== null && Date.now() - trackerCache.at < LABEL_TTL_MS) return trackerCache.projects;
     const { projects } = await tasksCall(signal, "listProjects", {}, z.object({ projects: z.array(tasksProjectSchema) }));
@@ -563,50 +661,354 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     taskByKeyCache.set(key, { at: Date.now(), task });
     return task;
   }
-  async function readTaskFacts(signal: AbortSignal, hotKeys: readonly string[]): Promise<void> {
-    const projects = await trackers(signal);
-    const decisions: OpenDecision[] = [];
-    const blocked = new Set<string>();
-    for (const project of projects) {
-      const decisionLabel = labelId(project.labels, "decision");
-      const blockedLabel = labelId(project.labels, "blocked");
-      if (decisionLabel !== undefined) {
-        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [decisionLabel], statuses: OPEN_STATUSES })) {
-          decisions.push({ key: task.key, title: task.title, parentKey: task.parentTaskId === null ? null : await keyOfTask(signal, task.parentTaskId) });
+  type StatusChange = NonNullable<ReturnType<typeof statusChangeIn>> & { at: number };
+  /** A task's status changes from its system comments, newest last. */
+  function statusChanges(comments: readonly z.infer<typeof commentSchema>[], now: number): StatusChange[] {
+    const changes: StatusChange[] = [];
+    for (const comment of comments) {
+      if (comment.kind !== "system") continue;
+      const change = statusChangeIn(comment.body);
+      const at = Date.parse(comment.createdAt);
+      if (change !== null && at <= now && now - at < DAY_MS) changes.push({ ...change, at });
+    }
+    return changes.sort((left, right) => left.at - right.at);
+  }
+  // listComments takes only taskId. Cache derived facts, never comment bodies.
+  const commentFacts = new Map<string, {
+    at: number; updatedAt: string; latest: number; note: BlockedNote | null; changes: StatusChange[];
+  }>();
+  const commentAttempt = new Map<string, number>();
+  /** In-progress task id → its attached threads, read again after LABEL_TTL_MS. */
+  const taskThreadsCache = new Map<string, { at: number; threads: TaskThread[] }>();
+  const threadListAttempt = new Map<string, number>();
+  const lookupCache = new Map<string, { at: number; state: AttachmentState | null }>();
+  let missingThreads = new Map<string, AttachmentState>();
+  async function resolveAttachments(ids: Set<string>, now: number, signal: AbortSignal) {
+    for (const id of lookupCache.keys()) if (!ids.has(id)) lookupCache.delete(id);
+    const lastAttempt = (id: string) => lookupCache.get(id)?.at ?? 0;
+    const due = [...ids].filter((id) => now - lastAttempt(id) >= LABEL_TTL_MS).sort((a, b) => lastAttempt(a) - lastAttempt(b));
+    for (const threadId of due.slice(0, 20)) {
+      await pace(signal);
+      let state: AttachmentState | null = null;
+      let found = false;
+      try {
+        const row = await bb.sdk.threads.get({ threadId, signal });
+        found = true;
+        const deleted = row.deletedAt != null;
+        const archived = !deleted && row.archivedAt != null;
+        let live = false;
+        if (!deleted && !archived) {
+          live = isWorking(row);
+          if (!live) {
+            await pace(signal);
+            live = (await bb.sdk.threads.interactions.list({ threadId, signal })).length > 0;
+          }
+        }
+        state = { live, archived, deleted,
+          projectId: row.projectId, movedAt: Math.max(row.updatedAt, row.deletedAt ?? 0, row.archivedAt ?? 0) };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (!found && typeof error === "object" && error !== null &&
+            (("code" in error && error.code === "thread_not_found") || ("status" in error && error.status === 404))) {
+          state = { live: false, archived: false, deleted: true, projectId: null, movedAt: 0 };
         }
       }
+      lookupCache.set(threadId, { at: now, state });
+    }
+    missingThreads = new Map([...lookupCache].flatMap(([id, entry]) =>
+      entry.state && now - entry.at < LABEL_TTL_MS ? [[id, entry.state] as const] : []));
+  }
+  const uploadCache = new Map<string, { at: number; latest: number | null }>();
+  const fileDatesSchema = z.object({ attachments: z.array(z.object({ createdAt: z.string() })) });
+  async function readUploads(signal: AbortSignal, tasks: Task[], now: number) {
+    const lastAttempt = (task: Task) => uploadCache.get(task.id)?.at ?? 0;
+    const due = tasks.filter((task) => now - lastAttempt(task) >= LABEL_TTL_MS).sort((a, b) => lastAttempt(a) - lastAttempt(b));
+    for (const task of due.slice(0, COMMENT_READS)) {
+      let latest = 0;
+      try {
+        for (const input of [{ taskId: task.id }, { commentsOfTaskId: task.id }]) {
+          const { attachments } = await tasksCall(signal, "listAttachments", input, fileDatesSchema);
+          for (const file of attachments) latest = Math.max(latest, Date.parse(file.createdAt) || 0);
+        }
+        uploadCache.set(task.id, { at: now, latest });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        uploadCache.set(task.id, { at: now, latest: null });
+      }
+    }
+  }
+  /** Tasks the hot threads name, as last read; kept between their label refreshes. */
+  const hotTasks = new Map<string, Task>();
+
+  async function readTaskFacts(signal: AbortSignal, hotKeys: readonly string[]): Promise<void> {
+    const projects = await trackers(signal);
+    const asks = new Map<string, { task: Task; labels: string[] }>();
+    const blocked = new Set<string>();
+    const inProgress: { task: Task; bbProjectId: string | null }[] = [];
+    /** Every open task this pass saw, by key: the ones whose status changes it looks for. */
+    const seen = new Map<string, Task>();
+    for (const project of projects) {
+      for (const name of ["decision", "approval"]) {
+        const label = labelId(project.labels, name);
+        if (label === undefined) continue;
+        for (const task of await listTasks(signal, { projectId: project.id, labelIds: [label], statuses: OPEN_STATUSES })) {
+          seen.set(task.key, task);
+          const entry = asks.get(task.key) ?? { task, labels: [] };
+          entry.labels.push(name);
+          asks.set(task.key, entry);
+        }
+      }
+      const blockedLabel = labelId(project.labels, "blocked");
       if (blockedLabel !== undefined) {
         for (const task of await listTasks(signal, { projectId: project.id, labelIds: [blockedLabel], statuses: OPEN_STATUSES })) {
           blocked.add(task.key);
-          // A new comment changes the task's updatedAt; until then the note read last time stands.
-          if (facts.blockedNotes.get(task.key)?.updatedAt === task.updatedAt) continue;
-          try {
-            const { comments } = await tasksCall(signal, "listComments", { taskId: task.id }, z.object({ comments: z.array(commentSchema) }));
-            facts.blockedNotes.set(task.key, { updatedAt: task.updatedAt, note: latestBlockedNote(comments) });
-          } catch (error) {
-            // The label still stands without its reason; the next pass reads the comments again.
-            if (signal.aborted) throw error;
-          }
+          seen.set(task.key, task);
         }
       }
+      for (const task of await listTasks(signal, { projectId: project.id, statuses: ["in_progress"] })) {
+        seen.set(task.key, task);
+        inProgress.push({ task, bbProjectId: project.linkedBbProjectId ?? null });
+      }
+    }
+    const decisions: OpenDecision[] = [];
+    const askFacts: TaskFacts["decisions"][number][] = [];
+    for (const { task, labels } of asks.values()) {
+      const parentKey = task.parentTaskId === null ? null : await keyOfTask(signal, task.parentTaskId);
+      if (labels.includes("decision")) decisions.push({ key: task.key, title: task.title, parentKey });
+      askFacts.push({
+        key: task.key,
+        title: task.title,
+        labels,
+        dueDate: task.dueDate,
+        createdAt: Date.parse(task.createdAt),
+        parentKey,
+        asker: askerIn(task.description),
+      });
     }
     facts.openDecisions = decisions;
+    facts.asks = askFacts;
     facts.blockedKeys = blocked;
     for (const key of facts.blockedNotes.keys()) if (!blocked.has(key)) facts.blockedNotes.delete(key);
+
+    // Each in-progress task's attached threads, a bounded number of lists per pass.
     const now = Date.now();
+    const lastAttempt = (id: string) => threadListAttempt.get(id) ?? 0;
+    const dueLists = inProgress.filter(({ task }) => now - lastAttempt(task.id) >= LABEL_TTL_MS)
+      .sort((a, b) => lastAttempt(a.task.id) - lastAttempt(b.task.id));
+    for (const { task } of dueLists.slice(0, TASK_THREAD_READS)) {
+      threadListAttempt.set(task.id, now);
+      try {
+        const { taskThreads } = await tasksCall(signal, "listTaskThreads", { taskId: task.id }, z.object({ taskThreads: z.array(taskThreadSchema) }));
+        taskThreadsCache.set(task.id, { at: now, threads: taskThreads });
+      } catch (error) {
+        taskThreadsCache.delete(task.id);
+        if (signal.aborted) throw error;
+      }
+    }
+    const open = new Set(inProgress.map(({ task }) => task.id));
+    for (const id of taskThreadsCache.keys()) if (!open.has(id)) taskThreadsCache.delete(id);
+    for (const id of threadListAttempt.keys()) if (!open.has(id)) threadListAttempt.delete(id);
+    for (const id of uploadCache.keys()) if (!open.has(id)) uploadCache.delete(id);
+    const missing = new Set<string>();
+    for (const entry of taskThreadsCache.values()) {
+      if (now - entry.at >= LABEL_TTL_MS) continue;
+      for (const { threadId } of entry.threads) if (!built?.index.byId.has(threadId)) missing.add(threadId);
+    }
+    await resolveAttachments(missing, now, signal);
+    // A task whose threads are not read yet is left out rather than guessed.
+    facts.inProgress = inProgress.flatMap(({ task, bbProjectId }) => {
+      const entry = taskThreadsCache.get(task.id);
+      if (!entry || now - entry.at >= LABEL_TTL_MS) return [];
+      const threads = entry.threads;
+      return [
+        {
+          key: task.key,
+          title: task.title,
+          updatedAt: Date.parse(task.updatedAt),
+          bbProjectId,
+          threads: threads.map((thread) => ({ threadId: thread.threadId, title: thread.title, liveStatus: thread.liveStatus, updatedAt: Date.parse(thread.updatedAt) || 0 })),
+        },
+      ];
+    });
+
     for (const key of hotKeys) {
       const cached = facts.taskLabels.get(key);
       if (cached !== undefined && now - cached.at < LABEL_TTL_MS) continue;
       const task = await taskByKey(signal, key);
+      if (task === null) hotTasks.delete(key);
+      else hotTasks.set(key, task);
       const project = projects.find((entry) => key.startsWith(`${entry.prefix}-`));
       facts.taskLabels.set(key, { labels: task === null || project === undefined ? [] : task.labelIds.map((id) => project.labels.get(id) ?? "").filter(Boolean), at: now });
     }
+    const hot = new Set(hotKeys);
+    for (const key of hotTasks.keys()) if (!hot.has(key)) hotTasks.delete(key);
+
+    for (const task of hotTasks.values()) if (!seen.has(task.key)) seen.set(task.key, task);
+    const draft = built === null ? [] : buildCheckIns(built.index, built.runs, { ...taskFacts(), gates: [] }).inProgress;
+    const candidates = new Set(draft.filter((task) => isStalledTask(task, now + LABEL_TTL_MS)).map((task) => task.key));
+    const due = [...seen.values()].filter((task) => {
+      const entry = commentFacts.get(task.key);
+      if (blocked.has(task.key) || candidates.has(task.key)) {
+        return !entry || entry.updatedAt !== task.updatedAt || now - entry.at >= LABEL_TTL_MS;
+      }
+      return now - Date.parse(task.updatedAt) < DAY_MS && entry?.updatedAt !== task.updatedAt;
+    }).sort((a, b) => (commentAttempt.get(a.key) ?? 0) - (commentAttempt.get(b.key) ?? 0));
+    for (const task of due.slice(0, COMMENT_READS)) {
+      commentAttempt.set(task.key, now);
+      try {
+        const { comments } = await tasksCall(signal, "listComments", { taskId: task.id }, z.object({ comments: z.array(commentSchema) }));
+        const latest = comments.reduce((at, comment) => Math.max(at, Date.parse(comment.createdAt) || 0), 0);
+        commentFacts.set(task.key, { at: now, updatedAt: task.updatedAt, latest, note: latestBlockedNote(comments), changes: statusChanges(comments, now) });
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
+    for (const key of commentAttempt.keys()) if (!seen.has(key)) {
+      commentAttempt.delete(key);
+      commentFacts.delete(key);
+    }
+    const uploadDue = inProgress.filter(({ task }) => candidates.has(task.key) &&
+      now + LABEL_TTL_MS - (commentFacts.get(task.key)?.latest ?? 0) >= DAY_MS);
+    const uploadKeys = new Set(uploadDue.map(({ task }) => task.key));
+    await readUploads(signal, uploadDue.map(({ task }) => task), now);
+    facts.inProgress = facts.inProgress.flatMap((task) => {
+      const entry = commentFacts.get(task.key);
+      if (candidates.has(task.key) && (!entry || now - entry.at >= LABEL_TTL_MS || entry.updatedAt !== seen.get(task.key)?.updatedAt)) return [];
+      const files = uploadCache.get(seen.get(task.key)!.id);
+      if (uploadKeys.has(task.key) && (!files || files.latest === null || now - files.at >= LABEL_TTL_MS)) return [];
+      return [{ ...task, updatedAt: Math.max(task.updatedAt, entry?.latest ?? 0, files?.latest ?? 0) }];
+    });
+    const moves: TaskFacts["statusMoves"][number][] = [];
+    for (const task of seen.values()) {
+      const entry = commentFacts.get(task.key);
+      if (!entry) continue;
+      if (blocked.has(task.key) && entry.note !== null) facts.blockedNotes.set(task.key, entry.note);
+      else facts.blockedNotes.delete(task.key);
+      const recent = entry.changes.filter((change) => change.at <= now && now - change.at < DAY_MS);
+      const latest = recent.at(-1);
+      if (latest !== undefined) moves.push({ key: task.key, title: task.title, ...latest, changes: recent.length, changeTimes: recent.map((change) => change.at) });
+    }
+    // A task may leave the open lists during the day. Its observed moves still happened.
+    const latestByKey = new Map(facts.statusMoves.filter((move) => now - move.at < DAY_MS).map((move) => [move.key, move]));
+    for (const move of moves) if (move.at >= (latestByKey.get(move.key)?.at ?? 0)) latestByKey.set(move.key, move);
+    facts.statusMoves = [...latestByKey.values()];
+  }
+
+  /** The task facts the check-ins are built from. */
+  const taskFacts = (): TaskFacts => ({
+    missingThreads,
+    decisions: facts.asks,
+    inProgress: facts.inProgress,
+    gates: facts.gates,
+    gatesComplete: facts.gatesComplete,
+    gatesCheckedAt: facts.gatesCheckedAt,
+    statusMoves: facts.statusMoves,
+  });
+
+  /**
+   * Enabled automations, for the wake gates that keep an in-progress task off
+   * Stalled. Automations has no lighter list for script gates: a project's
+   * list carries every automation it ever had, with its name, trigger and
+   * execution, environment included. It is read only while some task would
+   * read as stalled within GATES_TTL_MS without a gate, only for the projects
+   * of those tasks and their threads, and each project at most once per
+   * GATES_TTL_MS, however the stalling tasks change. Only each automation's
+   * name, health, mode and re-prompted thread are inspected; nothing else
+   * is kept, logged or returned.
+   */
+  const gateCache = new Map<string, { at: number; gates: Gate[] }>();
+  async function readGates(signal: AbortSignal): Promise<void> {
+    if (built === null) return;
+    const now = Date.now();
+    const draft = buildCheckIns(built.index, built.runs, { ...taskFacts(), gates: [] });
+    const due = new Map<string, string[]>();
+    for (const task of draft.inProgress) {
+      if (!isStalledTask(task, now + GATES_TTL_MS)) continue;
+      const recipients = task.threads.filter((thread) => !thread.deleted && !thread.archived);
+      if (recipients.length) due.set(task.key, recipients.map((thread) => thread.threadId));
+    }
+    if (due.size === 0) {
+      // No task is near stalling, so no gate can change what Stalled shows.
+      facts.gates = [];
+      facts.gatesComplete = true;
+      facts.gatesCheckedAt = null;
+      return;
+    }
+    // Unknown until every list below is read; a failed read leaves it unknown.
+    facts.gates = null;
+    const projects = new Set<string>();
+    let placed = true;
+    for (const task of facts.inProgress) {
+      const recipients = due.get(task.key);
+      if (!recipients) continue;
+      const own = new Set<string>();
+      if (task.bbProjectId !== null) own.add(task.bbProjectId);
+      for (const id of recipients) {
+        const projectId = built.index.byId.get(id)?.projectId ?? missingThreads.get(id)?.projectId;
+        if (projectId != null) own.add(projectId);
+      }
+      for (const projectId of own) projects.add(projectId);
+      // A task with no BB project of its own and no indexed thread has nowhere to look for its gate.
+      if (own.size === 0) placed = false;
+    }
+    const gates: Gate[] = [];
+    let checkedAt: number | null = null;
+    for (const projectId of projects) {
+      let cached = gateCache.get(projectId);
+      if (cached === undefined || now - cached.at >= GATES_TTL_MS) {
+        const automations = await callPlugin(signal, "automations", "automations_list", { projectId }, automationsSchema);
+        const healthy = automations.flatMap(({ name, enabled, problem, execution }) => {
+          if (!enabled || problem !== undefined || execution == null) return [];
+          return [{ name, mode: execution.mode, targetThreadId: execution.targetThreadId ?? null }];
+        });
+        cached = { at: now, gates: healthy };
+        gateCache.set(projectId, cached);
+      }
+      gates.push(...cached.gates);
+      checkedAt = checkedAt === null ? cached.at : Math.min(checkedAt, cached.at);
+    }
+    facts.gates = gates;
+    facts.gatesComplete = placed;
+    facts.gatesCheckedAt = checkedAt;
+  }
+
+  /**
+   * The newest event of a working thread that has had no turn, request or
+   * question in about a day. The index keeps no events inside a turn, so this
+   * is what tells a long turn from a hung one. A bounded number per pass, each
+   * thread at most once per LATEST_EVENT_TTL_MS.
+   */
+  async function readLatestEvents(threads: readonly ThreadFacts[], signal: AbortSignal): Promise<void> {
+    const now = Date.now();
+    const working = threads.filter(isWorking);
+    const activeIds = new Set(working.map((thread) => thread.id));
+    for (const id of facts.latestEvents.keys()) if (!activeIds.has(id)) facts.latestEvents.delete(id);
+    const lastAttempt = (id: string) => facts.latestEvents.get(id)?.readAt ?? 0;
+    const due = working.filter((thread) => {
+      const activity = activities.get(thread.id)?.activity;
+      const indexed = activity === undefined ? thread.createdAt : lastIndexedAt(thread, activity);
+      return now - indexed >= CHECK_IN_DAY_MS - 60 * 60_000 && now - lastAttempt(thread.id) >= LATEST_EVENT_TTL_MS;
+    }).sort((a, b) => lastAttempt(a.id) - lastAttempt(b.id));
+    let failures = 0;
+    for (const thread of due.slice(0, LATEST_EVENT_READS)) {
+      await pace(signal);
+      let at = Number.NaN;
+      try {
+        const [event] = (await bb.sdk.threads.events.list({ threadId: thread.id, order: "desc", limit: "1", signal })) as RawEvent[];
+        if (event !== undefined) at = typeof event.createdAt === "number" ? event.createdAt : Date.parse(event.createdAt);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        failures++;
+      }
+      facts.latestEvents.set(thread.id, { at: Number.isFinite(at) ? at : null, readAt: now });
+    }
+    if (failures) throw new Error(`${failures} latest-event reads failed`);
   }
 
   // ---------- the index: built only in the background service ----------
 
-  /** The last index the service built, with its run list; handlers only read this. */
-  let built: { index: Index; runs: RunSummary[] } | null = null;
+  /** The last index the service built, with its run list and check-ins; handlers only read this. */
+  let built: { index: Index; runs: RunSummary[]; checkIns: CheckIns } | null = null;
   /** Each thread's activity and what it was derived from, so a rebuild re-reads only threads with new events. */
   const activities = new Map<string, { stamp: string; activity: ThreadActivity }>();
   let rebuilding: Promise<void> | null = null;
@@ -669,11 +1071,15 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       trail,
       openDecisions: facts.openDecisions,
       blockedKeys: facts.blockedKeys,
-      blockedNotes: new Map([...facts.blockedNotes].flatMap(([key, entry]) => (entry.note === null ? [] : [[key, entry.note] as const]))),
+      blockedNotes: new Map(facts.blockedNotes),
       prs: facts.prs,
+      recentTerminalPrs: facts.recentTerminalPrs,
+      observedEndings: facts.observedEndings,
       taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
+      latestEvents: new Map([...facts.latestEvents].flatMap(([id, entry]) => (entry.at === null ? [] : [[id, entry.at] as const]))),
     });
-    built = { index, runs: listRuns(index) };
+    const runs = listRuns(index);
+    built = { index, runs, checkIns: buildCheckIns(index, runs, taskFacts()) };
     const tookMs = Date.now() - startedAt;
     if (stale.length > 0 || tookMs > 250) {
       bb.log.info(`index rebuilt: ${threads.length} threads, ${stale.length} re-derived in ${derivedAt - startedAt} ms, ${built.runs.length} runs, ${tookMs} ms in all`);
@@ -735,12 +1141,17 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     await source("Thread and machine names", signal, readNames);
     await readRunningPlugins(signal);
     let threads: ThreadFacts[] = [];
+    let listed = false;
     await source("BB threads", signal, async () => {
       threads = [...(await listThreads(false, signal)), ...(await listThreads(true, signal))].filter((thread) => thread.updatedAt >= cutoff || thread.archivedAt === null);
       store.upsertThreads(threads);
       facts.listed = new Set(threads.map((thread) => thread.id));
+      listed = true;
     });
-    if (threads.length === 0) return 0;
+    // A failed listing keeps the last index: reading the companions for no
+    // threads would drop what they knew. A BB with no threads still gets its
+    // tasks read and an index published, so the check-ins fill in.
+    if (!listed) return 0;
     await companion("Bots (desks)", signal, () => readDesks(signal));
 
     // Newest first, so the runs at the top of the list fill in first.
@@ -775,16 +1186,31 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       facts.unavailable.set("Thread events", `${failures.length} threads could not be read; first: ${failures[0]}`);
       bb.log.warn(`thread events: ${failures.length} threads could not be read; first: ${failures.slice(0, 3).join(" | ").slice(0, 600)}`);
     } else facts.unavailable.delete("Thread events");
+    await source("Latest thread events", signal, () => readLatestEvents(threads, signal));
 
     const hot = threads.filter((thread) => now - thread.updatedAt < HOT_MS);
     await companion("Trail", signal, async () => {
       facts.trail = await readTrail(hot.map((thread) => thread.id), signal);
     });
-    await companion("Pull requests", signal, () => readPrs([...new Set(hot.map((thread) => thread.environmentId).filter((id): id is string => id !== null))], signal));
+    await companion("Pull requests", signal, () => readPrs(threads, now, signal));
     await companion("Branch commits", signal, () => readCommits(signal));
+    await rebuild(signal); // Comment candidates depend on this pass's thread activity.
     await companion("Tasks", signal, () => readTaskFacts(signal, [...new Set(hot.map((thread) => taskKeyIn(thread.title)).filter((key): key is string => key !== null))]));
     facts.pendingThreads = backlog;
     await rebuild(signal);
+    if (built !== null) {
+      const at = built.index.snapshot.now;
+      for (const [id, ending] of facts.observedEndings) if (at - ending.at >= DAY_MS) facts.observedEndings.delete(id);
+      for (const run of built.runs) {
+        if ((run.outcome === "ended" || run.outcome === "abandoned") && run.endedAt !== null &&
+            run.endedAt <= at && at - run.endedAt < DAY_MS && run.endedAt >= (facts.observedEndings.get(run.rootId)?.at ?? 0)) {
+          facts.observedEndings.set(run.rootId, { kind: run.outcome, at: run.endedAt });
+        }
+      }
+    }
+    // Wake gates are read against the index just built, for the tasks it shows as stalling.
+    await companion("Automations", signal, () => readGates(signal));
+    if (built !== null) built = { ...built, checkIns: buildCheckIns(built.index, built.runs, taskFacts()) };
     await source("Closing replies", signal, () => readRecentReplies(signal));
     facts.indexedAt = Date.now();
     changed();
@@ -1099,6 +1525,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           pendingThreads: facts.pendingThreads,
           unavailable: [...facts.unavailable.keys()],
         },
+        checkIns: built?.checkIns ?? NO_CHECK_INS,
       })),
     run_detail: ({ rootId, until, threadId, before }) =>
       timed("run_detail", rootId, () => {

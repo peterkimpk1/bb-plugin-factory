@@ -1,6 +1,6 @@
 ---
 name: factory-views
-description: Read the Factory panel (Runs, run page, Dashboard) and configure its per-project commands. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what the Factory dashboard shows, or how to set the Factory plugin's metrics or verification command.
+description: Read the Factory panel (Runs, its Needs you, Stalled and Last 24 hours check-ins, run page, Dashboard) and configure its per-project commands. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what needs Peter, what has stalled, what moved in the last day, what the Factory dashboard shows, or how to set the Factory plugin's metrics or verification command.
 ---
 
 # Factory views
@@ -25,7 +25,8 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   **Coordinators** lists each standing coordinator (below) with its work
   items. Its line leads with how many items need you, then what is working,
   failed and blocked, then how many items it has started. The tab says
-  "needs you" when one does.
+  "needs you" when one does. Over the Runs tab sit the check-in filters
+  (below): All, Needs you, Stalled and Last 24 hours.
 - **Run page**: the selected agent's conversation on the left (on a narrow
   panel, the Conversation tab). It lists each message sent to the agent
   (from you, BB, an automation or another thread) and each turn's closing
@@ -66,6 +67,114 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   **Copy link**. Only an https URL on github.com becomes a link.
 - **Dashboard**: renders the JSON printed by the project's metrics command.
   It computes no metric itself.
+
+## Check-ins
+
+The Runs tab's four filters are **All** (the default), **Needs you**,
+**Stalled** and **Last 24 hours**. Each of the last three replaces one of
+Chief's daily check-in automations. Each has its own path in the panel
+(`runs/needs-you`, `runs/stalled`, `runs/last-24-hours`), so it can be
+bookmarked, and the run page's breadcrumb returns to the filter you came
+from. Each chip shows its count; Needs you is tinted amber while it holds
+something. Started by, Machine and the search apply to every filter, and
+each chip counts what they leave; the status chips belong to All. A run
+matches the search on its title, task key or coordinator; a task row on its
+key or title. While Started by or Machine is set, a task row shows only when
+the run it names is in scope, so a task that names no run shows only with
+both on All. A task row opens the task in BB Tasks; **Open run** opens the
+run it names. They only read.
+
+**Needs you** replaces the 21:30 decision sweep. It lists:
+
+- Decisions: every BB Tasks task labelled `decision` or `approval` whose
+  status is backlog, todo, in progress or in review, soonest due date first
+  (none last), then oldest. Each row shows its key, title, due date ("Due
+  today", "Overdue since Dec 5") and labels. Its run is the run of the
+  thread its `Asker:` line names, else the run of its parent task's key,
+  else the run of its own key. A handoff appends a new `Asker:` line, so the
+  last line that names a thread wins.
+- Runs waiting on you: runs whose status is Waiting on you (an open
+  question, a Trail gate, or an open `decision` task under the run's task),
+  waiting longest first.
+
+Empty, it says "Nothing needs you".
+
+**Stalled** replaces the 12:30 midday sweep. It lists:
+
+- In-progress tasks (status `in_progress`) with no live thread and no wake
+  gate, where nothing has moved for 24 hours or more (24 hours exactly
+  counts). A task last moved at the latest of its own last update in BB
+  Tasks, its newest comment, and its attachments and threads' last moves, so a
+  task reopened today does not stall on an old idle thread. A task's threads
+  are the ones BB Tasks lists as attached. A thread is live while it is
+  working, starting or waiting on a question. A thread last moved at its
+  newest indexed turn start or end, request, question or usage limit; a
+  working thread moves at its newest event (see below). Factory checks off-list thread IDs directly. A hidden thread can still be live or idle. Archived and deleted recipients cannot satisfy a gate. A wake gate
+  is an enabled automation without a reported problem that wakes one of the task's threads: an agent
+  automation that re-prompts it, or a script gate whose name starts
+  `Wake thr_<id>:`. The rest of that name is the gate's condition, so
+  `Wake thr_X: task-done NM-12` gates thr_X's tasks, not NM-12. Each row
+  says how long it has been quiet and how many threads are idle or archived.
+- Runs working or blocked with no new event for 24 hours or more, quietest
+  first. A run that a listed stalled task names is not listed twice; the
+  search and scope apply first, so a run that matches stays when its task
+  does not.
+
+Empty, it says "Nothing has stalled".
+
+**Last 24 hours** replaces the 07:00 morning brief. It lists:
+
+- Runs that did one of these in the last 24 hours, newest first (24 hours
+  ago exactly is out): started; failed (its root's latest dated failed turn, even if the run has started again since); ended or was abandoned
+  (its last turn's end, or 7 days after the latest indexed activity for abandoned); merged or was
+  closed. BB reports no merge or close time, so a merge or close counts
+  while its pull request was updated in the last 24 hours, and the row says
+  "time not reported, PR updated 3 h ago". With no update time it is left
+  out rather than guessed.
+- Task status changes in the last 24 hours, newest first: the latest change,
+  who made it or where it was dispatched, and how many changes the day held,
+  read from the two system comments BB Tasks writes,
+  `Status changed to <status> by <name>` and
+  `Status changed to <status> · dispatched to <preset>`.
+
+Empty, it says "Nothing moved in the last 24 hours".
+
+Where the check-ins read, and what they cannot see:
+
+- Tasks come from the Tasks plugin: `listTasks` for the `decision`,
+  `approval` and `blocked` labels and for `in_progress`, `listTaskThreads`
+  for each in-progress task (at most 40 lists a pass, oldest attempt first, each kept 10 minutes;
+  a task whose threads are not read yet is left out), and `listComments`
+  for status changes, blocked reasons and near-stall candidates (30 task histories total per pass, least recently attempted first). Tasks has no paginated comment read. Quiet candidates wait for a fresh comment read, with a 10-minute cache. Each task list covers up to 5,000 tasks per project.
+- Each pass checks up to 20 off-list thread IDs and reads pending interactions for idle ones. A task waits until every attachment has a confirmed state. For up to 30 quiet candidates, Factory checks file timestamps on the task and its comments. These checks use a 10-minute cache. Off-list thread activity uses its BB update time.
+- Status changes are observed only for the tasks the service already reads: open
+  decisions and approvals, blocked tasks, in-progress tasks and tasks named
+  by a thread active in the last 3 days. BB Tasks cannot list or sort tasks
+  by when they changed, and the done list runs to thousands, so a task moved
+  to Done with no recent thread naming it does not show. Last 24 hours says
+  so under its lists.
+- Wake gates come from the Automations plugin's `automations_list`, one BB
+  project at a time for tasks with a possible wake recipient (the task project's linked BB project and the projects
+  of its threads). Automations has no enabled-only or lighter list, and this
+  one holds every automation the project ever had (about 20 MB in a busy
+  project), so it is read only while some task is within 30 minutes of
+  stalling, and each project at most every 30 minutes, however the stalling
+  tasks change. Stalled says how old it is ("Wake gates checked 12 min
+  ago"). The whole list reaches Factory's process: each automation's name,
+  trigger, execution (script command, prompt, environment, working
+  directory), last error and run threads. Only the recipient metadata for a healthy enabled automation is cached; nothing else is kept, logged or
+  returned. When the list cannot be read, Stalled says so and a gated task
+  can show.
+- A working run's newest event: the index keeps no events inside a turn, so
+  for a working thread with nothing indexed in about 23 hours the service
+  reads its single newest event (at most 20 threads a pass, each every 10
+  minutes). Until then a working thread counts as moving now.
+- Each pass checks up to 200 recently active environments for PRs and up to 20 older environments with known open or draft PRs. The latter rotate at least 10 minutes apart. Factory keeps terminal PR updates for a day, including after a reopen or branch change, using the update time first seen in that terminal state. PR tracking starts when the service starts.
+- The latest observed run ending survives a follow-up turn. Observation history lasts for the reporting window while the service is running. A run’s end time is when its last turn ended. A merge or close has no
+  time of its own in BB (see Last 24 hours).
+- A task link opens the Tasks panel at `/plugins/tasks/tasks/task/<key>`.
+  BB has no way for one plugin to navigate to another's panel, so this is a
+  plain link and the app loads that page.
 
 ## The message box, and what it never does
 
@@ -217,10 +326,12 @@ derived threads, with its duration.
 ## When something looks wrong
 
 The Runs footer lists any source the last pass could not read: BB threads,
-Bots, Trail, Pull requests or Tasks. The pages still render from everything
-else. Bots, Trail and Tasks are optional plugins: when one is not installed
-or not running, the pass skips it and the footer does not list it, and the
-pages show no desks, Trail gates or task labels. A thread's events are read once past its sequence cursor, so later
+Bots, Trail, Pull requests, Tasks, Automations or Latest thread events. The
+pages still render from everything else. Bots, Trail, Tasks and Automations
+are optional plugins: when one is not installed or not running, the pass
+skips it and the footer does not list it, and the pages show no desks, Trail
+gates, task labels or check-in tasks. Without Automations, Stalled says that
+wake gates were not read. A thread's events are read once past its sequence cursor, so later
 passes read only new events.
 
 To stop the plugin, run `bb plugin disable factory-views`.
