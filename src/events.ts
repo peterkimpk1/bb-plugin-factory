@@ -141,6 +141,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
   let open: Turn | null = null;
   let lastFailure: ThreadActivity["lastFailure"] = null;
   let lastAt: number | null = null;
+  let latestEventAt: number | null = null;
   let lastSeq = 0;
 
   const close = (outcome: TurnOutcome, endedAt: number, endSeq: number) => {
@@ -189,6 +190,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
         limits.push({ start: event.at, end: event.until, detail: event.detail });
       }
     }
+    latestEventAt = Math.max(latestEventAt ?? event.at, event.at);
     lastAt = event.at;
     lastSeq = event.seq;
   }
@@ -196,6 +198,7 @@ export function deriveActivity(threadId: string, events: readonly SlimEvent[], s
   if (open !== null) turns.push(open);
   return {
     turns,
+    latestEventAt,
     firstRequest,
     questions: [...questions.values()],
     usageLimits: limits,

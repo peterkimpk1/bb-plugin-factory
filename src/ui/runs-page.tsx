@@ -235,9 +235,26 @@ function FilterChip({ active, attention = false, onClick, children, title }: { a
 
 /** The list a check-in filter shows. */
 function CheckInList({ view, ...props }: { view: Exclude<CheckIn, "all"> } & Parameters<typeof NeedsYouView>[0]) {
-  if (view === "needs-you") return <NeedsYouView {...props} />;
-  if (view === "stalled") return <StalledView {...props} />;
-  return <LastDayView {...props} />;
+  const View = { "needs-you": NeedsYouView, stalled: StalledView, "last-24-hours": LastDayView }[view];
+  return (
+    <div className="space-y-3">
+      <View {...props} />
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">What this filter covers</summary>
+        <p className="mt-1">Factory reads up to 5,000 tasks per project for each list. Archived runs use the configured index window (14 days by default), up to 1,000 archived threads per pass.</p>
+        {view === "needs-you" && <p className="mt-1">Trail gates cover threads updated in the last 3 days and recently opened run pages. Undated waits follow waits with a known start.</p>}
+        {view === "stalled" && <>
+          <p className="mt-1">Each pass checks attachments for up to 40 tasks and comments for up to 30 tasks shared with blocked reasons and status changes. Quiet candidates wait for their comment check. Attachment and comment checks refresh after 10 minutes.</p>
+          <p className="mt-1">Within 30 minutes of a possible stall, Factory checks the linked projects’ automation lists, cached for 30 minutes. A missing list can leave a gated task visible.</p>
+          <p className="mt-1">After 23 hours without an indexed event, Factory checks the newest event for up to 20 working threads per pass, cached for 10 minutes. A working thread awaiting its first check counts as active.</p>
+        </>}
+        {view === "last-24-hours" && <>
+          <p className="mt-1">Each pass checks up to 200 environments with threads updated in the last 3 days, plus 20 older environments with open or draft PRs seen since Factory started. Older PR checks rotate, at least 10 minutes apart. A terminal PR stays in the report for 24 hours after its last update.</p>
+          <p className="mt-1">Up to 30 task comment histories per pass are shared with Stalled and blocked reasons. An abandoned run reaches 7 days without indexed activity while its PR is still open.</p>
+        </>}
+      </details>
+    </div>
+  );
 }
 
 /** A filter with a list of values: who started the work, or the machine it runs on. Shows its value while one is chosen. */

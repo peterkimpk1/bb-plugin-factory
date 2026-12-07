@@ -28,7 +28,7 @@ export type TaskFacts = {
     threads: readonly { threadId: string; title: string; liveStatus: string; updatedAt: number }[];
   }[];
   /** Enabled automations, or null when they could not be read. */
-  gates: readonly { name: string; targetThreadId: string | null }[] | null;
+  gates: readonly { name: string; mode: "script" | "agent"; targetThreadId: string | null }[] | null;
   /** False when some task's gates had nowhere to be read from; its gate is then unknown. */
   gatesComplete?: boolean;
   /** When the oldest automations list behind `gates` was read; null when none was read. */
@@ -68,9 +68,9 @@ export function statusChangeIn(body: string): { to: string; by: string | null; d
  * one its name starts with (`Wake thr_X: task-done NM-12`). The rest of the
  * name is the gate's condition, which it waits on and does not wake.
  */
-const WAKE = /^\s*Wake\s+(thr_[a-z0-9]+)\b/;
-export function gateRecipient(gate: { name: string; targetThreadId: string | null }): string | null {
-  return gate.targetThreadId ?? WAKE.exec(gate.name)?.[1] ?? null;
+const WAKE = /^\s*Wake\s+(thr_[a-z0-9]+):/;
+export function gateRecipient(gate: { name: string; mode: "script" | "agent"; targetThreadId: string | null }): string | null {
+  return gate.mode === "script" ? WAKE.exec(gate.name)?.[1] ?? null : gate.targetThreadId;
 }
 
 /** The first gate that wakes one of the task's threads. A gate whose condition names the task does not count. */
@@ -113,7 +113,7 @@ export function buildCheckIns(index: Index, runs: readonly RunSummary[], facts: 
         title: thread.title,
         live: thread.archivedAt === null && (isWorking(thread) || thread.hasPendingInteraction),
         archived: thread.archivedAt !== null,
-        movedAt: threadMovedAt(index, thread),
+        movedAt: Math.max(attached.updatedAt, threadMovedAt(index, thread)),
       };
     });
     const newest = [...threads].sort((left, right) => right.movedAt - left.movedAt).map((thread) => runOfThread(index, thread.threadId)).find((id) => id !== null);

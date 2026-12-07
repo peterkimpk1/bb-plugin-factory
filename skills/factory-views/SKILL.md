@@ -104,14 +104,14 @@ Empty, it says "Nothing needs you".
 - In-progress tasks (status `in_progress`) with no live thread and no wake
   gate, where nothing has moved for 24 hours or more (24 hours exactly
   counts). A task last moved at the latest of its own last update in BB
-  Tasks (a status change, comment or edit) and its threads' last moves, so a
+  Tasks, its newest comment, and its attachments and threads' last moves, so a
   task reopened today does not stall on an old idle thread. A task's threads
   are the ones BB Tasks lists as attached. A thread is live while it is
   working, starting or waiting on a question. A thread last moved at its
   newest indexed turn start or end, request, question or usage limit; a
   working thread moves at its newest event (see below). A thread the index
   no longer holds counts as archived, as of its row in BB Tasks. A wake gate
-  is an enabled automation that wakes one of the task's threads: an agent
+  is an enabled automation without a reported problem that wakes one of the task's threads: an agent
   automation that re-prompts it, or a script gate whose name starts
   `Wake thr_<id>:`. The rest of that name is the gate's condition, so
   `Wake thr_X: task-done NM-12` gates thr_X's tasks, not NM-12. Each row
@@ -126,9 +126,8 @@ Empty, it says "Nothing has stalled".
 **Last 24 hours** replaces the 07:00 morning brief. It lists:
 
 - Runs that did one of these in the last 24 hours, newest first (24 hours
-  ago exactly is out): started; failed (its root's latest failed turn or
-  error, even if the run has started again since); ended or was abandoned
-  (its last turn's end, or 7 days after it for abandoned); merged or was
+  ago exactly is out): started; failed (its root's latest dated failed turn, even if the run has started again since); ended or was abandoned
+  (its last turn's end, or 7 days after the latest indexed activity for abandoned); merged or was
   closed. BB reports no merge or close time, so a merge or close counts
   while its pull request was updated in the last 24 hours, and the row says
   "time not reported, PR updated 3 h ago". With no update time it is left
@@ -147,8 +146,7 @@ Where the check-ins read, and what they cannot see:
   `approval` and `blocked` labels and for `in_progress`, `listTaskThreads`
   for each in-progress task (at most 40 lists a pass, each kept 10 minutes;
   a task whose threads are not read yet is left out), and `listComments`
-  for status changes (at most 30 tasks a pass, each read again only when the
-  task changes).
+  for status changes, blocked reasons and near-stall candidates (30 task histories total per pass, least recently attempted first). Tasks has no paginated comment read. Quiet candidates wait for a fresh comment read, with a 10-minute cache. Each task list covers up to 5,000 tasks per project.
 - Status changes cover only the tasks the service already reads: open
   decisions and approvals, blocked tasks, in-progress tasks and tasks named
   by a thread active in the last 3 days. BB Tasks cannot list or sort tasks
@@ -164,14 +162,14 @@ Where the check-ins read, and what they cannot see:
   tasks change. Stalled says how old it is ("Wake gates checked 12 min
   ago"). The whole list reaches Factory's process: each automation's name,
   trigger, execution (script command, prompt, environment, working
-  directory), last error and run threads. Only its name, enabled flag and
-  re-prompted thread survive the parse; nothing else is kept, logged or
+  directory), last error and run threads. Only the recipient metadata for a healthy enabled automation is cached; nothing else is kept, logged or
   returned. When the list cannot be read, Stalled says so and a gated task
   can show.
 - A working run's newest event: the index keeps no events inside a turn, so
   for a working thread with nothing indexed in about 23 hours the service
   reads its single newest event (at most 20 threads a pass, each every 10
   minutes). Until then a working thread counts as moving now.
+- Each pass checks up to 200 recently active environments for PRs and up to 20 older environments with known open or draft PRs. The latter rotate at least 10 minutes apart. Factory keeps terminal PR updates for a day, including when the current branch changes. PR tracking starts when the service starts.
 - A run's end time is when its last turn ended. A merge or close has no
   time of its own in BB (see Last 24 hours).
 - A task link opens the Tasks panel at `/plugins/tasks/tasks/task/<key>`.
