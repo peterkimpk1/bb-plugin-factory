@@ -36,6 +36,12 @@ export const runSummarySchema = z.object({
   hostLabel: z.string().nullable(),
   startedAt: z.number(),
   lastActiveAt: z.number(),
+  /**
+   * The run's last sign of life: its newest turn start or end, request,
+   * question or usage limit. A thread working now counts as now, unless the
+   * service read its newest event and that is older.
+   */
+  lastEventAt: z.number(),
   starter: starterSchema,
   status: z.enum(RUN_STATUSES),
   /**
@@ -65,6 +71,70 @@ export const runSummarySchema = z.object({
   seats: z.array(z.object({ model: z.string().nullable(), reasoning: z.string().nullable(), agents: z.number() })),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
+
+// The facts behind the Runs page's three check-ins (src/checkins.ts): open
+// decisions, in-progress tasks with their threads, and task status changes.
+export const decisionSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  /** The task's `decision` and `approval` labels. */
+  labels: z.array(z.string()),
+  /** The task's due date, YYYY-MM-DD; null when it has none. */
+  dueDate: z.string().nullable(),
+  createdAt: z.number(),
+  /** The run that asked: its `Asker:` thread's run, else the run of its parent task or of its own key. */
+  runRootId: z.string().nullable(),
+});
+export type Decision = z.infer<typeof decisionSchema>;
+
+export const watchedTaskSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  /** When the task itself last changed; a task with no thread attached is measured by this. */
+  updatedAt: z.number(),
+  /** The threads attached to the task in BB Tasks. */
+  threads: z.array(
+    z.object({
+      threadId: z.string(),
+      title: z.string(),
+      /** Working now, or waiting on a question. */
+      live: z.boolean(),
+      archived: z.boolean(),
+      /** Its last sign of life, as for a run's `lastEventAt`. */
+      movedAt: z.number(),
+    }),
+  ),
+  /** The name of an enabled automation that names the task or one of its threads; null when none does or automations could not be read. */
+  gate: z.string().nullable(),
+  runRootId: z.string().nullable(),
+});
+export type WatchedTask = z.infer<typeof watchedTaskSchema>;
+
+export const statusMoveSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  /** The latest status change: the status it moved to, as BB Tasks wrote it ("In review"), who moved it, and when. */
+  to: z.string(),
+  by: z.string(),
+  at: z.number(),
+  /** How many status changes the task had in the last 24 hours. */
+  changes: z.number(),
+  runRootId: z.string().nullable(),
+});
+export type StatusMove = z.infer<typeof statusMoveSchema>;
+
+export const checkInsSchema = z.object({
+  /** Open tasks labelled `decision` or `approval`. */
+  decisions: z.array(decisionSchema),
+  /** `in_progress` tasks whose attached threads the service has read. */
+  inProgress: z.array(watchedTaskSchema),
+  /** Tasks whose status changed in the last 24 hours, among the tasks the service reads. */
+  statusMoves: z.array(statusMoveSchema),
+  /** False when automations were not read: then no task can show a wake gate. */
+  gatesKnown: z.boolean(),
+});
+export type CheckIns = z.infer<typeof checkInsSchema>;
+export const NO_CHECK_INS: CheckIns = { decisions: [], inProgress: [], statusMoves: [], gatesKnown: false };
 
 /** Which outside sources answered on the last pass; a missing one hides its wait reasons. */
 const sourcesSchema = z.object({
@@ -219,7 +289,7 @@ export type DashboardView = z.infer<typeof dashboardSchema>;
 export const rpcContract = defineRpcContract({
   runs_list: {
     input: z.null(),
-    output: z.object({ now: z.number(), runs: z.array(runSummarySchema), sources: sourcesSchema }),
+    output: z.object({ now: z.number(), runs: z.array(runSummarySchema), sources: sourcesSchema, checkIns: checkInsSchema }),
   },
   run_detail: {
     input: z.object({

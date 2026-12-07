@@ -36,6 +36,8 @@ const PLUGIN_READS = new Set([
   "tasks.getTaskByKey",
   "tasks.listAttachments",
   "tasks.listComments",
+  "tasks.listTaskThreads",
+  "automations.automations_list",
 ]);
 
 function bbThread(id, overrides = {}) {
@@ -161,6 +163,10 @@ function pluginRpc({ pluginId, method, input }) {
       return { attachments: [] };
     case "tasks.listComments":
       return { comments: COMMENTS.filter((comment) => comment.taskId === input.taskId) };
+    case "tasks.listTaskThreads":
+      return { taskThreads: [] };
+    case "automations.automations_list":
+      return [];
     default:
       throw new Error(`unexpected plugin RPC ${key}`);
   }
@@ -792,5 +798,131 @@ test("receipts join a run by its worktree and by the commits on its pull request
   assert.equal(receipts.get("vs_orb")?.hostLabel, "orb-3");
   assert.ok(!receipts.has("vs_other"), "a commit on no run branch stays out");
   assert.deepEqual(detail.artifacts.prs[0].checks, { state: "failing", total: 9, passed: 7, failed: 1, pending: 1 });
+  await harness.dispose();
+});
+
+test("the check-ins: decisions and approvals with their run, in-progress tasks with their threads and gates, and status changes", async () => {
+  const DAY = 24 * HOUR;
+  const task = (key, overrides) => ({ id: `task_${key.slice(3)}`, key, title: `Task ${key}`, status: "in_progress", parentTaskId: null, createdAt: at(10 * DAY), updatedAt: at(3 * DAY), labelIds: [], dueDate: null, description: "", ...overrides });
+  const tasks = [
+    task("NM-3430", { title: "Build Factory views", updatedAt: at(2 * HOUR) }),
+    task("NM-3500", { title: "Fix the login copy", updatedAt: at(HOUR), labelIds: ["lbl_blocked"] }),
+    task("NM-3510", { title: "Wire the reports" }),
+    task("NM-3520", { title: "Gated on a handoff" }),
+    task("NM-3521", { title: "Nobody is on it" }),
+    task("NM-3600", { title: "Retire the check-ins?", status: "todo", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR), labelIds: ["lbl_decision", "lbl_approval"], dueDate: "2026-12-11", description: "Should the filters replace them?\n\nAsker: thr_review0001" }),
+    task("NM-3601", { title: "Approve the copy", status: "backlog", labelIds: ["lbl_approval"] }),
+    task("NM-3602", { title: "An answered decision", status: "done", labelIds: ["lbl_decision"] }),
+  ];
+  const attached = {
+    task_3430: [{ threadId: "thr_root000001", updatedAt: at(HOUR) }],
+    task_3500: [{ threadId: "thr_deskrun001", updatedAt: at(4 * HOUR) }],
+    task_3510: [{ threadId: "thr_gone000001", updatedAt: at(50 * HOUR) }],
+    task_3520: [{ threadId: "thr_gone000002", updatedAt: at(50 * HOUR) }],
+  };
+  const comments = {
+    task_3430: [
+      { kind: "system", body: "Status changed to Todo by Peter Kim", createdAt: at(30 * HOUR) },
+      { kind: "system", body: "Status changed to In progress by Peter Kim", createdAt: at(2 * HOUR) },
+      { kind: "user", body: "Status changed to Done by a person typing", createdAt: at(HOUR) },
+    ],
+  };
+  const automations = [
+    { id: "aut_1", name: "Wake thr_gone000002: q-3520-handoff", enabled: true, execution: { mode: "script", command: "true", env: { SECRET_TOKEN: "do-not-leak" } } },
+    { id: "aut_2", name: "Wake thr_other00001: task-done NM-3521", enabled: false, execution: { mode: "script", command: "true" } },
+    { id: "aut_3", name: "Wake thr_other00002: NM-35210 follow-up", enabled: true, execution: { mode: "script", command: "true" } },
+  ];
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+    pluginRpc: (call) => {
+      const { pluginId, method, input } = call;
+      switch (`${pluginId}.${method}`) {
+        case "tasks.listProjects":
+          return { projects: [{ id: "tproj_nm", prefix: "NM", linkedBbProjectId: "proj_npi" }] };
+        case "tasks.listLabels":
+          return { labels: [{ id: "lbl_decision", name: "decision" }, { id: "lbl_approval", name: "approval" }, { id: "lbl_blocked", name: "blocked" }] };
+        case "tasks.listTasks":
+          return { tasks: listedTasks(tasks, input), nextCursor: null };
+        case "tasks.getTaskByKey":
+          return { task: tasks.find((entry) => entry.key === input.taskKey) ?? null };
+        case "tasks.getTask":
+          return { task: tasks.find((entry) => entry.id === input.taskId) ?? null };
+        case "tasks.listComments":
+          return { comments: comments[input.taskId] ?? [] };
+        case "tasks.listTaskThreads":
+          return { taskThreads: (attached[input.taskId] ?? []).map((entry, index) => ({ id: `tt_${index}`, taskId: input.taskId, title: entry.threadId, liveStatus: "idle", attachedAt: at(10 * DAY), ...entry })) };
+        case "automations.automations_list":
+          return automations;
+        default:
+          return pluginRpc(call);
+      }
+    },
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  const result = await harness.callRpc("runs_list", null);
+  const { checkIns } = result;
+
+  assert.deepEqual(
+    checkIns.decisions.map(({ key, labels, dueDate, runRootId }) => ({ key, labels, dueDate, runRootId })),
+    [
+      { key: "NM-3600", labels: ["decision", "approval"], dueDate: "2026-12-11", runRootId: "thr_root000001" },
+      { key: "NM-3601", labels: ["approval"], dueDate: null, runRootId: null },
+    ],
+    "open decisions and approvals, each once; the asker's run is named; a done decision is not listed",
+  );
+
+  const watched = new Map(checkIns.inProgress.map((entry) => [entry.key, entry]));
+  assert.deepEqual([...watched.keys()].sort(), ["NM-3430", "NM-3500", "NM-3510", "NM-3520", "NM-3521"]);
+  assert.equal(watched.get("NM-3430").threads[0].live, true, "a thread waiting on a question is live");
+  assert.equal(watched.get("NM-3430").runRootId, "thr_root000001");
+  assert.deepEqual(watched.get("NM-3500").threads.map(({ live, archived }) => ({ live, archived })), [{ live: false, archived: false }]);
+  assert.deepEqual(watched.get("NM-3510").threads.map(({ live, archived, movedAt }) => ({ live, archived, movedAt })), [{ live: false, archived: true, movedAt: Date.parse(at(50 * HOUR)) }], "a thread the index lacks counts as archived");
+  assert.equal(watched.get("NM-3520").gate, "Wake thr_gone000002: q-3520-handoff", "a gate that wakes the task's thread keeps it off Stalled");
+  assert.equal(watched.get("NM-3521").gate, null, "a disabled gate, and a gate naming another key, do not count");
+  assert.equal(checkIns.gatesKnown, true);
+
+  const { stalled } = await import("../src/checkins.ts");
+  assert.deepEqual(stalled(result.runs, checkIns, Date.now()).tasks.map((entry) => entry.key), ["NM-3521", "NM-3510"], "quiet longest first");
+
+  assert.deepEqual(
+    checkIns.statusMoves.map(({ key, to, by, changes, runRootId }) => ({ key, to, by, changes, runRootId })),
+    [{ key: "NM-3430", to: "In progress", by: "Peter Kim", changes: 1, runRootId: "thr_root000001" }],
+    "only system comments count, and only those in the last 24 hours",
+  );
+
+  const gateReads = harness.sdk.callsTo("plugins.callRpc").filter(([input]) => input.pluginId === "automations");
+  assert.deepEqual(gateReads.map(([input]) => input.input), [{ projectId: "proj_npi" }], "one project's automations, read once");
+  assert.ok(!JSON.stringify(result).includes("do-not-leak"), "an automation's environment never reaches the page");
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a run working with no new event for a day is stalled; the service reads only that thread's newest event", async () => {
+  const hung = bbThread("thr_hung000001", { title: "Hung on a lease", status: "active", createdAt: now - 40 * HOUR, updatedAt: now - 30 * HOUR });
+  const busy = bbThread("thr_busy000001", { title: "A long turn", status: "active", createdAt: now - 40 * HOUR, updatedAt: now - 5 * MIN });
+  const events = {
+    thr_hung000001: [request(40 * HOUR), started(40 * HOUR - MIN)],
+    thr_busy000001: [request(40 * HOUR), started(40 * HOUR - MIN)],
+  };
+  const newest = { thr_hung000001: now - 30 * HOUR, thr_busy000001: now - 5 * MIN };
+  const world = {
+    threads: [hung, busy],
+    events: (threadId, afterSeq, limit, input) =>
+      input.order === "desc" ? [{ seq: "99", type: "item/completed", createdAt: newest[threadId], data: {} }] : (events[threadId] ?? []).filter((event) => Number(event.seq) > Number(afterSeq)).slice(0, Number(limit)),
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  const { runs, checkIns } = await harness.callRpc("runs_list", null);
+  const run = (id) => runs.find((entry) => entry.rootId === id);
+  assert.equal(run("thr_hung000001").lastEventAt, newest.thr_hung000001);
+  assert.equal(run("thr_busy000001").lastEventAt, newest.thr_busy000001);
+
+  const { stalled } = await import("../src/checkins.ts");
+  assert.deepEqual(stalled(runs, checkIns, Date.now()).runs.map((entry) => entry.rootId), ["thr_hung000001"]);
+  const latestReads = harness.sdk.callsTo("threads.events.list").filter(([input]) => input.order === "desc");
+  assert.deepEqual(latestReads.map(([input]) => [input.threadId, input.limit]).sort(), [["thr_busy000001", "1"], ["thr_hung000001", "1"]]);
+  assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });

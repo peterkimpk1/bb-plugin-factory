@@ -29,6 +29,13 @@ export type Snapshot = {
   prs: ReadonlyMap<string, PrRef>;
   /** Task key → its label names, lowercased, for the column function. */
   taskLabels: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Thread → when its newest event of any kind happened, read only for a
+   * thread that works with no turn, request or question in about a day. The
+   * index keeps no events inside a turn, so without this a long turn looks
+   * the same as a hung one.
+   */
+  latestEvents?: ReadonlyMap<string, number>;
 };
 
 export type Index = {
@@ -163,6 +170,40 @@ function latestTurnColumn(index: Index, members: readonly ThreadFacts[]): Column
   return latest?.column ?? null;
 }
 
+/**
+ * A thread's last sign of life: its newest turn start or end, request,
+ * question or usage limit, or its creation. A working thread counts as moving
+ * now unless the service read its newest event (`latestEvents`), since the
+ * events inside a turn are not indexed. The thread's own `updatedAt` is not
+ * used: BB also bumps it when someone reads, pins or renames the thread.
+ */
+export function threadMovedAt(index: Index, thread: ThreadFacts): number {
+  const at = lastIndexedAt(thread, activityOf(index, thread.id));
+  if (!isWorking(thread)) return at;
+  const latest = index.snapshot.latestEvents?.get(thread.id);
+  return latest === undefined ? index.snapshot.now : Math.max(at, latest);
+}
+
+/** The newest moment the index holds for a thread: a turn start or end, a request, a question, a usage limit, or its creation. */
+export function lastIndexedAt(thread: Pick<ThreadFacts, "createdAt">, activity: ThreadActivity): number {
+  let at = Math.max(thread.createdAt, activity.firstRequest?.at ?? 0);
+  const last = activity.turns.at(-1);
+  if (last !== undefined) at = Math.max(at, last.endedAt ?? last.startedAt);
+  for (const question of activity.questions) at = Math.max(at, question.end ?? question.start);
+  for (const limit of activity.usageLimits) at = Math.max(at, limit.start);
+  return at;
+}
+
+/** The run a thread belongs to: its run root, or for a thread under a standing coordinator, its work item. Null for a desk or an unknown thread. */
+export function runOfThread(index: Index, threadId: string): string | null {
+  const root = index.membership.rootOf.get(threadId);
+  if (root === undefined) return null;
+  if (threadId === root || !index.standing.has(root)) return root;
+  let current = index.byId.get(threadId);
+  while (current !== undefined && current.parentId !== root) current = index.byId.get(current.parentId ?? "");
+  return current?.id ?? root;
+}
+
 function lastActiveAt(index: Index, members: readonly ThreadFacts[]): number {
   let last = 0;
   for (const thread of members) {
@@ -229,6 +270,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
     lastActiveAt: lastActive,
+    lastEventAt: Math.max(...members.map((thread) => threadMovedAt(index, thread))),
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],

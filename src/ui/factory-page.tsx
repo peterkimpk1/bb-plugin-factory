@@ -2,7 +2,7 @@
 // BB and the demo both render this, each with its own FactoryHost.
 import { cn } from "@/lib/utils";
 import { DashboardPage } from "./dashboard-page";
-import { parseRoute, useHost, type Route } from "./host";
+import { parseRoute, runsRoute, useHost, type Route } from "./host";
 import { RunPage } from "./run-page";
 import { RunsPage } from "./runs-page";
 
@@ -11,7 +11,7 @@ export function FactoryPage({ subPath }: { subPath: string }) {
   const route = parseRoute(subPath);
   const section = route.page === "dashboard" ? "dashboard" : "runs";
   const links: { value: typeof section; label: string; to: Route }[] = [
-    { value: "runs", label: "Runs", to: { page: "runs" } },
+    { value: "runs", label: "Runs", to: route.page === "runs" ? route : runsRoute() },
     { value: "dashboard", label: "Dashboard", to: { page: "dashboard", projectId: route.page === "dashboard" ? route.projectId : null } },
   ];
   return (
@@ -40,7 +40,7 @@ export function FactoryPage({ subPath }: { subPath: string }) {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-6xl px-4 py-4">{route.page === "dashboard" ? <DashboardPage projectId={route.projectId} /> : <RunsPage />}</div>
+          <div className="mx-auto w-full max-w-6xl px-4 py-4">{route.page === "dashboard" ? <DashboardPage projectId={route.projectId} /> : <RunsPage view={route.page === "runs" ? route.view : "all"} />}</div>
         </div>
       )}
     </div>

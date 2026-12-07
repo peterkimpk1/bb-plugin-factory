@@ -2,14 +2,15 @@
 // plugin RPC, realtime signals, navigation and BB's thread send. The demo
 // supplies the same from a synthetic fixture, so it renders these same pages.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
+import type { CheckIns, DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
 import type { SendMessage } from "./composer";
 import { failRead, openRead, settleRead, type ReadState } from "./reads";
+import type { Route } from "./routes";
 
-export type Route = { page: "runs" } | { page: "run"; rootId: string; threadId: string | null } | { page: "dashboard"; projectId: string | null };
+export { parseRoute, rememberRunsView, routePath, runsRoute, type Route } from "./routes";
 
 export type FactoryHost = {
-  runsList(): Promise<{ now: number; runs: RunSummary[]; sources: SourceHealth }>;
+  runsList(): Promise<{ now: number; runs: RunSummary[]; sources: SourceHealth; checkIns: CheckIns }>;
   /**
    * One span of a run: the latest when `until` is null. `threadId` is listed
    * even when quiet in the span, and its conversation comes with the page:
@@ -38,22 +39,6 @@ export function useHost(): FactoryHost {
   const host = useContext(HostContext);
   if (host === null) throw new Error("Factory pages need a HostProvider.");
   return host;
-}
-
-export function parseRoute(subPath: string): Route {
-  const parts = subPath.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
-  if (parts[0] === "dashboard") return { page: "dashboard", projectId: parts[1] ?? null };
-  if (parts[0] === "runs" && parts[1] !== undefined && /^thr_[a-z0-9]+$/.test(parts[1])) {
-    const threadId = parts[2] !== undefined && /^thr_[a-z0-9]+$/.test(parts[2]) ? parts[2] : null;
-    return { page: "run", rootId: parts[1], threadId };
-  }
-  return { page: "runs" };
-}
-
-export function routePath(route: Route): string {
-  if (route.page === "dashboard") return route.projectId === null ? "dashboard" : `dashboard/${route.projectId}`;
-  if (route.page === "run") return route.threadId === null ? `runs/${route.rootId}` : `runs/${route.rootId}/${route.threadId}`;
-  return "";
 }
 
 /**

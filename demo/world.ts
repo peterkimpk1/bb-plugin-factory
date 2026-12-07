@@ -1,12 +1,15 @@
-// A synthetic BB for the demo: thirteen runs and a standing merge queue
+// A synthetic BB for the demo: fourteen runs and a standing merge queue
 // coordinator with three weeks of work items, on two machines, written as the
 // raw thread events BB records. They go through the plugin's own slimEvent,
 // deriveActivity, buildIndex, listRuns and runDetail, so the demo shows what
 // the plugin computes, not hand-made view data. Every name, key and number
-// here is made up.
+// here is made up. The check-ins' task facts (decisions, in-progress tasks,
+// status changes, wake gates) are made up the same way and joined to the
+// index by the service's own buildCheckIns.
 import metricsFixture from "../src/fixtures/metrics-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
-import type { DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
+import type { CheckIns, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import { EVENT_WINDOW, conversationPage, type StoredReply } from "../src/messages";
 import type { SlimEvent, ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
@@ -162,6 +165,11 @@ turn(Fbuild, "agent", 60 * 22 - 8, 60 * 20, "Implement the SAML handshake agains
 
 const G = thread("thr_g0000fail0", { parentId: "thr_chiefdesk0", title: "Rebuild the verification cache", createdAt: ago(470), status: "error" });
 turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease change.", "The cache rebuild stopped: disk full on the Mac mini.", "failed", "ENOSPC: no space left on device, write '/Users/peterkim/.cache/npi-manager/verify.db'");
+
+// ---------- O: working, but nothing new for more than a day ----------
+
+const O = thread("thr_o3352lead0", { title: "NM-3352: Reconcile supplier invoices", createdAt: ago(60 * 31), status: "active" });
+turn(O, "you", 60 * 31, null, "Reconcile the October supplier invoices against receipts.", "");
 
 // ---------- H–M: complete ----------
 
@@ -328,10 +336,46 @@ const index = buildIndex({
   blockedNotes: new Map([["NM-3377", { at: ago(60 * 20), line: "the Okta sandbox tenant needs an admin to approve the app" }]]),
   prs,
   taskLabels: new Map(),
+  // O's newest event, read because its turn has run more than a day with nothing indexed since.
+  latestEvents: new Map([[O, ago(60 * 27)]]),
 });
+const runs = listRuns(index);
 
-export function demoRunsList(): { now: number; runs: RunSummary[]; sources: SourceHealth } {
-  return { now: NOW, runs: listRuns(index), sources: { indexedAt: NOW - 40_000, threads: threads.length, pendingThreads: 0, unavailable: [] } };
+// ---------- the check-ins ----------
+
+/** A local calendar date `days` from today, as BB Tasks stores a due date. */
+function dayFromNow(days: number): string {
+  const date = new Date(NOW + days * 24 * 60 * MIN);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+const attachedTo = (threadId: string, minutesAgo: number) => ({ threadId, title: index.byId.get(threadId)?.title ?? "Archived thread", liveStatus: "idle", updatedAt: ago(minutesAgo) });
+const taskFacts: TaskFacts = {
+  decisions: [
+    { key: "NM-3456", title: "Publish Factory views: public fork or private repo?", labels: ["decision"], dueDate: dayFromNow(4), createdAt: ago(96), parentKey: "NM-3430", asker: B },
+    { key: "NM-3461", title: "Approve the Okta admin request for the sandbox tenant", labels: ["approval"], dueDate: dayFromNow(-1), createdAt: ago(60 * 19), parentKey: "NM-3377", asker: null },
+    { key: "NM-3470", title: "Pick the scorecard's default sort", labels: ["decision", "approval"], dueDate: dayFromNow(0), createdAt: ago(60 * 3), parentKey: null, asker: null },
+    { key: "NM-3473", title: "Keep the weekly PR deck after the bots retire?", labels: ["decision"], dueDate: null, createdAt: ago(60 * 30), parentKey: null, asker: null },
+  ],
+  inProgress: [
+    { key: "NM-3412", title: "Unify supplier import errors", updatedAt: ago(64), threads: [attachedTo(A, 64), attachedTo(Aqual, 64)] },
+    { key: "NM-3377", title: "Supplier SSO with Okta", updatedAt: ago(60 * 20), threads: [attachedTo(F, 60 * 20), attachedTo(Fbuild, 60 * 20)] },
+    { key: "NM-3352", title: "Reconcile supplier invoices", updatedAt: ago(60 * 31), threads: [attachedTo(O, 60 * 31)] },
+    { key: "NM-3349", title: "Send supplier onboarding emails", updatedAt: ago(60 * 24 * 3 + 200), threads: [] },
+    { key: "NM-3331", title: "Retire the old supplier portal", updatedAt: ago(60 * 24 * 4), threads: [attachedTo("thr_z3331gone0", 60 * 50)] },
+    { key: "NM-3344", title: "Rotate the Okta signing key", updatedAt: ago(60 * 24 * 2), threads: [attachedTo("thr_z3344wait0", 60 * 40)] },
+  ],
+  gates: [{ name: "Wake thr_z3344wait0: NM-3344 key rotation window", targetThreadId: null }],
+  statusMoves: [
+    { key: "NM-3412", title: "Unify supplier import errors", to: "In review", by: "Peter Kim", at: ago(64), changes: 1 },
+    { key: "NM-3388", title: "Order history CSV export", to: "In review", by: "Merge desk", at: ago(121), changes: 2 },
+    { key: "NM-3401", title: "Fix the login copy", to: "Done", by: "Merge desk", at: ago(60 * 6), changes: 3 },
+    { key: "NM-3461", title: "Approve the Okta admin request for the sandbox tenant", to: "Todo", by: "Chief desk", at: ago(60 * 19), changes: 1 },
+  ],
+};
+const checkIns: CheckIns = buildCheckIns(index, runs, taskFacts);
+
+export function demoRunsList(): { now: number; runs: RunSummary[]; sources: SourceHealth; checkIns: CheckIns } {
+  return { now: NOW, runs, sources: { indexedAt: NOW - 40_000, threads: threads.length, pendingThreads: 0, unavailable: [] }, checkIns };
 }
 export function demoRunDetail(rootId: string, view: PageView & { before: number | null }): RunDetail | null {
   const detail = runDetail(
