@@ -9,8 +9,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 
-const { DAY_MS, dueLabel, isStalledRun, isStalledTask, lastDay, needsYou, searchPicks, selectCheckIns, stalled } = await import("../src/checkins.ts");
-const { buildCheckIns, gateFor } = await import("../src/checkin-facts.ts");
+const { DAY_MS, dueLabel, isStalledRun, isStalledTask, lastDay, needsYou, runMoves, selectCheckIns, stalled } = await import("../src/checkins.ts");
+const { askerIn, buildCheckIns, gateFor, statusChangeIn } = await import("../src/checkin-facts.ts");
 const { NO_CHECK_INS } = await import("../src/contract.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns } = await import("../src/view.ts");
@@ -35,6 +35,8 @@ function run(rootId, overrides = {}) {
     status: "complete",
     statusReason: null,
     since: null,
+    failedAt: null,
+    endedAt: NOW - 2 * DAY_MS,
     threadCount: 1,
     stage: null,
     pr: null,
@@ -68,6 +70,13 @@ test("Stalled: idle and archived threads both count as quiet; any live thread ke
   assert.equal(isStalledTask(watched("NM-1", { threads: [attached("thr_a", NOW - HOUR), attached("thr_b", old, { archived: true })] }), NOW), false);
 });
 
+test("Stalled: a task's own update counts as moving, so a task reopened today with an old idle thread is not stalled", () => {
+  const old = attached("thr_a", NOW - 3 * DAY_MS);
+  assert.equal(isStalledTask(watched("NM-1", { threads: [old], updatedAt: NOW - HOUR }), NOW), false, "reopened an hour ago");
+  assert.equal(isStalledTask(watched("NM-1", { threads: [old], updatedAt: NOW - DAY_MS }), NOW), true, "updated exactly 24 hours ago");
+  assert.equal(isStalledTask(watched("NM-1", { threads: [attached("thr_a", NOW - HOUR)], updatedAt: NOW - 3 * DAY_MS }), NOW), false, "a thread moved an hour ago");
+});
+
 test("Stalled: a task with a wake gate is not stalled; a task with no thread goes by its own last update", () => {
   const old = NOW - 2 * DAY_MS;
   assert.equal(isStalledTask(watched("NM-1", { threads: [attached("thr_a", old)], gate: "Wake thr_a: NM-1 handoff" }), NOW), false);
@@ -75,16 +84,34 @@ test("Stalled: a task with a wake gate is not stalled; a task with no thread goe
   assert.equal(isStalledTask(watched("NM-1", { updatedAt: NOW - HOUR }), NOW), false);
 });
 
-test("Stalled: a gate counts when it names the task's key or one of its threads, or re-prompts one of its threads", () => {
+test("Stalled: a gate counts for the thread it wakes, never for the task or thread its condition names", () => {
   const threads = new Set(["thr_abc123"]);
   const gate = (name, targetThreadId = null) => [{ name, targetThreadId }];
-  assert.equal(gateFor("NM-12", threads, gate("Wake thr_zzz: task-done NM-12")), "Wake thr_zzz: task-done NM-12");
-  assert.equal(gateFor("NM-12", threads, gate("Wake thr_abc123: lease free")), "Wake thr_abc123: lease free");
-  assert.equal(gateFor("NM-12", threads, gate("Weekly check-in", "thr_abc123")), "Weekly check-in");
-  assert.equal(gateFor("NM-12", threads, gate("Wake thr_zzz: NM-123 merged")), null, "another key that starts the same");
-  assert.equal(gateFor("NM-12", threads, gate("Wake thr_zzz: XNM-12 merged")), null);
-  assert.equal(gateFor("NM-12", threads, gate("Wake thr_abc1234: lease free")), null, "another thread that starts the same");
-  assert.equal(gateFor("NM-12", threads, null), null, "gates unread");
+  assert.equal(gateFor(threads, gate("Wake thr_abc123: lease free")), "Wake thr_abc123: lease free");
+  assert.equal(gateFor(threads, gate("Weekly check-in", "thr_abc123")), "Weekly check-in", "an agent gate re-prompts the thread");
+  assert.equal(gateFor(threads, gate("Wake thr_zzz: thread-idle thr_abc123")), null, "the condition names the thread; the gate wakes thr_zzz");
+  assert.equal(gateFor(threads, gate("Wake thr_abc1234: lease free")), null, "another thread that starts the same");
+  assert.equal(gateFor(threads, gate("Check thr_abc123 nightly")), null, "not a wake gate's name");
+  assert.equal(gateFor(threads, null), null, "gates unread");
+});
+
+test("Stalled: a task that is only a gate's condition stays eligible; the task whose thread the gate wakes is gated", () => {
+  const index = buildIndex(snapshot({ threads: [] }));
+  const lead = (threadId) => ({ threadId, title: threadId, liveStatus: "idle", updatedAt: NOW - 3 * DAY_MS });
+  const joined = buildCheckIns(index, [], {
+    decisions: [],
+    statusMoves: [],
+    gates: [{ name: "Wake thr_waiter: task-done NM-12", targetThreadId: null }],
+    inProgress: [
+      { key: "NM-12", title: "The prerequisite", updatedAt: NOW - 3 * DAY_MS, threads: [lead("thr_builder")] },
+      { key: "NM-13", title: "Waits on NM-12", updatedAt: NOW - 3 * DAY_MS, threads: [lead("thr_waiter")] },
+    ],
+  });
+  const task = (key) => joined.inProgress.find((entry) => entry.key === key);
+  assert.equal(task("NM-12").gate, null);
+  assert.equal(isStalledTask(task("NM-12"), NOW), true, "nothing wakes NM-12's thread");
+  assert.equal(task("NM-13").gate, "Wake thr_waiter: task-done NM-12");
+  assert.equal(isStalledTask(task("NM-13"), NOW), false);
 });
 
 test("Stalled: a run working or blocked with no new event for 24 hours, at exactly 24 hours too", () => {
@@ -147,9 +174,9 @@ test("Last 24 hours: runs that started, failed or ended in the last day; exactly
     run("thr_new", { status: "running", startedAt: NOW - HOUR, lastActiveAt: NOW }),
     run("thr_edge", { status: "running", startedAt: NOW - DAY_MS, lastActiveAt: NOW }),
     run("thr_inside", { status: "running", startedAt: NOW - DAY_MS + 1, lastActiveAt: NOW }),
-    run("thr_failed", { status: "failed", outcome: "failed", since: NOW - 2 * HOUR }),
-    run("thr_oldfail", { status: "failed", outcome: "failed", since: NOW - 2 * DAY_MS }),
-    run("thr_merged", { status: "complete", outcome: "merged", startedAt: NOW - 20 * HOUR, lastActiveAt: NOW - 3 * HOUR }),
+    run("thr_failed", { status: "failed", outcome: "failed", since: NOW - 2 * HOUR, failedAt: NOW - 2 * HOUR, endedAt: null }),
+    run("thr_oldfail", { status: "failed", outcome: "failed", since: NOW - 2 * DAY_MS, failedAt: NOW - 2 * DAY_MS, endedAt: null }),
+    run("thr_merged", { status: "complete", outcome: "merged", startedAt: NOW - 20 * HOUR, lastActiveAt: NOW - 3 * HOUR, endedAt: null, pr: { number: 7, state: "merged", updatedAt: NOW - 3 * HOUR } }),
     run("thr_old", { status: "complete", outcome: "ended", lastActiveAt: NOW - 2 * DAY_MS }),
   ];
   const picked = lastDay(runs, checkIns({}), NOW);
@@ -157,8 +184,37 @@ test("Last 24 hours: runs that started, failed or ended in the last day; exactly
   assert.deepEqual(picked.runs.find((entry) => entry.run.rootId === "thr_merged").moves.map((move) => move.kind), ["started", "merged"]);
 });
 
+test("Last 24 hours: a run that failed this morning and is running again still shows the failure", () => {
+  const retried = run("thr_retry", { status: "running", outcome: null, startedAt: NOW - 3 * DAY_MS, failedAt: NOW - 6 * HOUR, endedAt: null, lastActiveAt: NOW });
+  assert.deepEqual(runMoves(retried, NOW), [{ kind: "failed", at: NOW - 6 * HOUR, exact: true }]);
+  assert.deepEqual(lastDay([retried], checkIns({}), NOW).runs.map((entry) => entry.run.rootId), ["thr_retry"]);
+});
+
+test("Last 24 hours: a merge or close goes by its pull request's update time, never the last turn, and says its time is not reported", () => {
+  const merged = (prUpdatedAt, lastActiveAt) =>
+    run("thr_m", { status: "complete", outcome: "merged", lastActiveAt, endedAt: null, pr: { number: 7, state: "merged", updatedAt: prUpdatedAt } });
+  assert.deepEqual(runMoves(merged(NOW - HOUR, NOW - 3 * DAY_MS), NOW), [{ kind: "merged", at: NOW - HOUR, exact: false }]);
+  assert.deepEqual(runMoves(merged(NOW - 2 * DAY_MS, NOW - HOUR), NOW), [], "the last turn was today, but the PR has not changed in two days");
+  assert.deepEqual(runMoves(merged(null, NOW - HOUR), NOW), [], "no update time: no guess");
+  const closed = run("thr_c", { status: "complete", outcome: "closed", endedAt: null, pr: { number: 8, state: "closed", updatedAt: NOW - 2 * HOUR } });
+  assert.deepEqual(runMoves(closed, NOW), [{ kind: "closed", at: NOW - 2 * HOUR, exact: false }]);
+  const ended = run("thr_e", { status: "complete", outcome: "ended", endedAt: NOW - 5 * HOUR });
+  assert.deepEqual(runMoves(ended, NOW), [{ kind: "ended", at: NOW - 5 * HOUR, exact: true }]);
+});
+
+test("a run summary keeps the root's failure time after the run starts again", () => {
+  resetSeq();
+  const root = thread("thr_root", { title: "NM-9: Retry it", status: "active", createdAt: NOW - 8 * HOUR });
+  const events = [raw.request(NOW - 8 * HOUR), raw.started(NOW - 8 * HOUR), raw.completed(NOW - 6 * HOUR, "failed"), raw.request(NOW - HOUR), raw.started(NOW - HOUR)];
+  const index = buildIndex(snapshot({ threads: [root], activities: new Map([["thr_root", activityOf("thr_root", events, false)]]) }));
+  const [summary] = listRuns(index);
+  assert.equal(summary.status, "running");
+  assert.equal(summary.failedAt, NOW - 6 * HOUR);
+  assert.equal(summary.endedAt, null);
+});
+
 test("Last 24 hours: task status changes in the last day, newest first, with the same edge", () => {
-  const move = (key, at) => ({ key, title: key, to: "In review", by: "Merge desk", at, changes: 1, runRootId: null });
+  const move = (key, at) => ({ key, title: key, to: "In review", by: "Merge desk", dispatchedTo: null, at, changes: 1, runRootId: null });
   const picked = lastDay([], checkIns({ statusMoves: [move("NM-1", NOW - DAY_MS), move("NM-2", NOW - 2 * HOUR), move("NM-3", NOW - DAY_MS + 1)] }), NOW);
   assert.deepEqual(picked.tasks.map((entry) => entry.key), ["NM-2", "NM-3"]);
 });
@@ -169,14 +225,64 @@ test("each filter's count is the rows it shows", () => {
   assert.deepEqual(counts, { all: 2, "needs-you": 2, stalled: 1, "last-24-hours": 1 });
 });
 
-test("a search narrows every check-in to the runs and tasks it matches, and their counts with them", () => {
+// ---------- search, Started by and Machine ----------
+
+const filter = (query, inScopeIds = null) => ({ query, inScope: (entry) => inScopeIds === null || inScopeIds.includes(entry.rootId), scoped: inScopeIds !== null });
+
+test("a search narrows every check-in to the runs and tasks it matches, and the counts with them", () => {
   const runs = [run("thr_w", { title: "Supplier import", status: "waiting", since: NOW - HOUR }), run("thr_x", { title: "Login copy", taskKey: "NM-77", status: "waiting", since: NOW - HOUR })];
-  const picks = selectCheckIns(runs, checkIns({ decisions: [{ key: "NM-1", title: "Publish the supplier page?", labels: ["decision"], dueDate: null, createdAt: 0, runRootId: null }] }), NOW);
-  const found = searchPicks(picks, " supplier ");
+  const facts = checkIns({ decisions: [{ key: "NM-1", title: "Publish the supplier page?", labels: ["decision"], dueDate: null, createdAt: 0, runRootId: null }] });
+  const found = selectCheckIns(runs, facts, NOW, filter(" supplier "));
   assert.deepEqual([found["needs-you"].decisions.map((entry) => entry.key), found["needs-you"].runs.map((entry) => entry.rootId)], [["NM-1"], ["thr_w"]]);
-  assert.equal(found.counts["needs-you"], 2);
-  assert.deepEqual(searchPicks(picks, "nm-77")["needs-you"].runs.map((entry) => entry.rootId), ["thr_x"]);
-  assert.equal(searchPicks(picks, ""), picks);
+  assert.deepEqual(found.counts, { all: 1, "needs-you": 2, stalled: 0, "last-24-hours": 0 }, "the chips count what the filter leaves");
+  assert.deepEqual(selectCheckIns(runs, facts, NOW, filter("nm-77"))["needs-you"].runs.map((entry) => entry.rootId), ["thr_x"]);
+});
+
+test("Started by and Machine reach a task row through its linked run; a task with no run shows only with both on All", () => {
+  const runs = [run("thr_mine", { status: "waiting", since: NOW - HOUR }), run("thr_theirs", { status: "waiting", since: NOW - HOUR })];
+  const decision = (key, runRootId) => ({ key, title: key, labels: ["decision"], dueDate: null, createdAt: 0, runRootId });
+  const facts = checkIns({
+    decisions: [decision("NM-1", "thr_mine"), decision("NM-2", "thr_theirs"), decision("NM-3", null)],
+    inProgress: [watched("NM-4", { runRootId: "thr_theirs" }), watched("NM-5")],
+    statusMoves: [{ key: "NM-6", title: "x", to: "Done", by: "Peter", dispatchedTo: null, at: NOW - HOUR, changes: 1, runRootId: "thr_mine" }, { key: "NM-7", title: "y", to: "Done", by: "Peter", dispatchedTo: null, at: NOW - HOUR, changes: 1, runRootId: null }],
+  });
+  const scoped = selectCheckIns(runs, facts, NOW, filter("", ["thr_mine"]));
+  assert.deepEqual(scoped["needs-you"].decisions.map((entry) => entry.key), ["NM-1"]);
+  assert.deepEqual(scoped.stalled.tasks.map((entry) => entry.key), []);
+  assert.deepEqual(scoped["last-24-hours"].tasks.map((entry) => entry.key), ["NM-6"]);
+  assert.deepEqual(scoped.counts, { all: 1, "needs-you": 2, stalled: 0, "last-24-hours": 1 });
+  const all = selectCheckIns(runs, facts, NOW, filter(""));
+  assert.deepEqual(all["needs-you"].decisions.map((entry) => entry.key).sort(), ["NM-1", "NM-2", "NM-3"]);
+  assert.deepEqual(all.stalled.tasks.map((entry) => entry.key).sort(), ["NM-4", "NM-5"]);
+});
+
+test("Stalled searches before it drops a run a stalled task links to, so a matching run stays when its task does not match", () => {
+  const runs = [run("thr_r", { title: "Rebuild the lease cache", status: "running", lastEventAt: NOW - 2 * DAY_MS })];
+  const facts = checkIns({ inProgress: [watched("NM-1", { title: "Supplier onboarding", runRootId: "thr_r" })] });
+  const unsearched = stalled(runs, facts, NOW, filter(""));
+  assert.deepEqual([unsearched.tasks.map((task) => task.key), unsearched.runs.map((entry) => entry.rootId)], [["NM-1"], []], "listed once, through its task");
+  const searched = stalled(runs, facts, NOW, filter("lease"));
+  assert.deepEqual([searched.tasks.map((task) => task.key), searched.runs.map((entry) => entry.rootId)], [[], ["thr_r"]]);
+  assert.equal(selectCheckIns(runs, facts, NOW, filter("lease")).counts.stalled, 1);
+});
+
+// ---------- what BB Tasks and Automations write ----------
+
+test("the asker is the last Asker: line, so a handoff's new asker wins", () => {
+  assert.equal(askerIn("Should we ship?\n\nAsker: thr_first01\n\nHanded off.\nAsker: thr_second2"), "thr_second2");
+  assert.equal(askerIn("**Asker:** thr_bold001\n- Asker: `thr_listed1`"), "thr_listed1");
+  assert.equal(askerIn("Asker: thr_only001"), "thr_only001");
+  assert.equal(askerIn("The Asker: thr_inline1 line is prose"), null, "not at the start of a line");
+  assert.equal(askerIn("Asker: Peter"), null, "names no thread");
+  assert.equal(askerIn(""), null);
+});
+
+test("a status change parses in both formats BB Tasks writes", () => {
+  assert.deepEqual(statusChangeIn("Status changed to In Review by Merge desk"), { to: "In Review", by: "Merge desk", dispatchedTo: null });
+  assert.deepEqual(statusChangeIn("Status changed to In Progress \u00b7 dispatched to Builder"), { to: "In Progress", by: null, dispatchedTo: "Builder" });
+  assert.deepEqual(statusChangeIn("  Status changed to Done by Peter Kim\n"), { to: "Done", by: "Peter Kim", dispatchedTo: null });
+  assert.equal(statusChangeIn("Dispatched to Builder"), null);
+  assert.equal(statusChangeIn("Priority changed to High by Peter Kim"), null);
 });
 
 // ---------- the service's join to the index ----------

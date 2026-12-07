@@ -14,7 +14,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { CHANGED_CHANNEL, NO_CHECK_INS, rpcContract, type CheckIns, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
-import { buildCheckIns, type TaskFacts } from "./src/checkin-facts";
+import { askerIn, buildCheckIns, statusChangeIn, type TaskFacts } from "./src/checkin-facts";
 import { DAY_MS as CHECK_IN_DAY_MS, isStalledTask } from "./src/checkins";
 import { INDEXED_EVENT_TYPES, REPLY_SCAN, closingReply, deriveActivity, slimEvent, type RawEvent } from "./src/events";
 import { EVENT_WINDOW, conversationPage, type Conversation, type MissingReply } from "./src/messages";
@@ -86,13 +86,16 @@ const SLOW_HANDLER_MS = 250;
 const TASK_THREAD_READS = 40;
 /** Tasks whose comments are read per pass for status changes; a task is read again only when it changes. */
 const STATUS_READS = 30;
-/** A project's automations are read again after this long, and only while a task could read as stalled. */
-const GATES_TTL_MS = 10 * 60_000;
+/**
+ * A project's automations are read again after this long, and only while a
+ * task is this close to stalling. The list holds every automation the project
+ * ever had (about 20 MB in a busy project), so the cache outlives changes in
+ * which tasks need it; Stalled shows how old it is.
+ */
+const GATES_TTL_MS = 30 * 60_000;
 /** Working threads whose newest event is read per pass, when nothing the index holds is newer than about a day. */
 const LATEST_EVENT_READS = 20;
 const LATEST_EVENT_TTL_MS = 10 * 60_000;
-/** BB Tasks writes this system comment on every status change. */
-const STATUS_CHANGE = /^Status changed to (.+) by (.+)$/;
 type Screenshot = RunDetail["artifacts"]["screenshots"][number];
 
 /**
@@ -163,6 +166,7 @@ const prSchema = z.object({
   url: z.string(),
   state: z.enum(["draft", "open", "merged", "closed"]),
   inMergeQueue: z.boolean().nullish().catch(false),
+  updatedAt: z.string().nullish().catch(null),
   checks: z
     .object({
       state: z.enum(["passing", "failing", "pending", "no_checks", "unknown"]).catch("unknown"),
@@ -224,8 +228,6 @@ const automationsSchema = z.array(
   }),
 );
 type Gate = { name: string; targetThreadId: string | null };
-/** A task's `Asker:` line names the thread that asked for the decision. */
-const ASKER = /^\s*\**Asker:?\**:?\s*(thr_[a-z0-9]+)/im;
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
 
 export default createFactoryPlugin();
@@ -288,6 +290,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     gates: null as Gate[] | null,
     /** False when a stalling task had no BB project to read gates from. */
     gatesComplete: true,
+    /** When the oldest automations list behind `gates` was read. */
+    gatesCheckedAt: null as number | null,
     /** Working thread → its newest event, read when the index holds nothing newer than about a day. */
     latestEvents: new Map<string, { at: number | null; readAt: number }>(),
     blockedKeys: new Set<string>(),
@@ -524,6 +528,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           url: pr.url,
           state: pr.state,
           inMergeQueue: pr.inMergeQueue === true,
+          updatedAt: pr.updatedAt == null || !Number.isFinite(Date.parse(pr.updatedAt)) ? null : Date.parse(pr.updatedAt),
           checks:
             checks === null
               ? null
@@ -607,19 +612,20 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     taskByKeyCache.set(key, { at: Date.now(), task });
     return task;
   }
+  type StatusChange = NonNullable<ReturnType<typeof statusChangeIn>> & { at: number };
   /** A task's status changes from its system comments, newest last. */
-  function statusChanges(comments: readonly z.infer<typeof commentSchema>[]): { at: number; to: string; by: string }[] {
-    const changes = [];
+  function statusChanges(comments: readonly z.infer<typeof commentSchema>[]): StatusChange[] {
+    const changes: StatusChange[] = [];
     for (const comment of comments) {
       if (comment.kind !== "system") continue;
-      const match = STATUS_CHANGE.exec(comment.body.trim());
+      const change = statusChangeIn(comment.body);
       const at = Date.parse(comment.createdAt);
-      if (match !== null && Number.isFinite(at)) changes.push({ at, to: match[1]!, by: match[2]! });
+      if (change !== null && Number.isFinite(at)) changes.push({ ...change, at });
     }
     return changes.sort((left, right) => left.at - right.at);
   }
   /** Task key → its status changes, read again only when the task changes. */
-  const statusCache = new Map<string, { updatedAt: string; changes: { at: number; to: string; by: string }[] }>();
+  const statusCache = new Map<string, { updatedAt: string; changes: StatusChange[] }>();
   /** In-progress task id → its attached threads, read again after LABEL_TTL_MS. */
   const taskThreadsCache = new Map<string, { at: number; threads: TaskThread[] }>();
   /** Tasks the hot threads name, as last read; kept between their label refreshes. */
@@ -677,7 +683,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         dueDate: task.dueDate,
         createdAt: Date.parse(task.createdAt),
         parentKey,
-        asker: ASKER.exec(task.description)?.[1] ?? null,
+        asker: askerIn(task.description),
       });
     }
     facts.openDecisions = decisions;
@@ -752,21 +758,32 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       }
       const recent = entry.changes.filter((change) => now - change.at < CHECK_IN_DAY_MS);
       const latest = recent.at(-1);
-      if (latest !== undefined) moves.push({ key: task.key, title: task.title, to: latest.to, by: latest.by, at: latest.at, changes: recent.length });
+      if (latest !== undefined) moves.push({ key: task.key, title: task.title, to: latest.to, by: latest.by, dispatchedTo: latest.dispatchedTo, at: latest.at, changes: recent.length });
     }
     for (const key of statusCache.keys()) if (!seen.has(key)) statusCache.delete(key);
     facts.statusMoves = moves;
   }
 
   /** The task facts the check-ins are built from. */
-  const taskFacts = (): TaskFacts => ({ decisions: facts.asks, inProgress: facts.inProgress, gates: facts.gates, gatesComplete: facts.gatesComplete, statusMoves: facts.statusMoves });
+  const taskFacts = (): TaskFacts => ({
+    decisions: facts.asks,
+    inProgress: facts.inProgress,
+    gates: facts.gates,
+    gatesComplete: facts.gatesComplete,
+    gatesCheckedAt: facts.gatesCheckedAt,
+    statusMoves: facts.statusMoves,
+  });
 
   /**
    * Enabled automations, for the wake gates that keep an in-progress task off
-   * Stalled. A project's list holds every automation it ever had (thousands in
-   * a busy project), so it is read only while some task would read as stalled
-   * within GATES_TTL_MS without a gate, and only for the projects of those
-   * tasks and their threads, at most once per GATES_TTL_MS each.
+   * Stalled. Automations has no lighter list for script gates: a project's
+   * list carries every automation it ever had, with its name, trigger and
+   * execution, environment included. It is read only while some task would
+   * read as stalled within GATES_TTL_MS without a gate, only for the projects
+   * of those tasks and their threads, and each project at most once per
+   * GATES_TTL_MS, however the stalling tasks change. Only each automation's
+   * name, enabled flag and re-prompted thread survive the parse; nothing else
+   * is kept, logged or returned.
    */
   const gateCache = new Map<string, { at: number; gates: Gate[] }>();
   async function readGates(signal: AbortSignal): Promise<void> {
@@ -778,6 +795,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       // No task is near stalling, so no gate can change what Stalled shows.
       facts.gates = [];
       facts.gatesComplete = true;
+      facts.gatesCheckedAt = null;
       return;
     }
     // Unknown until every list below is read; a failed read leaves it unknown.
@@ -797,7 +815,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       if (own.size === 0) placed = false;
     }
     const gates: Gate[] = [];
-    for (const projectId of gateCache.keys()) if (!projects.has(projectId)) gateCache.delete(projectId);
+    let checkedAt: number | null = null;
     for (const projectId of projects) {
       let cached = gateCache.get(projectId);
       if (cached === undefined || now - cached.at >= GATES_TTL_MS) {
@@ -806,9 +824,11 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         gateCache.set(projectId, cached);
       }
       gates.push(...cached.gates);
+      checkedAt = checkedAt === null ? cached.at : Math.min(checkedAt, cached.at);
     }
     facts.gates = gates;
     facts.gatesComplete = placed;
+    facts.gatesCheckedAt = checkedAt;
   }
 
   /**
@@ -971,12 +991,17 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     await source("Thread and machine names", signal, readNames);
     await readRunningPlugins(signal);
     let threads: ThreadFacts[] = [];
+    let listed = false;
     await source("BB threads", signal, async () => {
       threads = [...(await listThreads(false, signal)), ...(await listThreads(true, signal))].filter((thread) => thread.updatedAt >= cutoff || thread.archivedAt === null);
       store.upsertThreads(threads);
       facts.listed = new Set(threads.map((thread) => thread.id));
+      listed = true;
     });
-    if (threads.length === 0) return 0;
+    // A failed listing keeps the last index: reading the companions for no
+    // threads would drop what they knew. A BB with no threads still gets its
+    // tasks read and an index published, so the check-ins fill in.
+    if (!listed) return 0;
     await companion("Bots (desks)", signal, () => readDesks(signal));
 
     // Newest first, so the runs at the top of the list fill in first.

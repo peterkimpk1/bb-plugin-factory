@@ -20,6 +20,12 @@ export const prRefSchema = z.object({
   title: z.string(),
   state: z.enum(["draft", "open", "merged", "closed"]),
   inMergeQueue: z.boolean(),
+  /**
+   * When GitHub last updated the pull request, from BB's PR status; null when
+   * it did not say. BB reports no merge or close time, and a merge or close
+   * is never later than this.
+   */
+  updatedAt: z.number().nullable(),
   /** The pull request's hosted checks on GitHub, from BB's PR status; null when it has not reported them. */
   checks: z
     .object({ state: z.enum(["passing", "failing", "pending", "no_checks", "unknown"]), total: z.number(), passed: z.number(), failed: z.number(), pending: z.number() })
@@ -51,6 +57,14 @@ export const runSummarySchema = z.object({
   statusReason: z.string().nullable(),
   /** When the run entered its status, when known: the question, the failure, the `Blocked:` comment. */
   since: z.number().nullable(),
+  /** When the root's latest turn failed (or the root errored), whatever the run does now; null when it never failed. */
+  failedAt: z.number().nullable(),
+  /**
+   * When a finished run ended, when the index knows: its last turn's end for
+   * an ending without a merge or close, the 7-day mark for an abandoned one.
+   * Null while it runs, and for a merge or close, whose time BB does not report.
+   */
+  endedAt: z.number().nullable(),
   threadCount: z.number(),
   /** The column of the latest turn. */
   stage: columnSchema.nullable(),
@@ -113,9 +127,12 @@ export type WatchedTask = z.infer<typeof watchedTaskSchema>;
 export const statusMoveSchema = z.object({
   key: z.string(),
   title: z.string(),
-  /** The latest status change: the status it moved to, as BB Tasks wrote it ("In review"), who moved it, and when. */
+  /** The latest status change: the status it moved to, as BB Tasks wrote it ("In review"), and when. */
   to: z.string(),
-  by: z.string(),
+  /** Who moved it, or null when a dispatch moved it. */
+  by: z.string().nullable(),
+  /** The preset a dispatch handed the task to, when a dispatch moved it. */
+  dispatchedTo: z.string().nullable(),
   at: z.number(),
   /** How many status changes the task had in the last 24 hours. */
   changes: z.number(),
@@ -132,9 +149,11 @@ export const checkInsSchema = z.object({
   statusMoves: z.array(statusMoveSchema),
   /** False when automations were not read: then no task can show a wake gate. */
   gatesKnown: z.boolean(),
+  /** When the oldest automations list behind the gates was read; null when none was needed. */
+  gatesCheckedAt: z.number().nullable(),
 });
 export type CheckIns = z.infer<typeof checkInsSchema>;
-export const NO_CHECK_INS: CheckIns = { decisions: [], inProgress: [], statusMoves: [], gatesKnown: false };
+export const NO_CHECK_INS: CheckIns = { decisions: [], inProgress: [], statusMoves: [], gatesKnown: false, gatesCheckedAt: null };
 
 /** Which outside sources answered on the last pass; a missing one hides its wait reasons. */
 const sourcesSchema = z.object({

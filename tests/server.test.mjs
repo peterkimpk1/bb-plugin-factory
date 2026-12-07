@@ -810,7 +810,16 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
     task("NM-3510", { title: "Wire the reports" }),
     task("NM-3520", { title: "Gated on a handoff" }),
     task("NM-3521", { title: "Nobody is on it" }),
-    task("NM-3600", { title: "Retire the check-ins?", status: "todo", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR), labelIds: ["lbl_decision", "lbl_approval"], dueDate: "2026-12-11", description: "Should the filters replace them?\n\nAsker: thr_review0001" }),
+    // Asked from the failed run, then handed off to the review thread: answers go to the last Asker.
+    task("NM-3600", {
+      title: "Retire the check-ins?",
+      status: "todo",
+      createdAt: at(2 * HOUR),
+      updatedAt: at(2 * HOUR),
+      labelIds: ["lbl_decision", "lbl_approval"],
+      dueDate: "2026-12-11",
+      description: "Should the filters replace them?\n\nAsker: thr_failed0001\n\nHanded off to the review.\nAsker: thr_review0001",
+    }),
     task("NM-3601", { title: "Approve the copy", status: "backlog", labelIds: ["lbl_approval"] }),
     task("NM-3602", { title: "An answered decision", status: "done", labelIds: ["lbl_decision"] }),
   ];
@@ -824,6 +833,7 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
     task_3430: [
       { kind: "system", body: "Status changed to Todo by Peter Kim", createdAt: at(30 * HOUR) },
       { kind: "system", body: "Status changed to In progress by Peter Kim", createdAt: at(2 * HOUR) },
+      { kind: "system", body: "Status changed to In Progress \u00b7 dispatched to Builder", createdAt: at(90 * MIN) },
       { kind: "user", body: "Status changed to Done by a person typing", createdAt: at(HOUR) },
     ],
   };
@@ -854,6 +864,14 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
           return { taskThreads: (attached[input.taskId] ?? []).map((entry, index) => ({ id: `tt_${index}`, taskId: input.taskId, title: entry.threadId, liveStatus: "idle", attachedAt: at(10 * DAY), ...entry })) };
         case "automations.automations_list":
           return automations;
+        case "bb--github-pr-status.pullRequests":
+          return Object.fromEntries(
+            input.keys.map((id) =>
+              id === "env_thr_root000001"
+                ? [id, { outcome: "available", pullRequest: { number: 41, title: "Factory views", url: "https://github.com/example/factory/pull/41", state: "open", inMergeQueue: false, updatedAt: at(HOUR) } }]
+                : [id, { outcome: "none" }],
+            ),
+          );
         default:
           return pluginRpc(call);
       }
@@ -863,6 +881,7 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
   await indexOnce(harness);
   const result = await harness.callRpc("runs_list", null);
   const { checkIns } = result;
+  assert.equal(result.runs.find((entry) => entry.rootId === "thr_root000001").pr.updatedAt, Date.parse(at(HOUR)), "the pull request's update time reaches the run");
 
   assert.deepEqual(
     checkIns.decisions.map(({ key, labels, dueDate, runRootId }) => ({ key, labels, dueDate, runRootId })),
@@ -870,7 +889,7 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
       { key: "NM-3600", labels: ["decision", "approval"], dueDate: "2026-12-11", runRootId: "thr_root000001" },
       { key: "NM-3601", labels: ["approval"], dueDate: null, runRootId: null },
     ],
-    "open decisions and approvals, each once; the asker's run is named; a done decision is not listed",
+    "open decisions and approvals, each once; the last asker's run is named; a done decision is not listed",
   );
 
   const watched = new Map(checkIns.inProgress.map((entry) => [entry.key, entry]));
@@ -880,16 +899,17 @@ test("the check-ins: decisions and approvals with their run, in-progress tasks w
   assert.deepEqual(watched.get("NM-3500").threads.map(({ live, archived }) => ({ live, archived })), [{ live: false, archived: false }]);
   assert.deepEqual(watched.get("NM-3510").threads.map(({ live, archived, movedAt }) => ({ live, archived, movedAt })), [{ live: false, archived: true, movedAt: Date.parse(at(50 * HOUR)) }], "a thread the index lacks counts as archived");
   assert.equal(watched.get("NM-3520").gate, "Wake thr_gone000002: q-3520-handoff", "a gate that wakes the task's thread keeps it off Stalled");
-  assert.equal(watched.get("NM-3521").gate, null, "a disabled gate, and a gate naming another key, do not count");
+  assert.equal(watched.get("NM-3521").gate, null, "a disabled gate, and a gate whose condition names a key, do not count");
   assert.equal(checkIns.gatesKnown, true);
+  assert.ok(checkIns.gatesCheckedAt !== null && Date.now() - checkIns.gatesCheckedAt < 60_000, "Stalled can say how old the gates are");
 
   const { stalled } = await import("../src/checkins.ts");
   assert.deepEqual(stalled(result.runs, checkIns, Date.now()).tasks.map((entry) => entry.key), ["NM-3521", "NM-3510"], "quiet longest first");
 
   assert.deepEqual(
-    checkIns.statusMoves.map(({ key, to, by, changes, runRootId }) => ({ key, to, by, changes, runRootId })),
-    [{ key: "NM-3430", to: "In progress", by: "Peter Kim", changes: 1, runRootId: "thr_root000001" }],
-    "only system comments count, and only those in the last 24 hours",
+    checkIns.statusMoves.map(({ key, to, by, dispatchedTo, changes, runRootId }) => ({ key, to, by, dispatchedTo, changes, runRootId })),
+    [{ key: "NM-3430", to: "In Progress", by: null, dispatchedTo: "Builder", changes: 2, runRootId: "thr_root000001" }],
+    "both formats count, only system comments, and only those in the last 24 hours",
   );
 
   const gateReads = harness.sdk.callsTo("plugins.callRpc").filter(([input]) => input.pluginId === "automations");
@@ -923,6 +943,86 @@ test("a run working with no new event for a day is stalled; the service reads on
   assert.deepEqual(stalled(runs, checkIns, Date.now()).runs.map((entry) => entry.rootId), ["thr_hung000001"]);
   const latestReads = harness.sdk.callsTo("threads.events.list").filter(([input]) => input.order === "desc");
   assert.deepEqual(latestReads.map(([input]) => [input.threadId, input.limit]).sort(), [["thr_busy000001", "1"], ["thr_hung000001", "1"]]);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a BB with no threads still reads Tasks and publishes an index, so Needs you fills in", async () => {
+  const tasks = [
+    { id: "task_3600", key: "NM-3600", title: "Retire the check-ins?", status: "todo", parentTaskId: null, createdAt: at(HOUR), updatedAt: at(HOUR), labelIds: ["lbl_decision"], dueDate: null, description: "" },
+  ];
+  const world = {
+    threads: [],
+    events: () => [],
+    pluginRpc: (call) => (call.pluginId === "tasks" && call.method === "listTasks" ? { tasks: listedTasks(tasks, call.input), nextCursor: null } : pluginRpc(call)),
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  const { runs, sources, checkIns } = await harness.callRpc("runs_list", null);
+  assert.deepEqual(runs, []);
+  assert.notEqual(sources.indexedAt, null, "the pass published an index");
+  assert.deepEqual(checkIns.decisions.map((decision) => decision.key), ["NM-3600"]);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a failed thread listing keeps the last index and reads no companions", async () => {
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  const before = await harness.callRpc("runs_list", null);
+  world.threads = { slice: () => { throw new Error("threads.list is down"); } };
+  const companionCalls = harness.sdk.callsTo("plugins.callRpc").length;
+  const { controller, done } = harness.runService("indexer");
+  await eventually(async () => (await harness.callRpc("runs_list", null)).sources.unavailable.includes("BB threads"));
+  controller.abort();
+  await done;
+  const after = await harness.callRpc("runs_list", null);
+  assert.deepEqual(after.runs.map((run) => run.rootId).sort(), before.runs.map((run) => run.rootId).sort());
+  assert.equal(harness.sdk.callsTo("plugins.callRpc").length, companionCalls);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("each project's automations list is read at most once in 30 minutes, however the stalling tasks change", async () => {
+  const DAY = 24 * HOUR;
+  const quiet = (key, threadId) => ({ id: `task_${key.slice(3)}`, key, title: key, status: "in_progress", parentTaskId: null, createdAt: at(10 * DAY), updatedAt: at(3 * DAY), labelIds: [], dueDate: null, description: "" });
+  const passes = [
+    [quiet("NM-3701")],
+    [quiet("NM-3702")],
+    [quiet("NM-3701"), quiet("NM-3703")],
+  ];
+  let pass = 0;
+  const projectOf = { task_3701: "tproj_a", task_3702: "tproj_b", task_3703: "tproj_a" };
+  const world = {
+    threads: THREADS,
+    events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+    pluginRpc: (call) => {
+      const { pluginId, method, input } = call;
+      switch (`${pluginId}.${method}`) {
+        case "tasks.listProjects":
+          return { projects: [{ id: "tproj_a", prefix: "NM", linkedBbProjectId: "proj_a" }, { id: "tproj_b", prefix: "XB", linkedBbProjectId: "proj_b" }] };
+        case "tasks.listTasks":
+          return { tasks: input.statuses?.includes("in_progress") && input.labelIds === undefined ? passes[pass].filter((task) => projectOf[task.id] === input.projectId) : [], nextCursor: null };
+        case "tasks.listTaskThreads":
+          return { taskThreads: [] };
+        case "automations.automations_list":
+          return [{ name: "Wake thr_zzz: lease free", enabled: true, execution: { mode: "script", env: { TOKEN: "do-not-leak" } } }];
+        default:
+          return pluginRpc(call);
+      }
+    },
+  };
+  const { harness, hostCalls } = await start({}, {}, world);
+  for (pass = 0; pass < passes.length; pass += 1) await indexOnce(harness);
+  const reads = harness.sdk.callsTo("plugins.callRpc").filter(([input]) => input.pluginId === "automations").map(([input]) => input.input.projectId);
+  assert.deepEqual(reads, ["proj_a", "proj_b"], "proj_a is not read again when its tasks stall again");
+  const { checkIns } = await harness.callRpc("runs_list", null);
+  assert.deepEqual(checkIns.inProgress.map((task) => task.key).sort(), ["NM-3701", "NM-3703"]);
+  assert.equal(checkIns.gatesKnown, true);
   assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });

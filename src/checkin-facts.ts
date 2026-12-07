@@ -1,7 +1,9 @@
 // The check-ins' facts, joined to the index in the service: open decisions
 // with the run that asked, in-progress tasks with each attached thread's last
-// sign of life and any wake gate that names them, and task status changes
-// with their run. The page selects from what this returns (src/checkins.ts).
+// sign of life and any wake gate that wakes one of them, and task status
+// changes with their run. The page selects from what this returns
+// (src/checkins.ts). The parsers for what BB Tasks and Automations write live
+// here too, so the tests pin them.
 import type { CheckIns, Decision, RunSummary, StatusMove, WatchedTask } from "./contract";
 import { isWorking } from "./runs";
 import { runOfThread, threadMovedAt, type Index } from "./view";
@@ -29,19 +31,54 @@ export type TaskFacts = {
   gates: readonly { name: string; targetThreadId: string | null }[] | null;
   /** False when some task's gates had nowhere to be read from; its gate is then unknown. */
   gatesComplete?: boolean;
+  /** When the oldest automations list behind `gates` was read; null when none was read. */
+  gatesCheckedAt?: number | null;
   statusMoves: readonly Omit<StatusMove, "runRootId">[];
 };
 
-const THREAD_ID = /\bthr_[a-z0-9]+\b/g;
+/**
+ * A task's `Asker:` line names the thread that asked for the decision. A
+ * handoff appends a new line, and answers go to the last one, so the last
+ * line that names a thread wins.
+ */
+const ASKER = /^[ \t>*_-]*Asker\**:\**[ \t]*`?(thr_[a-z0-9]+)\b/gim;
+export function askerIn(description: string): string | null {
+  let asker: string | null = null;
+  for (const match of description.matchAll(ASKER)) asker = match[1]!;
+  return asker;
+}
 
-/** The first gate that names the task's key or one of its threads, in its name or as its target. */
-export function gateFor(key: string, threadIds: ReadonlySet<string>, gates: TaskFacts["gates"]): string | null {
+/**
+ * A status change as BB Tasks writes it, one system comment each: "Status
+ * changed to In review by Peter Kim" when a person or agent moves the task,
+ * "Status changed to In Progress · dispatched to Builder" when a dispatch does.
+ */
+const MOVED_BY = /^Status changed to (.+?) by (.+)$/;
+const DISPATCHED = /^Status changed to (.+?)\s*\u00b7\s*dispatched to (.+)$/;
+export function statusChangeIn(body: string): { to: string; by: string | null; dispatchedTo: string | null } | null {
+  const text = body.trim();
+  const dispatched = DISPATCHED.exec(text);
+  if (dispatched !== null) return { to: dispatched[1]!.trim(), by: null, dispatchedTo: dispatched[2]!.trim() };
+  const moved = MOVED_BY.exec(text);
+  return moved === null ? null : { to: moved[1]!.trim(), by: moved[2]!.trim(), dispatchedTo: null };
+}
+
+/**
+ * The thread a gate wakes: the thread it re-prompts, or for a script gate the
+ * one its name starts with (`Wake thr_X: task-done NM-12`). The rest of the
+ * name is the gate's condition, which it waits on and does not wake.
+ */
+const WAKE = /^\s*Wake\s+(thr_[a-z0-9]+)\b/;
+export function gateRecipient(gate: { name: string; targetThreadId: string | null }): string | null {
+  return gate.targetThreadId ?? WAKE.exec(gate.name)?.[1] ?? null;
+}
+
+/** The first gate that wakes one of the task's threads. A gate whose condition names the task does not count. */
+export function gateFor(threadIds: ReadonlySet<string>, gates: TaskFacts["gates"]): string | null {
   if (gates === null) return null;
-  const named = new RegExp(`(?<![A-Za-z0-9-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9])`);
   for (const gate of gates) {
-    if (named.test(gate.name)) return gate.name;
-    if (gate.targetThreadId !== null && threadIds.has(gate.targetThreadId)) return gate.name;
-    for (const match of gate.name.matchAll(THREAD_ID)) if (threadIds.has(match[0])) return gate.name;
+    const recipient = gateRecipient(gate);
+    if (recipient !== null && threadIds.has(recipient)) return gate.name;
   }
   return null;
 }
@@ -85,7 +122,7 @@ export function buildCheckIns(index: Index, runs: readonly RunSummary[], facts: 
       title: task.title,
       updatedAt: task.updatedAt,
       threads,
-      gate: gateFor(task.key, new Set(threads.map((thread) => thread.threadId)), facts.gates),
+      gate: gateFor(new Set(threads.map((thread) => thread.threadId)), facts.gates),
       runRootId: newest ?? runOfKey(task.key),
     };
   });
@@ -95,5 +132,6 @@ export function buildCheckIns(index: Index, runs: readonly RunSummary[], facts: 
     inProgress,
     statusMoves: facts.statusMoves.map((move) => ({ ...move, runRootId: runOfKey(move.key) })),
     gatesKnown: facts.gates !== null && facts.gatesComplete !== false,
+    gatesCheckedAt: facts.gates === null ? null : (facts.gatesCheckedAt ?? null),
   };
 }

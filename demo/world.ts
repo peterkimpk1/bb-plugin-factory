@@ -1,4 +1,4 @@
-// A synthetic BB for the demo: fourteen runs and a standing merge queue
+// A synthetic BB for the demo: fifteen runs and a standing merge queue
 // coordinator with three weeks of work items, on two machines, written as the
 // raw thread events BB records. They go through the plugin's own slimEvent,
 // deriveActivity, buildIndex, listRuns and runDetail, so the demo shows what
@@ -171,6 +171,12 @@ turn(G, "agent", 469, 452, "Rebuild the verification cache after the lease chang
 const O = thread("thr_o3352lead0", { title: "NM-3352: Reconcile supplier invoices", createdAt: ago(60 * 31), status: "active" });
 turn(O, "you", 60 * 31, null, "Reconcile the October supplier invoices against receipts.", "");
 
+// ---------- P: failed this morning, running again ----------
+
+const P = thread("thr_p3366lead0", { title: "NM-3366: Round prices to the cent", createdAt: ago(60 * 7), status: "active" });
+turn(P, "you", 60 * 7, 60 * 6, "Round supplier prices to the cent before they reach the ledger.", "The pricing migration failed on a lock timeout.", "failed", "Lock timeout on price_tiers after 30s");
+turn(P, "you", 50, null, "Try the migration again with a longer lock timeout.", "");
+
 // ---------- H–M: complete ----------
 
 const H = thread("thr_h3401lead0", { title: "NM-3401: Fix the login copy", createdAt: ago(60 * 7), hostId: "host_mbp" });
@@ -219,10 +225,10 @@ const workItems = itemStarts.map((start, index) => {
 // ---------- facts from other plugins ----------
 
 const prs = new Map<string, PrRef>([
-  [`env_${Aqual}`, { number: 2871, title: "Unify supplier import errors", url: "https://github.com/example/npi-manager/pull/2871", state: "open", inMergeQueue: false, checks: { state: "pending", total: 14, passed: 12, failed: 0, pending: 2 } }],
-  [`env_${Dtable}`, { number: 2866, title: "Vendor scorecard page", url: "https://github.com/example/npi-manager/pull/2866", state: "draft", inMergeQueue: false, checks: null }],
-  [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false, checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
-  [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true, checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
+  [`env_${Aqual}`, { number: 2871, title: "Unify supplier import errors", url: "https://github.com/example/npi-manager/pull/2871", state: "open", inMergeQueue: false, updatedAt: ago(64), checks: { state: "pending", total: 14, passed: 12, failed: 0, pending: 2 } }],
+  [`env_${Dtable}`, { number: 2866, title: "Vendor scorecard page", url: "https://github.com/example/npi-manager/pull/2866", state: "draft", inMergeQueue: false, updatedAt: ago(142), checks: null }],
+  [`env_${Hbuild}`, { number: 2859, title: "Fix the login copy", url: "https://github.com/example/npi-manager/pull/2859", state: "merged", inMergeQueue: false, updatedAt: ago(60 * 6), checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
+  [`env_${K}`, { number: 2861, title: "Order history CSV export", url: "https://github.com/example/npi-manager/pull/2861", state: "open", inMergeQueue: true, updatedAt: ago(121), checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 } }],
 ]);
 workItems.forEach((id, index) => {
   if (index === 3) return;
@@ -232,6 +238,7 @@ workItems.forEach((id, index) => {
     url: `https://github.com/example/npi-manager/pull/${2900 - index}`,
     state: index <= 2 ? "open" : "merged",
     inMergeQueue: index === 2,
+    updatedAt: ago(itemStarts[index]! - 30),
     checks: { state: "passing", total: 14, passed: 14, failed: 0, pending: 0 },
   });
 });
@@ -364,12 +371,15 @@ const taskFacts: TaskFacts = {
     { key: "NM-3331", title: "Retire the old supplier portal", updatedAt: ago(60 * 24 * 4), threads: [attachedTo("thr_z3331gone0", 60 * 50)] },
     { key: "NM-3344", title: "Rotate the Okta signing key", updatedAt: ago(60 * 24 * 2), threads: [attachedTo("thr_z3344wait0", 60 * 40)] },
   ],
-  gates: [{ name: "Wake thr_z3344wait0: NM-3344 key rotation window", targetThreadId: null }],
+  // A gate that wakes NM-3344's thread; its condition names NM-3349, which still stalls.
+  gates: [{ name: "Wake thr_z3344wait0: task-done NM-3349", targetThreadId: null }],
+  gatesCheckedAt: ago(12),
   statusMoves: [
-    { key: "NM-3412", title: "Unify supplier import errors", to: "In review", by: "Peter Kim", at: ago(64), changes: 1 },
-    { key: "NM-3388", title: "Order history CSV export", to: "In review", by: "Merge desk", at: ago(121), changes: 2 },
-    { key: "NM-3401", title: "Fix the login copy", to: "Done", by: "Merge desk", at: ago(60 * 6), changes: 3 },
-    { key: "NM-3461", title: "Approve the Okta admin request for the sandbox tenant", to: "Todo", by: "Chief desk", at: ago(60 * 19), changes: 1 },
+    { key: "NM-3412", title: "Unify supplier import errors", to: "In review", by: "Peter Kim", dispatchedTo: null, at: ago(64), changes: 1 },
+    { key: "NM-3388", title: "Order history CSV export", to: "In review", by: "Merge desk", dispatchedTo: null, at: ago(121), changes: 2 },
+    { key: "NM-3420", title: "Vendor scorecard page", to: "In Progress", by: null, dispatchedTo: "Builder", at: ago(249), changes: 1 },
+    { key: "NM-3401", title: "Fix the login copy", to: "Done", by: "Merge desk", dispatchedTo: null, at: ago(60 * 6), changes: 3 },
+    { key: "NM-3461", title: "Approve the Okta admin request for the sandbox tenant", to: "Todo", by: "Chief desk", dispatchedTo: null, at: ago(60 * 19), changes: 1 },
   ],
 };
 const checkIns: CheckIns = buildCheckIns(index, runs, taskFacts);

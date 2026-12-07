@@ -38,18 +38,62 @@ export function isCheckIn(value: string): value is CheckIn {
   return (CHECK_INS as readonly string[]).includes(value);
 }
 
-/** Open decisions by due date (none last), then oldest first; runs waiting longest first. */
-export function needsYou(runs: readonly RunSummary[], checkIns: CheckIns): { decisions: Decision[]; runs: RunSummary[] } {
-  const due = (decision: Decision) => decision.dueDate ?? "9999-12-31";
+/**
+ * What narrows every check-in: the search, and Started by and Machine. A run
+ * shows when it is in scope and matches the search (its title, task key or
+ * coordinator). A task row shows when it matches the search (its key or
+ * title) and, while Started by or Machine is set, when the run it links to is
+ * in scope; a task linked to no run then shows only with both on "All".
+ */
+export type CheckInFilter = {
+  query: string;
+  inScope: (run: RunSummary) => boolean;
+  /** Started by or Machine is set. */
+  scoped: boolean;
+};
+export const ANY_FILTER: CheckInFilter = { query: "", inScope: () => true, scoped: false };
+
+const has = (needle: string, ...texts: (string | null)[]) => needle === "" || texts.some((text) => (text ?? "").toLowerCase().includes(needle));
+
+/** The Runs search: a run matches on its title, its task key or its coordinator's title. */
+export function runMatches(run: Pick<RunSummary, "title" | "taskKey" | "partOf">, query: string): boolean {
+  return has(query.trim().toLowerCase(), run.title, run.taskKey, run.partOf?.title ?? null);
+}
+
+/** The two tests every list runs: one for a run, one for a task row through the run it links to. */
+function shownBy(runs: readonly RunSummary[], filter: CheckInFilter) {
+  const needle = filter.query.trim().toLowerCase();
+  const byId = new Map(runs.map((run) => [run.rootId, run]));
   return {
-    decisions: [...checkIns.decisions].sort((left, right) => due(left).localeCompare(due(right)) || left.createdAt - right.createdAt),
-    runs: runs.filter((run) => run.status === "waiting").sort((left, right) => (left.since ?? left.startedAt) - (right.since ?? right.startedAt)),
+    run: (run: RunSummary) => filter.inScope(run) && runMatches(run, needle),
+    task: (key: string, title: string, runRootId: string | null) => {
+      if (filter.scoped) {
+        const run = runRootId === null ? undefined : byId.get(runRootId);
+        if (run === undefined || !filter.inScope(run)) return false;
+      }
+      return has(needle, key, title);
+    },
   };
 }
 
-/** When an in-progress task last moved: its newest thread, or the task itself when no thread is attached. */
+/** Open decisions by due date (none last), then oldest first; runs waiting longest first. */
+export function needsYou(runs: readonly RunSummary[], checkIns: CheckIns, filter: CheckInFilter = ANY_FILTER): { decisions: Decision[]; runs: RunSummary[] } {
+  const shown = shownBy(runs, filter);
+  const due = (decision: Decision) => decision.dueDate ?? "9999-12-31";
+  return {
+    decisions: checkIns.decisions
+      .filter((decision) => shown.task(decision.key, decision.title, decision.runRootId))
+      .sort((left, right) => due(left).localeCompare(due(right)) || left.createdAt - right.createdAt),
+    runs: runs.filter((run) => run.status === "waiting" && shown.run(run)).sort((left, right) => (left.since ?? left.startedAt) - (right.since ?? right.startedAt)),
+  };
+}
+
+/**
+ * When an in-progress task last moved: the latest of its own last update (a
+ * status change or a comment moves it) and its threads' last moves.
+ */
 export function taskMovedAt(task: Pick<WatchedTask, "threads" | "updatedAt">): number {
-  return task.threads.length === 0 ? task.updatedAt : Math.max(...task.threads.map((thread) => thread.movedAt));
+  return Math.max(task.updatedAt, ...task.threads.map((thread) => thread.movedAt));
 }
 
 /** No live thread, no gate, and nothing moved for 24 hours or more. */
@@ -63,46 +107,64 @@ export function isStalledRun(run: Pick<RunSummary, "status" | "lastEventAt">, no
 }
 
 /**
- * Stalled tasks, then stalled runs, quiet longest first. A run a stalled task
- * already links to is not listed twice.
+ * Stalled tasks, then stalled runs, quiet longest first. The filter applies
+ * first; then a run that a shown stalled task already links to is not listed
+ * twice.
  */
-export function stalled(runs: readonly RunSummary[], checkIns: CheckIns, now: number): { tasks: WatchedTask[]; runs: RunSummary[] } {
-  const tasks = checkIns.inProgress.filter((task) => isStalledTask(task, now)).sort((left, right) => taskMovedAt(left) - taskMovedAt(right));
+export function stalled(runs: readonly RunSummary[], checkIns: CheckIns, now: number, filter: CheckInFilter = ANY_FILTER): { tasks: WatchedTask[]; runs: RunSummary[] } {
+  const shown = shownBy(runs, filter);
+  const tasks = checkIns.inProgress
+    .filter((task) => isStalledTask(task, now) && shown.task(task.key, task.title, task.runRootId))
+    .sort((left, right) => taskMovedAt(left) - taskMovedAt(right));
   const linked = new Set(tasks.map((task) => task.runRootId).filter((id): id is string => id !== null));
   return {
     tasks,
-    runs: runs.filter((run) => isStalledRun(run, now) && !linked.has(run.rootId)).sort((left, right) => left.lastEventAt - right.lastEventAt),
+    runs: runs.filter((run) => isStalledRun(run, now) && shown.run(run) && !linked.has(run.rootId)).sort((left, right) => left.lastEventAt - right.lastEventAt),
   };
 }
 
-export type RunMove = { kind: "started" | "failed" | Exclude<RunOutcome, "failed">; at: number };
+/**
+ * One thing a run did. `exact` is false for a merge or close: BB reports no
+ * time for those, so `at` is when GitHub last updated the pull request, which
+ * a merge or close is never later than.
+ */
+export type RunMove = { kind: "started" | "failed" | Exclude<RunOutcome, "failed">; at: number; exact: boolean };
 export type MovedRun = { run: RunSummary; moves: RunMove[]; at: number };
 
 const within = (at: number, now: number) => at <= now && now - at < DAY_MS;
 
 /**
- * What a run did in the last 24 hours: started, failed (when its failure
- * landed), or ended with an outcome (when its last turn ended). Empty when
- * none of these fell in the last 24 hours.
+ * What a run did in the last 24 hours, from times the index carries apart
+ * from its status now: it started; its root failed (even if it has started
+ * again since); it ended, merged or was closed. A merge or close counts while
+ * its pull request was updated in the last 24 hours, and says its time is not
+ * reported. Empty when none of these fell in the last 24 hours.
  */
 export function runMoves(run: RunSummary, now: number): RunMove[] {
   const moves: RunMove[] = [];
-  if (within(run.startedAt, now)) moves.push({ kind: "started", at: run.startedAt });
-  if (run.status === "failed" && run.since !== null && within(run.since, now)) moves.push({ kind: "failed", at: run.since });
-  if (run.status === "complete" && run.outcome !== null && run.outcome !== "failed" && within(run.lastActiveAt, now)) moves.push({ kind: run.outcome, at: run.lastActiveAt });
+  if (within(run.startedAt, now)) moves.push({ kind: "started", at: run.startedAt, exact: true });
+  if (run.failedAt !== null && within(run.failedAt, now)) moves.push({ kind: "failed", at: run.failedAt, exact: true });
+  if (run.outcome === "merged" || run.outcome === "closed") {
+    const updated = run.pr?.updatedAt ?? null;
+    if (updated !== null && within(updated, now)) moves.push({ kind: run.outcome, at: updated, exact: false });
+  } else if (run.outcome !== null && run.outcome !== "failed" && run.endedAt !== null && within(run.endedAt, now)) {
+    moves.push({ kind: run.outcome, at: run.endedAt, exact: true });
+  }
   return moves;
 }
 
 /** Runs that moved and task status changes in the last 24 hours, newest first. 24 hours ago exactly is out. */
-export function lastDay(runs: readonly RunSummary[], checkIns: CheckIns, now: number): { runs: MovedRun[]; tasks: StatusMove[] } {
+export function lastDay(runs: readonly RunSummary[], checkIns: CheckIns, now: number, filter: CheckInFilter = ANY_FILTER): { runs: MovedRun[]; tasks: StatusMove[] } {
+  const shown = shownBy(runs, filter);
   const moved: MovedRun[] = [];
   for (const run of runs) {
+    if (!shown.run(run)) continue;
     const moves = runMoves(run, now);
     if (moves.length > 0) moved.push({ run, moves, at: Math.max(...moves.map((move) => move.at)) });
   }
   return {
     runs: moved.sort((left, right) => right.at - left.at),
-    tasks: checkIns.statusMoves.filter((move) => within(move.at, now)).sort((left, right) => right.at - left.at),
+    tasks: checkIns.statusMoves.filter((move) => within(move.at, now) && shown.task(move.key, move.title, move.runRootId)).sort((left, right) => right.at - left.at),
   };
 }
 
@@ -110,44 +172,22 @@ export type CheckInPicks = {
   "needs-you": ReturnType<typeof needsYou>;
   stalled: ReturnType<typeof stalled>;
   "last-24-hours": ReturnType<typeof lastDay>;
-  /** How many rows each filter shows. */
+  /** How many rows each filter shows, under the same search, Started by and Machine. */
   counts: Record<CheckIn, number>;
 };
 
-/** All three selections over the same runs, with each filter's count. */
-export function selectCheckIns(runs: readonly RunSummary[], checkIns: CheckIns, now: number): CheckInPicks {
-  const asked = needsYou(runs, checkIns);
-  const quiet = stalled(runs, checkIns, now);
-  const day = lastDay(runs, checkIns, now);
+/** All three selections over the same runs and filter, with each one's count. All counts the runs in scope that match the search. */
+export function selectCheckIns(runs: readonly RunSummary[], checkIns: CheckIns, now: number, filter: CheckInFilter = ANY_FILTER): CheckInPicks {
+  const asked = needsYou(runs, checkIns, filter);
+  const quiet = stalled(runs, checkIns, now, filter);
+  const day = lastDay(runs, checkIns, now, filter);
+  const shown = shownBy(runs, filter);
   return {
     "needs-you": asked,
     stalled: quiet,
     "last-24-hours": day,
     counts: {
-      all: runs.length,
-      "needs-you": asked.decisions.length + asked.runs.length,
-      stalled: quiet.tasks.length + quiet.runs.length,
-      "last-24-hours": day.runs.length + day.tasks.length,
-    },
-  };
-}
-
-const has = (needle: string, ...texts: (string | null)[]) => texts.some((text) => (text ?? "").toLowerCase().includes(needle));
-const runHas = (needle: string, run: RunSummary) => has(needle, run.title, run.taskKey, run.partOf?.title ?? null);
-
-/** What a search leaves of the picks: a run by its title, task key or coordinator; a task by its key or title. */
-export function searchPicks(picks: CheckInPicks, query: string): CheckInPicks {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return picks;
-  const asked = { decisions: picks["needs-you"].decisions.filter((entry) => has(needle, entry.key, entry.title)), runs: picks["needs-you"].runs.filter((run) => runHas(needle, run)) };
-  const quiet = { tasks: picks.stalled.tasks.filter((task) => has(needle, task.key, task.title)), runs: picks.stalled.runs.filter((run) => runHas(needle, run)) };
-  const day = { runs: picks["last-24-hours"].runs.filter((moved) => runHas(needle, moved.run)), tasks: picks["last-24-hours"].tasks.filter((move) => has(needle, move.key, move.title)) };
-  return {
-    "needs-you": asked,
-    stalled: quiet,
-    "last-24-hours": day,
-    counts: {
-      all: picks.counts.all,
+      all: runs.filter(shown.run).length,
       "needs-you": asked.decisions.length + asked.runs.length,
       stalled: quiet.tasks.length + quiet.runs.length,
       "last-24-hours": day.runs.length + day.tasks.length,

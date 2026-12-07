@@ -43,13 +43,14 @@ The Runs page has four filters: **All** (the default), **Needs you**,
 Chief's daily check-in automations, so Peter opens it when he wants it
 instead of reading a post at a fixed time. Each has its own path, so a filter
 can be bookmarked: `runs/needs-you`, `runs/stalled`, `runs/last-24-hours`.
-Each chip shows how many rows it holds.
+Each chip shows how many rows it holds. Started by, Machine and the search
+narrow every filter and its count.
 
 | Filter | Replaces | What it lists |
 | --- | --- | --- |
 | Needs you | 21:30 decision sweep | Open BB Tasks tasks labelled `decision` or `approval`, by due date, with a link to the task and to the run that asked; then runs waiting on you |
-| Stalled | 12:30 midday sweep | In-progress tasks with no live thread and no wake gate, quiet for 24 hours or more; then runs working or blocked with no new event for 24 hours or more |
-| Last 24 hours | 07:00 morning brief | Runs that started, failed or ended in the last 24 hours; then task status changes in that time |
+| Stalled | 12:30 midday sweep | In-progress tasks with no live thread and no wake gate, where neither the task nor its threads moved for 24 hours or more; then runs working or blocked with no new event for 24 hours or more |
+| Last 24 hours | 07:00 morning brief | Runs that started, failed, ended, merged or closed in the last 24 hours; then task status changes in that time, for the tasks Factory reads |
 
 They only read. `skills/factory-views/SKILL.md` gives each rule exactly,
 where its data comes from and what it cannot see.

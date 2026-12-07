@@ -261,6 +261,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     blocked: note?.at ?? null,
     complete: outcome === "abandoned" ? lastActive : null,
   };
+  // When it ended, as far as the index knows: not a merge or close, whose time BB does not report.
+  const endedAt = outcome === "ended" ? lastActive : outcome === "abandoned" ? lastActive + ABANDONED_AFTER_MS : null;
   return {
     rootId,
     title: root.title,
@@ -275,6 +277,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     status,
     statusReason: reason[status],
     since: since[status],
+    failedAt: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    endedAt,
     threadCount: members.length,
     stage,
     pr,

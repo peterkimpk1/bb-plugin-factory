@@ -64,11 +64,7 @@ export function StalledView({ picks, checkIns, now, searching, titleOf, onOpen }
   return (
     <div className="space-y-4">
       {tasks.length === 0 ? null : (
-        <Section
-          title="Tasks in progress"
-          count={tasks.length}
-          note={checkIns.gatesKnown ? null : "Automations were not read, so a task waiting on a wake gate can show here."}
-        >
+        <Section title="Tasks in progress" count={tasks.length} note={gatesNote(checkIns, now)}>
           {tasks.map((task) => (
             <TaskRow
               key={task.key}
@@ -97,15 +93,27 @@ export function StalledView({ picks, checkIns, now, searching, titleOf, onOpen }
 export function LastDayView({ picks, now, searching, titleOf, onOpen }: ViewProps) {
   const { runs, tasks } = picks["last-24-hours"];
   if (runs.length + tasks.length === 0) {
-    return searching ? <NoMatch /> : <EmptyState icon="History" title="Nothing moved in the last 24 hours" />;
+    return searching ? (
+      <NoMatch />
+    ) : (
+      <EmptyState icon="History" title="Nothing moved in the last 24 hours">
+        {STATUS_SCOPE}
+      </EmptyState>
+    );
   }
   return (
     <div className="space-y-4">
       {runs.length === 0 ? null : (
         <Section title="Runs" count={runs.length}>
           {runs.map((moved) => (
-            // A failed run's status line already says when it failed.
-            <RunRow key={moved.run.rootId} run={moved.run} now={now} note={movesLine(moved.moves.filter((move) => move.kind !== "failed"), now) || null} onOpen={onOpen} />
+            // A run that is failed now says when in its status line.
+            <RunRow
+              key={moved.run.rootId}
+              run={moved.run}
+              now={now}
+              note={movesLine(moved.run.status === "failed" ? moved.moves.filter((move) => move.kind !== "failed") : moved.moves, now) || null}
+              onOpen={onOpen}
+            />
           ))}
         </Section>
       )}
@@ -125,17 +133,31 @@ export function LastDayView({ picks, now, searching, titleOf, onOpen }: ViewProp
           ))}
         </Section>
       )}
+      <p className="text-xs text-muted-foreground">{STATUS_SCOPE}</p>
     </div>
   );
 }
 
+/** BB Tasks cannot list tasks changed since a time, so only the tasks the service reads are covered. */
+const STATUS_SCOPE =
+  "Task status changes cover only the tasks Factory reads: open decisions and approvals, blocked and in-progress tasks, and tasks named by threads active in the last 3 days.";
+
+/** Stalled's note on wake gates: how old the automations list is, or that it was not read. */
+function gatesNote(checkIns: CheckIns, now: number): string | null {
+  if (!checkIns.gatesKnown) return "Automations were not read, so a task waiting on a wake gate can show here.";
+  return checkIns.gatesCheckedAt === null ? null : `Wake gates checked ${ago(checkIns.gatesCheckedAt, now)}`;
+}
+
 const MOVE_LABELS: Record<RunMove["kind"], string> = { started: "Started", failed: "Failed", merged: "Merged", closed: "Closed", ended: "Ended", abandoned: "Abandoned" };
 
-/** "Started 5 h ago, merged 1 h ago". */
+/** "Started 5 h ago, merged (time not reported, PR updated 1 h ago)". */
 export function movesLine(moves: readonly RunMove[], now: number): string {
   return [...moves]
     .sort((left, right) => left.at - right.at)
-    .map((move, index) => `${index === 0 ? MOVE_LABELS[move.kind] : MOVE_LABELS[move.kind].toLowerCase()} ${ago(move.at, now)}`)
+    .map((move, index) => {
+      const label = index === 0 ? MOVE_LABELS[move.kind] : MOVE_LABELS[move.kind].toLowerCase();
+      return move.exact ? `${label} ${ago(move.at, now)}` : `${label} (time not reported, PR updated ${ago(move.at, now)})`;
+    })
     .join(", ");
 }
 
@@ -150,9 +172,10 @@ export function stalledTaskLine(task: WatchedTask, now: number): string {
   return `Quiet for ${duration(now - taskMovedAt(task))} · ${threads}`;
 }
 
-/** "Moved to In review by Merge desk · 3 h ago · 2 changes". */
+/** "Moved to In review by Merge desk · 3 h ago · 2 changes", or "Moved to In Progress, dispatched to Builder · …". */
 export function statusMoveLine(move: StatusMove, now: number): string {
-  return [`Moved to ${move.to} by ${move.by}`, ago(move.at, now), move.changes > 1 ? `${move.changes} changes` : null].filter(Boolean).join(" · ");
+  const moved = move.by !== null ? `Moved to ${move.to} by ${move.by}` : move.dispatchedTo !== null ? `Moved to ${move.to}, dispatched to ${move.dispatchedTo}` : `Moved to ${move.to}`;
+  return [moved, ago(move.at, now), move.changes > 1 ? `${move.changes} changes` : null].filter(Boolean).join(" · ");
 }
 
 function DecisionRow({ decision, now, titleOf, onOpen }: { decision: Decision; now: number; titleOf: ViewProps["titleOf"]; onOpen: ViewProps["onOpen"] }) {

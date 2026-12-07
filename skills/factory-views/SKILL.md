@@ -76,9 +76,13 @@ Chief's daily check-in automations. Each has its own path in the panel
 (`runs/needs-you`, `runs/stalled`, `runs/last-24-hours`), so it can be
 bookmarked, and the run page's breadcrumb returns to the filter you came
 from. Each chip shows its count; Needs you is tinted amber while it holds
-something. Started by, Machine and the search apply to every filter; the
-status chips belong to All. A task row opens the task in BB Tasks; **Open
-run** opens the run it names. They only read.
+something. Started by, Machine and the search apply to every filter, and
+each chip counts what they leave; the status chips belong to All. A run
+matches the search on its title, task key or coordinator; a task row on its
+key or title. While Started by or Machine is set, a task row shows only when
+the run it names is in scope, so a task that names no run shows only with
+both on All. A task row opens the task in BB Tasks; **Open run** opens the
+run it names. They only read.
 
 **Needs you** replaces the 21:30 decision sweep. It lists:
 
@@ -87,7 +91,8 @@ run** opens the run it names. They only read.
   (none last), then oldest. Each row shows its key, title, due date ("Due
   today", "Overdue since Dec 5") and labels. Its run is the run of the
   thread its `Asker:` line names, else the run of its parent task's key,
-  else the run of its own key.
+  else the run of its own key. A handoff appends a new `Asker:` line, so the
+  last line that names a thread wins.
 - Runs waiting on you: runs whose status is Waiting on you (an open
   question, a Trail gate, or an open `decision` task under the run's task),
   waiting longest first.
@@ -98,28 +103,41 @@ Empty, it says "Nothing needs you".
 
 - In-progress tasks (status `in_progress`) with no live thread and no wake
   gate, where nothing has moved for 24 hours or more (24 hours exactly
-  counts). A task's threads are the ones BB Tasks lists as attached. A
-  thread is live while it is working, starting or waiting on a question. A
-  thread last moved at its newest indexed turn start or end, request,
-  question or usage limit; a working thread moves at its newest event (see
-  below). A thread the index no longer holds counts as archived, as of its
-  row in BB Tasks. A task with no thread goes by its own last update. A wake
-  gate is an enabled automation whose name holds the task's key or the id of
-  one of its threads, or that re-prompts one of its threads. Each row says
-  how long it has been quiet and how many threads are idle or archived.
+  counts). A task last moved at the latest of its own last update in BB
+  Tasks (a status change, comment or edit) and its threads' last moves, so a
+  task reopened today does not stall on an old idle thread. A task's threads
+  are the ones BB Tasks lists as attached. A thread is live while it is
+  working, starting or waiting on a question. A thread last moved at its
+  newest indexed turn start or end, request, question or usage limit; a
+  working thread moves at its newest event (see below). A thread the index
+  no longer holds counts as archived, as of its row in BB Tasks. A wake gate
+  is an enabled automation that wakes one of the task's threads: an agent
+  automation that re-prompts it, or a script gate whose name starts
+  `Wake thr_<id>:`. The rest of that name is the gate's condition, so
+  `Wake thr_X: task-done NM-12` gates thr_X's tasks, not NM-12. Each row
+  says how long it has been quiet and how many threads are idle or archived.
 - Runs working or blocked with no new event for 24 hours or more, quietest
-  first. A run a stalled task already names is not listed twice.
+  first. A run that a listed stalled task names is not listed twice; the
+  search and scope apply first, so a run that matches stays when its task
+  does not.
 
 Empty, it says "Nothing has stalled".
 
 **Last 24 hours** replaces the 07:00 morning brief. It lists:
 
-- Runs that started, failed (when the failure landed) or ended with an
-  outcome (merged, closed, ended or abandoned, when the last turn ended) in
-  the last 24 hours, newest first. 24 hours ago exactly is out.
+- Runs that did one of these in the last 24 hours, newest first (24 hours
+  ago exactly is out): started; failed (its root's latest failed turn or
+  error, even if the run has started again since); ended or was abandoned
+  (its last turn's end, or 7 days after it for abandoned); merged or was
+  closed. BB reports no merge or close time, so a merge or close counts
+  while its pull request was updated in the last 24 hours, and the row says
+  "time not reported, PR updated 3 h ago". With no update time it is left
+  out rather than guessed.
 - Task status changes in the last 24 hours, newest first: the latest change,
-  who made it and how many changes the day held, read from the
-  `Status changed to <status> by <name>` comments BB Tasks writes.
+  who made it or where it was dispatched, and how many changes the day held,
+  read from the two system comments BB Tasks writes,
+  `Status changed to <status> by <name>` and
+  `Status changed to <status> · dispatched to <preset>`.
 
 Empty, it says "Nothing moved in the last 24 hours".
 
@@ -133,22 +151,29 @@ Where the check-ins read, and what they cannot see:
   task changes).
 - Status changes cover only the tasks the service already reads: open
   decisions and approvals, blocked tasks, in-progress tasks and tasks named
-  by a thread active in the last 3 days. BB Tasks cannot list tasks changed
-  since a time, so a task moved to Done with no recent thread naming it does
-  not show.
+  by a thread active in the last 3 days. BB Tasks cannot list or sort tasks
+  by when they changed, and the done list runs to thousands, so a task moved
+  to Done with no recent thread naming it does not show. Last 24 hours says
+  so under its lists.
 - Wake gates come from the Automations plugin's `automations_list`, one BB
   project at a time (the task project's linked BB project and the projects
-  of its threads). That list holds every automation the project ever had, so
-  it is read only while some task is within 10 minutes of stalling, and at
-  most every 10 minutes. Only each automation's name, enabled flag and
-  target thread are kept; its environment is dropped on read. When the list
-  cannot be read, Stalled says so and a gated task can show.
+  of its threads). Automations has no enabled-only or lighter list, and this
+  one holds every automation the project ever had (about 20 MB in a busy
+  project), so it is read only while some task is within 30 minutes of
+  stalling, and each project at most every 30 minutes, however the stalling
+  tasks change. Stalled says how old it is ("Wake gates checked 12 min
+  ago"). The whole list reaches Factory's process: each automation's name,
+  trigger, execution (script command, prompt, environment, working
+  directory), last error and run threads. Only its name, enabled flag and
+  re-prompted thread survive the parse; nothing else is kept, logged or
+  returned. When the list cannot be read, Stalled says so and a gated task
+  can show.
 - A working run's newest event: the index keeps no events inside a turn, so
   for a working thread with nothing indexed in about 23 hours the service
   reads its single newest event (at most 20 threads a pass, each every 10
   minutes). Until then a working thread counts as moving now.
-- A run's end time is when its last turn ended, not when its pull request
-  merged.
+- A run's end time is when its last turn ended. A merge or close has no
+  time of its own in BB (see Last 24 hours).
 - A task link opens the Tasks panel at `/plugins/tasks/tasks/task/<key>`.
   BB has no way for one plugin to navigate to another's panel, so this is a
   plain link and the app loads that page.

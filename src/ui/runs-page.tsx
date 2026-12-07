@@ -15,7 +15,7 @@ import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { searchPicks, selectCheckIns, type CheckIn } from "../checkins";
+import { runMatches, selectCheckIns, type CheckIn } from "../checkins";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import { NO_CHECK_INS, type RunSummary } from "../contract";
 import { CheckInBar, chipClass } from "./checkin-bar";
@@ -93,23 +93,18 @@ export function RunsPage({ view }: { view: CheckIn }) {
   }, [data, coordinators, scope, query]);
   const counts = useMemo(() => statusCounts(scoped), [scoped]);
   const checkIns = data?.checkIns ?? NO_CHECK_INS;
-  const picks = useMemo(() => selectCheckIns(scoped, checkIns, now), [scoped, checkIns, now]);
-  const found = useMemo(() => searchPicks(picks, query), [picks, query]);
+  // The check-ins and their chip counts go through the same search, Started by and Machine as the list.
+  const picks = useMemo(() => {
+    const inScope = new Set(scoped.map((run) => run.rootId));
+    const filter = { query, inScope: (run: RunSummary) => inScope.has(run.rootId), scoped: scope.person !== null || scope.machine !== null };
+    return selectCheckIns(everyRun, checkIns, now, filter);
+  }, [everyRun, scoped, scope, query, checkIns, now]);
   const titles = useMemo(() => new Map((data?.runs ?? []).map((run) => [run.rootId, run.title])), [data]);
   const titleOf = useCallback((rootId: string) => titles.get(rootId) ?? null, [titles]);
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return scoped
-      .filter((run) => status === null || run.status === status)
-      .filter(
-        (run) =>
-          needle === "" ||
-          run.title.toLowerCase().includes(needle) ||
-          (run.taskKey ?? "").toLowerCase().includes(needle) ||
-          (run.partOf?.title ?? "").toLowerCase().includes(needle),
-      )
-      .sort(listOrder(status));
-  }, [scoped, status, query]);
+  const shown = useMemo(
+    () => scoped.filter((run) => (status === null || run.status === status) && runMatches(run, query)).sort(listOrder(status)),
+    [scoped, status, query],
+  );
   const [expanded, setExpanded] = useKept("expanded");
   // Stable, so each memoized row renders again only when its run changes.
   const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
@@ -203,7 +198,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
           </ul>
         )
       ) : view !== "all" ? (
-        <CheckInList view={view} picks={found} checkIns={checkIns} now={now} searching={query.trim() !== ""} titleOf={titleOf} onOpen={open} />
+        <CheckInList view={view} picks={picks} checkIns={checkIns} now={now} searching={query.trim() !== ""} titleOf={titleOf} onOpen={open} />
       ) : shown.length === 0 ? (
         <EmptyState icon="ListFilter" title={everyRun.length === 0 ? "No runs yet" : "No runs match"}>
           {everyRun.length === 0 ? "Runs appear here as BB threads start." : `Change the filters or the search. ${ONLY_THIS_BB}`}
@@ -218,7 +213,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
-          {section === "coordinators" ? plural(groups.length, "coordinator") : view === "all" ? plural(shown.length, "run") : plural(found.counts[view], "item")} ·{" "}
+          {section === "coordinators" ? plural(groups.length, "coordinator") : view === "all" ? plural(shown.length, "run") : plural(picks.counts[view], "item")} ·{" "}
           {plural(data.sources.threads, "thread")} indexed
           {data.sources.indexedAt === null ? "" : `, updated ${ago(data.sources.indexedAt, now)}`}
         </span>
