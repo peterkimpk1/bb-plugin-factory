@@ -57,7 +57,7 @@ export const runSummarySchema = z.object({
   statusReason: z.string().nullable(),
   /** When the run entered its status, when known: the question, the failure, the `Blocked:` comment. */
   since: z.number().nullable(),
-  /** When the root's latest turn failed (or the root errored), whatever the run does now; null when it never failed. */
+  /** The latest indexed failed turn on the root, including after a retry. */
   failedAt: z.number().nullable(),
   /**
    * When a finished run ended, when the index knows: its last turn's end for
@@ -69,6 +69,7 @@ export const runSummarySchema = z.object({
   /** The column of the latest turn. */
   stage: columnSchema.nullable(),
   pr: prRefSchema.nullable(),
+  terminalPrs: z.array(prRefSchema).optional(),
   /**
    * A standing coordinator, such as the merge queue thread, starts work as its
    * children for weeks. Its children are listed as work items, each with its
@@ -104,7 +105,7 @@ export type Decision = z.infer<typeof decisionSchema>;
 export const watchedTaskSchema = z.object({
   key: z.string(),
   title: z.string(),
-  /** When the task itself last changed; a task with no thread attached is measured by this. */
+  /** Latest observed task update or comment. */
   updatedAt: z.number(),
   /** The threads attached to the task in BB Tasks. */
   threads: z.array(
@@ -118,7 +119,7 @@ export const watchedTaskSchema = z.object({
       movedAt: z.number(),
     }),
   ),
-  /** The name of an enabled automation that names the task or one of its threads; null when none does or automations could not be read. */
+  /** A healthy enabled automation that wakes an attached thread, when known. */
   gate: z.string().nullable(),
   runRootId: z.string().nullable(),
 });
@@ -136,6 +137,7 @@ export const statusMoveSchema = z.object({
   at: z.number(),
   /** How many status changes the task had in the last 24 hours. */
   changes: z.number(),
+  changeTimes: z.array(z.number()).optional(),
   runRootId: z.string().nullable(),
 });
 export type StatusMove = z.infer<typeof statusMoveSchema>;

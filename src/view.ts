@@ -27,6 +27,7 @@ export type Snapshot = {
   blockedNotes: ReadonlyMap<string, BlockedNote>;
   /** Environment id → its pull request, when the PR status plugin knows one. */
   prs: ReadonlyMap<string, PrRef>;
+  recentTerminalPrs?: ReadonlyMap<string, readonly PrRef[]>;
   /** Task key → its label names, lowercased, for the column function. */
   taskLabels: ReadonlyMap<string, readonly string[]>;
   /**
@@ -98,7 +99,7 @@ export function buildIndex(snapshot: Snapshot): Index {
   return { snapshot, membership, byId, standing, coordinatorOf, itemMembers };
 }
 
-const EMPTY_ACTIVITY: ThreadActivity = { turns: [], firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
+const EMPTY_ACTIVITY: ThreadActivity = { turns: [], latestEventAt: null, firstRequest: null, questions: [], usageLimits: [], model: null, reasoning: null, permission: null, lastFailure: null };
 const QUIET_GAP_MS = 15 * 60_000;
 
 function activityOf(index: Index, threadId: string): ThreadActivity {
@@ -131,10 +132,10 @@ function pickPr(prs: readonly PrRef[]): PrRef | null {
   return [...prs].sort((left, right) => rank(left) - rank(right) || right.number - left.number)[0] ?? null;
 }
 function prsOf(index: Index, members: readonly ThreadFacts[]): PrRef[] {
-  const seen = new Map<number, PrRef>();
+  const seen = new Map<string, PrRef>();
   for (const thread of members) {
     const pr = thread.environmentId === null ? undefined : index.snapshot.prs.get(thread.environmentId);
-    if (pr !== undefined) seen.set(pr.number, pr);
+    if (pr !== undefined && (pr.updatedAt ?? 0) >= (seen.get(pr.url)?.updatedAt ?? 0)) seen.set(pr.url, pr);
   }
   return [...seen.values()];
 }
@@ -186,12 +187,7 @@ export function threadMovedAt(index: Index, thread: ThreadFacts): number {
 
 /** The newest moment the index holds for a thread: a turn start or end, a request, a question, a usage limit, or its creation. */
 export function lastIndexedAt(thread: Pick<ThreadFacts, "createdAt">, activity: ThreadActivity): number {
-  let at = Math.max(thread.createdAt, activity.firstRequest?.at ?? 0);
-  const last = activity.turns.at(-1);
-  if (last !== undefined) at = Math.max(at, last.endedAt ?? last.startedAt);
-  for (const question of activity.questions) at = Math.max(at, question.end ?? question.start);
-  for (const limit of activity.usageLimits) at = Math.max(at, limit.start);
-  return at;
+  return Math.max(thread.createdAt, activity.latestEventAt ?? 0);
 }
 
 /** The run a thread belongs to: its run root, or for a thread under a standing coordinator, its work item. Null for a desk or an unknown thread. */
@@ -222,7 +218,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const waiting = waitOnYou(index, members);
   const working = members.some(isWorking);
   // A coordinator has no pull request of its own; its work items carry theirs.
-  const pr = index.standing.has(rootId) ? null : pickPr(prsOf(index, members));
+  const prs = index.standing.has(rootId) ? [] : prsOf(index, members);
+  const pr = pickPr(prs);
   // A pull request in GitHub's merge queue keeps the run in flight after its agents go idle.
   const queued = pr !== null && pr.inMergeQueue && pr.state !== "merged" && pr.state !== "closed";
   const rootFailed = root.status === "error" || rootActivity.turns.at(-1)?.outcome === "failed";
@@ -237,7 +234,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const finished = pr?.state === "merged" || itemEnded;
   const status = runStatus({ waitingOnYou: waiting !== null, running: working || queued, rootFailed, blocked, finished });
   const lastActive = lastActiveAt(index, members);
-  const outcome = outcomeOf(status, pr, lastActive, index.snapshot.now);
+  const lastEventAt = Math.max(...members.map((thread) => threadMovedAt(index, thread)));
+  const outcome = outcomeOf(status, pr, lastEventAt, index.snapshot.now);
   const reviewRounds = members.filter((thread) => activityOf(index, thread.id).turns.length > 0 && columnFor({ ...seatOf(index, thread), trailStep: null }) === "review").length;
   // Failed and Blocked say why in one line and since when, so a pile of them can be read oldest first.
   const failure = rootActivity.lastFailure;
@@ -257,12 +255,24 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
   const since: Record<typeof status, number | null> = {
     waiting: waiting?.since ?? null,
     running: null,
-    failed: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    failed: failure?.at ?? null,
     blocked: note?.at ?? null,
-    complete: outcome === "abandoned" ? lastActive : null,
+    complete: outcome === "abandoned" ? lastEventAt : null,
   };
   // When it ended, as far as the index knows: not a merge or close, whose time BB does not report.
-  const endedAt = outcome === "ended" ? lastActive : outcome === "abandoned" ? lastActive + ABANDONED_AFTER_MS : null;
+  const lastEnd = members.reduce<number | null>((latest, thread) => {
+    const end = activityOf(index, thread.id).turns.at(-1)?.endedAt;
+    return end == null ? latest : Math.max(latest ?? end, end);
+  }, null);
+  const endedAt = outcome === "ended" ? lastEnd : outcome === "abandoned" ? lastEventAt + ABANDONED_AFTER_MS : null;
+  const observed = new Map(prs.map((entry) => [entry.url, entry]));
+  if (!index.standing.has(rootId)) {
+    for (const thread of members) {
+      for (const past of index.snapshot.recentTerminalPrs?.get(thread.environmentId ?? "") ?? []) {
+        if (!observed.has(past.url)) observed.set(past.url, past);
+      }
+    }
+  }
   return {
     rootId,
     title: root.title,
@@ -272,13 +282,14 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     hostLabel: root.hostId === null ? null : (index.snapshot.hostNames.get(root.hostId) ?? null),
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
     lastActiveAt: lastActive,
-    lastEventAt: Math.max(...members.map((thread) => threadMovedAt(index, thread))),
+    lastEventAt,
     starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
     since: since[status],
-    failedAt: failure?.at ?? (root.status === "error" ? root.updatedAt : null),
+    failedAt: failure?.at ?? null,
     endedAt,
+    terminalPrs: [...observed.values()].filter((entry) => entry.state === "merged" || entry.state === "closed"),
     threadCount: members.length,
     stage,
     pr,

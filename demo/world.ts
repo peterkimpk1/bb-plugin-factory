@@ -372,7 +372,7 @@ const taskFacts: TaskFacts = {
     { key: "NM-3344", title: "Rotate the Okta signing key", updatedAt: ago(60 * 24 * 2), threads: [attachedTo("thr_z3344wait0", 60 * 40)] },
   ],
   // A gate that wakes NM-3344's thread; its condition names NM-3349, which still stalls.
-  gates: [{ name: "Wake thr_z3344wait0: task-done NM-3349", targetThreadId: null }],
+  gates: [{ name: "Wake thr_z3344wait0: task-done NM-3349", mode: "script", targetThreadId: null }],
   gatesCheckedAt: ago(12),
   statusMoves: [
     { key: "NM-3412", title: "Unify supplier import errors", to: "In review", by: "Peter Kim", dispatchedTo: null, at: ago(64), changes: 1 },

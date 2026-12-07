@@ -84,13 +84,12 @@ export function needsYou(runs: readonly RunSummary[], checkIns: CheckIns, filter
     decisions: checkIns.decisions
       .filter((decision) => shown.task(decision.key, decision.title, decision.runRootId))
       .sort((left, right) => due(left).localeCompare(due(right)) || left.createdAt - right.createdAt),
-    runs: runs.filter((run) => run.status === "waiting" && shown.run(run)).sort((left, right) => (left.since ?? left.startedAt) - (right.since ?? right.startedAt)),
+    runs: runs.filter((run) => run.status === "waiting" && shown.run(run)).sort((left, right) => (left.since ?? Infinity) - (right.since ?? Infinity) || left.startedAt - right.startedAt),
   };
 }
 
 /**
- * When an in-progress task last moved: the latest of its own last update (a
- * status change or a comment moves it) and its threads' last moves.
+ * When an in-progress task last moved: the latest observed update to the task, its comments or its attached threads.
  */
 export function taskMovedAt(task: Pick<WatchedTask, "threads" | "updatedAt">): number {
   return Math.max(task.updatedAt, ...task.threads.map((thread) => thread.movedAt));
@@ -144,10 +143,12 @@ export function runMoves(run: RunSummary, now: number): RunMove[] {
   const moves: RunMove[] = [];
   if (within(run.startedAt, now)) moves.push({ kind: "started", at: run.startedAt, exact: true });
   if (run.failedAt !== null && within(run.failedAt, now)) moves.push({ kind: "failed", at: run.failedAt, exact: true });
-  if (run.outcome === "merged" || run.outcome === "closed") {
-    const updated = run.pr?.updatedAt ?? null;
-    if (updated !== null && within(updated, now)) moves.push({ kind: run.outcome, at: updated, exact: false });
-  } else if (run.outcome !== null && run.outcome !== "failed" && run.endedAt !== null && within(run.endedAt, now)) {
+  for (const pr of run.terminalPrs ?? (run.pr === null ? [] : [run.pr])) {
+    if ((pr.state === "merged" || pr.state === "closed") && pr.updatedAt != null && within(pr.updatedAt, now)) {
+      moves.push({ kind: pr.state, at: pr.updatedAt, exact: false });
+    }
+  }
+  if ((run.outcome === "ended" || run.outcome === "abandoned") && run.endedAt !== null && within(run.endedAt, now)) {
     moves.push({ kind: run.outcome, at: run.endedAt, exact: true });
   }
   return moves;
@@ -164,7 +165,10 @@ export function lastDay(runs: readonly RunSummary[], checkIns: CheckIns, now: nu
   }
   return {
     runs: moved.sort((left, right) => right.at - left.at),
-    tasks: checkIns.statusMoves.filter((move) => within(move.at, now) && shown.task(move.key, move.title, move.runRootId)).sort((left, right) => right.at - left.at),
+    tasks: checkIns.statusMoves
+      .filter((move) => within(move.at, now) && shown.task(move.key, move.title, move.runRootId))
+      .map((move) => move.changeTimes ? { ...move, changes: move.changeTimes.filter((at) => within(at, now)).length } : move)
+      .sort((left, right) => right.at - left.at),
   };
 }
 

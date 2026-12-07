@@ -62,6 +62,7 @@ export type Interval = { start: number; end: number | null };
 /** What a thread's events say, derived on read. */
 export type ThreadActivity = {
   turns: Turn[];
+  latestEventAt: number | null;
   firstRequest: { at: number; requester: Requester; text: string } | null;
   questions: (Interval & { prompt: string })[];
   usageLimits: (Interval & { detail: string })[];

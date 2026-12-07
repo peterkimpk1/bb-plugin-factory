@@ -1026,3 +1026,145 @@ test("each project's automations list is read at most once in 30 minutes, howeve
   assertReadOnly(harness, hostCalls);
   await harness.dispose();
 });
+
+test("a known draft is refreshed after its thread goes cold and its merge is retained", async () => {
+  const root = bbThread("thr_cold000001");
+  let state = "draft";
+  const reads = [];
+  const world = { threads: [root], events: () => [], pluginRpc(call) {
+    if (call.method !== "pullRequests") return pluginRpc(call);
+    reads.push(...call.input.keys);
+    return { [root.environmentId]: { outcome: "available", pullRequest: { number: 1, title: "Cold PR", url: "https://example.org/pull/1", state, updatedAt: at(HOUR) } } };
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    root.updatedAt = now - 96 * HOUR;
+    state = "merged";
+    await indexOnce(harness);
+    await indexOnce(harness);
+    const { runs } = await harness.callRpc("runs_list", null);
+    assert.equal(runs[0].pr?.state, "merged");
+    assert.equal(reads.length, 2);
+  } finally { await harness.dispose(); }
+});
+
+const quietTask = { id: "task_999", key: "NM-999", title: "Long task", status: "in_progress", parentTaskId: null,
+  createdAt: at(90 * HOUR), updatedAt: at(48 * HOUR), labelIds: [] };
+function quietWorld({ attachments = [], automations = [], comments = [], blocked = false } = {}) {
+  const task = { ...quietTask, labelIds: blocked ? ["lbl_blocked"] : [] };
+  return { threads: [], events: () => [], pluginRpc(call) {
+    switch (call.method) {
+      case "listProjects": return { projects: [{ id: "tproj_nm", prefix: "NM", linkedBbProjectId: "proj_npi" }] };
+      case "listTasks": return { tasks: listedTasks([task], call.input), nextCursor: null };
+      case "listTaskThreads": return { taskThreads: attachments };
+      case "listComments": return { comments };
+      case "automations_list": return automations;
+      default: return pluginRpc(call);
+    }
+  } };
+}
+
+test("recent task comments suppress a stall without changing task.updatedAt and are cached", async () => {
+  const comments = [{ kind: "agent", body: "Reviewed the drawing", createdAt: at(HOUR) }];
+  const { harness } = await start({}, {}, quietWorld({ comments }));
+  try {
+    await indexOnce(harness);
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    const { stalled } = await import("../src/checkins.ts");
+    assert.deepEqual(stalled([], checkIns, Date.now()).tasks, []);
+    assert.equal(harness.sdk.callsTo("plugins.callRpc").filter(([call]) => call.method === "listComments").length, 1);
+  } finally { await harness.dispose(); }
+});
+
+for (const [label, automation] of [
+  ["problem", { execution: { mode: "agent", targetThreadId: "thr_waiter" }, problem: "missing-agent-prompt" }],
+  ["untargeted agent", { execution: { mode: "agent" } }],
+  ["script without a colon", { name: "Wake thr_waiter someday", execution: { mode: "script" } }],
+]) test(`an invalid wake recipient cannot hide stalled work: ${label}`, async () => {
+  const attachments = [{ threadId: "thr_waiter", title: "Waiting", liveStatus: "completed", updatedAt: at(48 * HOUR) }];
+  const automations = [{ enabled: true, name: "Wake thr_waiter: lease", ...automation }];
+  const { harness } = await start({}, {}, quietWorld({ attachments, automations }));
+  try {
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    assert.equal(checkIns.inProgress[0].gate, null);
+    assert.equal(checkIns.gatesKnown, true);
+  } finally { await harness.dispose(); }
+});
+
+test("a newer Blocked comment refreshes the run reason without a task edit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const comments = [{ kind: "agent", body: "Blocked: Old reason", createdAt: at(48 * HOUR) }];
+  const world = quietWorld({ comments, blocked: true });
+  world.threads.push(bbThread("thr_block", { title: "NM-999: Long task" }));
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    t.mock.timers.tick(11 * MIN);
+    comments.push({ kind: "agent", body: "Blocked: New reason", createdAt: at(HOUR) });
+    await indexOnce(harness);
+    const { runs } = await harness.callRpc("runs_list", null);
+    assert.equal(runs[0].since, Date.parse(at(HOUR)));
+    assert.equal(runs[0].statusReason, "New reason");
+  } finally { await harness.dispose(); }
+});
+
+test("cold PR checks rotate across known environments within their separate budget", async () => {
+  const threads = Array.from({ length: 25 }, (_, i) => bbThread(`thr_cold${i}`));
+  const reads = [];
+  const world = { threads, events: () => [], pluginRpc(call) {
+    if (call.method !== "pullRequests") return pluginRpc(call);
+    reads.push(call.input.keys);
+    return Object.fromEntries(call.input.keys.map((id) => [id, { outcome: "available",
+      pullRequest: { number: 1, title: id, url: `https://example.org/${id}/pull/1`, state: "open", updatedAt: at(HOUR) },
+    }]));
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    for (const row of threads) row.updatedAt = now - 96 * HOUR;
+    await indexOnce(harness);
+    await indexOnce(harness);
+    assert.deepEqual(reads.map((ids) => ids.length), [25, 20, 5]);
+    assert.equal(new Set(reads.slice(1).flat()).size, 25);
+  } finally { await harness.dispose(); }
+});
+
+test("stall candidates wait for comment coverage and share a fair per-pass budget", async () => {
+  const world = quietWorld();
+  const fallback = world.pluginRpc;
+  const tasks = Array.from({ length: 35 }, (_, i) => ({ ...quietTask, id: `task_${i}`, key: `NM-${i}` }));
+  world.pluginRpc = (call) => call.method === "listTasks" ? { tasks: listedTasks(tasks, call.input), nextCursor: null } : fallback(call);
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    const result = () => harness.callRpc("runs_list", null);
+    assert.equal((await result()).checkIns.inProgress.length, 30);
+    await indexOnce(harness);
+    assert.equal((await result()).checkIns.inProgress.length, 35);
+    assert.equal(harness.sdk.callsTo("plugins.callRpc").filter(([input]) => input.method === "listComments").length, 35);
+  } finally { await harness.dispose(); }
+});
+
+test("a different PR on a hot environment cannot erase today's terminal PR event", async () => {
+  const root = bbThread("thr_reused");
+  let number = 1;
+  const world = { threads: [root], events: () => [], pluginRpc(call) {
+    if (call.method !== "pullRequests") return pluginRpc(call);
+    return { [root.environmentId]: { outcome: "available", pullRequest: {
+      number, url: `https://example.org/pull/${number}`, title: "PR", state: number === 1 ? "closed" : "open", updatedAt: at(HOUR),
+    } } };
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    number = 2;
+    await indexOnce(harness);
+    const { runs } = await harness.callRpc("runs_list", null);
+    const { runMoves } = await import("../src/checkins.ts");
+    assert.equal(runs[0].pr.number, 2);
+    assert.ok(runMoves(runs[0], now).some((move) => move.kind === "closed"));
+  } finally { await harness.dispose(); }
+});

@@ -86,7 +86,7 @@ test("Stalled: a task with a wake gate is not stalled; a task with no thread goe
 
 test("Stalled: a gate counts for the thread it wakes, never for the task or thread its condition names", () => {
   const threads = new Set(["thr_abc123"]);
-  const gate = (name, targetThreadId = null) => [{ name, targetThreadId }];
+  const gate = (name, targetThreadId = null) => [{ name, mode: targetThreadId === null ? "script" : "agent", targetThreadId }];
   assert.equal(gateFor(threads, gate("Wake thr_abc123: lease free")), "Wake thr_abc123: lease free");
   assert.equal(gateFor(threads, gate("Weekly check-in", "thr_abc123")), "Weekly check-in", "an agent gate re-prompts the thread");
   assert.equal(gateFor(threads, gate("Wake thr_zzz: thread-idle thr_abc123")), null, "the condition names the thread; the gate wakes thr_zzz");
@@ -101,7 +101,7 @@ test("Stalled: a task that is only a gate's condition stays eligible; the task w
   const joined = buildCheckIns(index, [], {
     decisions: [],
     statusMoves: [],
-    gates: [{ name: "Wake thr_waiter: task-done NM-12", targetThreadId: null }],
+    gates: [{ name: "Wake thr_waiter: task-done NM-12", mode: "script", targetThreadId: null }],
     inProgress: [
       { key: "NM-12", title: "The prerequisite", updatedAt: NOW - 3 * DAY_MS, threads: [lead("thr_builder")] },
       { key: "NM-13", title: "Waits on NM-12", updatedAt: NOW - 3 * DAY_MS, threads: [lead("thr_waiter")] },
@@ -397,4 +397,66 @@ test("each filter has its own path, so Needs you can be bookmarked; All stays th
   assert.deepEqual(parseRoute(""), { page: "runs", view: "all" });
   assert.deepEqual(parseRoute("runs/not-a-filter"), { page: "runs", view: "all" });
   assert.deepEqual(parseRoute("runs/thr_abc123"), { page: "run", rootId: "thr_abc123", threadId: null });
+});
+
+test("PR events survive a failed root and a different open PR in the same run", () => {
+  const root = thread("thr_root", { status: "error" });
+  const children = ["merged", "closed"].map((id) => thread(id, { parentId: root.id }));
+  const prs = new Map([root, ...children].map((t, i) => [t.environmentId, {
+    number: 1, url: `https://github.com/org/repo${i}/pull/1`, state: ["open", "merged", "closed"][i], updatedAt: NOW - HOUR,
+  }]));
+  const activities = new Map([[root.id, activityOf(root.id, [raw.started(NOW - 48 * HOUR), raw.completed(NOW - 47 * HOUR, "failed")])]]);
+  const [summary] = listRuns(buildIndex(snapshot({ threads: [root, ...children], activities, prs })));
+  assert.equal(summary.status, "failed");
+  assert.deepEqual(runMoves(summary, NOW).map(({ kind, at, exact }) => [kind, at, exact]).sort(), [
+    ["closed", NOW - HOUR, false], ["merged", NOW - HOUR, false],
+  ]);
+});
+
+test("a blocked run's latest request resets its quiet clock while the first request dates its start", () => {
+  const root = thread("thr_root", { title: "NM-123: retry" });
+  const events = [raw.request(NOW - 48 * HOUR), raw.started(NOW - 48 * HOUR), raw.completed(NOW - 47 * HOUR), raw.request(NOW - HOUR)];
+  const activities = new Map([[root.id, activityOf(root.id, events)]]);
+  const [summary] = listRuns(buildIndex(snapshot({ threads: [root], activities, blockedKeys: new Set(["NM-123"]) })));
+  assert.equal(summary.startedAt, NOW - 48 * HOUR);
+  assert.equal(isStalledRun(summary, NOW), false);
+  assert.equal(summary.lastEventAt, NOW - HOUR);
+});
+
+test("a metadata update on an errored thread cannot date a failed turn", () => {
+  const root = thread("thr_root", { status: "error", updatedAt: NOW - HOUR });
+  const [summary] = listRuns(buildIndex(snapshot({ threads: [root] })));
+  assert.deepEqual([summary.since, summary.failedAt, runMoves(summary, NOW)], [null, null, []]);
+});
+
+test("a new idle thread with no turn has a start but no known end", () => {
+  const [summary] = listRuns(buildIndex(snapshot({ threads: [thread("thr_root", { createdAt: NOW - HOUR })] })));
+  assert.deepEqual(runMoves(summary, NOW).map((move) => move.kind), ["started"]);
+});
+
+test("a known wait sorts ahead of an undated wait on an older run", () => {
+  const runs = [run("old", { status: "waiting" }), run("asked", { status: "waiting", since: NOW - HOUR })];
+  assert.deepEqual(needsYou(runs, checkIns({})).runs.map((row) => row.rootId), ["asked", "old"]);
+});
+
+test("recent activity on the task-thread attachment counts even for an indexed idle thread", () => {
+  const root = thread("thr_old");
+  const index = buildIndex(snapshot({ threads: [root] }));
+  const attached = { threadId: root.id, title: root.title, updatedAt: NOW - HOUR, liveStatus: "completed" };
+  const joined = buildCheckIns(index, [], { ...checkIns({}), gates: [], inProgress: [watched("NM-1", { threads: [attached] })] });
+  assert.equal(isStalledTask(joined.inProgress[0], NOW), false);
+});
+
+test("status change counts age out while the latest change is still in the window", () => {
+  const latest = NOW - HOUR;
+  const facts = checkIns({ statusMoves: [{ key: "NM-1", title: "Task", at: latest, changes: 2, changeTimes: [NOW - DAY_MS, latest] }] });
+  assert.equal(lastDay([], facts, NOW).tasks[0].changes, 1);
+});
+
+test("a later indexed request restarts the open PR abandonment clock", () => {
+  const root = thread("thr_root");
+  const events = [raw.started(T0), raw.completed(T0 + HOUR), raw.request(NOW - HOUR)];
+  const prs = new Map([[root.environmentId, { number: 1, url: "https://example.org/pull/1", state: "open" }]]);
+  const [summary] = listRuns(buildIndex(snapshot({ threads: [root], activities: new Map([[root.id, activityOf(root.id, events)]]), prs })));
+  assert.notEqual(summary.outcome, "abandoned");
 });
