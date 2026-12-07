@@ -244,13 +244,14 @@ function CheckInList({ view, ...props }: { view: Exclude<CheckIn, "all"> } & Par
         <p className="mt-1">Factory reads up to 5,000 tasks per project for each list. Archived runs use the configured index window (14 days by default), up to 1,000 archived threads per pass.</p>
         {view === "needs-you" && <p className="mt-1">Trail gates cover threads updated in the last 3 days and recently opened run pages. Undated waits follow waits with a known start.</p>}
         {view === "stalled" && <>
-          <p className="mt-1">Each pass checks attachments for up to 40 tasks and comments for up to 30 tasks shared with blocked reasons and status changes. Quiet candidates wait for their comment check. Attachment and comment checks refresh after 10 minutes.</p>
-          <p className="mt-1">Within 30 minutes of a possible stall, Factory checks the linked projects’ automation lists, cached for 30 minutes. A missing list can leave a gated task visible.</p>
+          <p className="mt-1">Each pass reads attached-thread lists for up to 40 tasks and checks up to 20 off-list thread IDs directly. For an idle off-list thread, Factory also checks for a pending interaction and uses its BB update time for activity. Tasks wait for confirmed thread states.</p>
+          <p className="mt-1">Factory reads comments for up to 30 tasks per pass, shared with blocked reasons and status changes. For up to 30 quiet candidates it also checks file dates on the task and its comments. Quiet candidates wait for these checks. These reads and thread-state checks refresh after 10 minutes, oldest attempt first.</p>
+          <p className="mt-1">Within 30 minutes of a possible stall, tasks with an attached thread that can receive a wake trigger a project automation check, cached for 30 minutes. A missing list can leave a gated task visible.</p>
           <p className="mt-1">After 23 hours without an indexed event, Factory checks the newest event for up to 20 working threads per pass, cached for 10 minutes. A working thread awaiting its first check counts as active.</p>
         </>}
         {view === "last-24-hours" && <>
-          <p className="mt-1">Each pass checks up to 200 environments with threads updated in the last 3 days, plus 20 older environments with open or draft PRs seen since Factory started. Older PR checks rotate, at least 10 minutes apart. A terminal PR stays in the report for 24 hours after its last update.</p>
-          <p className="mt-1">Up to 30 task comment histories per pass are shared with Stalled and blocked reasons. An abandoned run reaches 7 days without indexed activity while its PR is still open.</p>
+          <p className="mt-1">Each pass checks up to 200 environments with threads updated in the last 3 days, plus 20 older environments with open or draft PRs seen since Factory started. Older PR checks rotate, at least 10 minutes apart. Factory keeps an observed merge or close for 24 hours from the PR update it first saw in that state, including after a reopen.</p>
+          <p className="mt-1">Up to 30 task comment histories per pass are shared with Stalled and blocked reasons. The latest observed run ending and observed task changes stay through their 24-hour windows, including after work resumes. Observation history starts with the service. An abandoned run reaches 7 days without indexed activity while its PR is still open.</p>
         </>}
       </details>
     </div>

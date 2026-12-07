@@ -109,8 +109,7 @@ Empty, it says "Nothing needs you".
   are the ones BB Tasks lists as attached. A thread is live while it is
   working, starting or waiting on a question. A thread last moved at its
   newest indexed turn start or end, request, question or usage limit; a
-  working thread moves at its newest event (see below). A thread the index
-  no longer holds counts as archived, as of its row in BB Tasks. A wake gate
+  working thread moves at its newest event (see below). Factory checks off-list thread IDs directly. A hidden thread can still be live or idle. Archived and deleted recipients cannot satisfy a gate. A wake gate
   is an enabled automation without a reported problem that wakes one of the task's threads: an agent
   automation that re-prompts it, or a script gate whose name starts
   `Wake thr_<id>:`. The rest of that name is the gate's condition, so
@@ -144,17 +143,18 @@ Where the check-ins read, and what they cannot see:
 
 - Tasks come from the Tasks plugin: `listTasks` for the `decision`,
   `approval` and `blocked` labels and for `in_progress`, `listTaskThreads`
-  for each in-progress task (at most 40 lists a pass, each kept 10 minutes;
+  for each in-progress task (at most 40 lists a pass, oldest attempt first, each kept 10 minutes;
   a task whose threads are not read yet is left out), and `listComments`
   for status changes, blocked reasons and near-stall candidates (30 task histories total per pass, least recently attempted first). Tasks has no paginated comment read. Quiet candidates wait for a fresh comment read, with a 10-minute cache. Each task list covers up to 5,000 tasks per project.
-- Status changes cover only the tasks the service already reads: open
+- Each pass checks up to 20 off-list thread IDs and reads pending interactions for idle ones. A task waits until every attachment has a confirmed state. For up to 30 quiet candidates, Factory checks file timestamps on the task and its comments. These checks use a 10-minute cache. Off-list thread activity uses its BB update time.
+- Status changes are observed only for the tasks the service already reads: open
   decisions and approvals, blocked tasks, in-progress tasks and tasks named
   by a thread active in the last 3 days. BB Tasks cannot list or sort tasks
   by when they changed, and the done list runs to thousands, so a task moved
   to Done with no recent thread naming it does not show. Last 24 hours says
   so under its lists.
 - Wake gates come from the Automations plugin's `automations_list`, one BB
-  project at a time (the task project's linked BB project and the projects
+  project at a time for tasks with a possible wake recipient (the task project's linked BB project and the projects
   of its threads). Automations has no enabled-only or lighter list, and this
   one holds every automation the project ever had (about 20 MB in a busy
   project), so it is read only while some task is within 30 minutes of
@@ -169,8 +169,8 @@ Where the check-ins read, and what they cannot see:
   for a working thread with nothing indexed in about 23 hours the service
   reads its single newest event (at most 20 threads a pass, each every 10
   minutes). Until then a working thread counts as moving now.
-- Each pass checks up to 200 recently active environments for PRs and up to 20 older environments with known open or draft PRs. The latter rotate at least 10 minutes apart. Factory keeps terminal PR updates for a day, including when the current branch changes. PR tracking starts when the service starts.
-- A run's end time is when its last turn ended. A merge or close has no
+- Each pass checks up to 200 recently active environments for PRs and up to 20 older environments with known open or draft PRs. The latter rotate at least 10 minutes apart. Factory keeps terminal PR updates for a day, including after a reopen or branch change, using the update time first seen in that terminal state. PR tracking starts when the service starts.
+- The latest observed run ending survives a follow-up turn. Observation history lasts for the reporting window while the service is running. A run’s end time is when its last turn ended. A merge or close has no
   time of its own in BB (see Last 24 hours).
 - A task link opens the Tasks panel at `/plugins/tasks/tasks/task/<key>`.
   BB has no way for one plugin to navigate to another's panel, so this is a

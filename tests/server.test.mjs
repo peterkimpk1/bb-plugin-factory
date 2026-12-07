@@ -22,7 +22,7 @@ const at = (msAgo) => new Date(now - msAgo).toISOString();
 const METRICS = readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8");
 
 /** The only SDK paths a read-only plugin may call. */
-const SDK_READS = new Set(["threads.list", "threads.events.list", "projects.list", "projects.get", "hosts.list", "plugins.list", "plugins.callRpc"]);
+const SDK_READS = new Set(["threads.list", "threads.get", "threads.interactions.list", "threads.events.list", "projects.list", "projects.get", "hosts.list", "plugins.list", "plugins.callRpc"]);
 /** The only other-plugin RPC methods it may call; all of them read. */
 const PLUGIN_READS = new Set([
   "bots-sidebar.bots_list",
@@ -184,6 +184,12 @@ async function start(
     sdk: {
       threads: {
         list: async ({ archived, limit, offset }) => (archived ? [] : world.threads.slice(offset ?? 0, (offset ?? 0) + (limit ?? 200))),
+        get: async ({ threadId }) => {
+          if (world.getThread) return world.getThread(threadId);
+          return bbThread(threadId, { createdAt: now - 96 * HOUR, updatedAt: now - 96 * HOUR, deletedAt: null,
+            archivedAt: threadId === "thr_gone000001" ? now - 96 * HOUR : null });
+        },
+        interactions: { list: async ({ threadId }) => world.interactions?.(threadId) ?? [] },
         events: { list: async (input) => world.events(input.threadId, input.afterSeq, input.limit, input) },
       },
       projects: {
@@ -998,6 +1004,7 @@ test("each project's automations list is read at most once in 30 minutes, howeve
   let pass = 0;
   const projectOf = { task_3701: "tproj_a", task_3702: "tproj_b", task_3703: "tproj_a" };
   const world = {
+    getThread: (id) => bbThread(id, { projectId: id.endsWith("3702") ? "proj_b" : "proj_a", updatedAt: now - 48 * HOUR }),
     threads: THREADS,
     events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
     pluginRpc: (call) => {
@@ -1008,7 +1015,7 @@ test("each project's automations list is read at most once in 30 minutes, howeve
         case "tasks.listTasks":
           return { tasks: input.statuses?.includes("in_progress") && input.labelIds === undefined ? passes[pass].filter((task) => projectOf[task.id] === input.projectId) : [], nextCursor: null };
         case "tasks.listTaskThreads":
-          return { taskThreads: [] };
+          return { taskThreads: [attachmentTo(`thr_${input.taskId}`)] };
         case "automations.automations_list":
           return [{ name: "Wake thr_zzz: lease free", enabled: true, execution: { mode: "script", env: { TOKEN: "do-not-leak" } } }];
         default:
@@ -1166,5 +1173,267 @@ test("a different PR on a hot environment cannot erase today's terminal PR event
     const { runMoves } = await import("../src/checkins.ts");
     assert.equal(runs[0].pr.number, 2);
     assert.ok(runMoves(runs[0], now).some((move) => move.kind === "closed"));
+  } finally { await harness.dispose(); }
+});
+
+const attachmentTo = (threadId) => ({ threadId, title: threadId, liveStatus: "completed", updatedAt: at(48 * HOUR) });
+const observedMoves = async (harness, atTime = Date.now()) => {
+  const { runs } = await harness.callRpc("runs_list", null);
+  const { runMoves } = await import("../src/checkins.ts");
+  return runMoves(runs[0], atTime);
+};
+
+test("read 3: hidden attached thread uses BB status and project, with one cached lookup", async () => {
+  const id = "thr_hidden";
+  const world = quietWorld({ attachments: [attachmentTo(id)] });
+  world.getThread = () => bbThread(id, { status: "active", deletedAt: null });
+  const { harness, hostCalls } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    await indexOnce(harness);
+    const { runs, checkIns } = await harness.callRpc("runs_list", null);
+    assert.equal(runs.length, 0);
+    const [thread] = checkIns.inProgress[0].threads;
+    assert.deepEqual([thread.live, thread.archived], [true, false]);
+    assert.equal(harness.sdk.callsTo("threads.get").length, 1);
+    assertReadOnly(harness, hostCalls);
+  } finally { await harness.dispose(); }
+});
+
+for (const state of ["archived", "deleted", "not found"]) test(`read 3: ${state} target cannot gate a quiet task`, async () => {
+  const id = "thr_target";
+  const world = quietWorld({ attachments: [attachmentTo(id)], automations: [{ name: "Address review", enabled: true, execution: { mode: "agent", targetThreadId: id } }] });
+  world.getThread = () => {
+    if (state === "not found") throw Object.assign(new Error("missing"), { code: "thread_not_found" });
+    return bbThread(id, { updatedAt: now - 48 * HOUR, archivedAt: state === "archived" ? now - 48 * HOUR : null, deletedAt: state === "deleted" ? now - 48 * HOUR : null });
+  };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    assert.equal(checkIns.inProgress[0].gate, null);
+    const [target] = checkIns.inProgress[0].threads;
+    assert.equal(target.archived, state === "archived");
+    assert.equal(Boolean(target.deleted), state !== "archived");
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: unresolved hidden threads await coverage, failed lookups share the budget fairly", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const attachments = Array.from({ length: 25 }, (_, i) => attachmentTo(`thr_hide${i}`));
+  const world = quietWorld({ attachments });
+  let broken = true;
+  world.getThread = (id) => {
+    if (broken) throw new Error("service temporarily unavailable");
+    return bbThread(id, { createdAt: now - 90 * HOUR, updatedAt: now - 48 * HOUR, deletedAt: null });
+  };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 0);
+    assert.equal(harness.sdk.callsTo("threads.get").length, 20);
+    broken = false;
+    t.mock.timers.tick(MIN);
+    await indexOnce(harness);
+    assert.equal(harness.sdk.callsTo("threads.get").length, 25);
+    t.mock.timers.tick(9 * MIN);
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 1);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: unread task-thread lists precede expired lists even after a slow pass", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const tasks = Array.from({ length: 47 }, (_, i) => ({ ...quietTask, key: `NM-${i}`, id: `task_${i}` }));
+  const world = quietWorld();
+  const fallback = world.pluginRpc;
+  const reads = [];
+  world.pluginRpc = (call) => {
+    if (call.method === "listTasks") return { tasks: listedTasks(tasks, call.input), nextCursor: null };
+    if (call.method === "listTaskThreads") reads.push(call.input.taskId);
+    return fallback(call);
+  };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    assert.equal(reads.length, 40);
+    t.mock.timers.tick(11 * MIN);
+    await indexOnce(harness);
+    assert.deepEqual(reads.slice(40, 47), tasks.slice(40).map((task) => task.id));
+  } finally { await harness.dispose(); }
+});
+
+for (const key of ["taskId", "commentsOfTaskId"]) test(`read 3: recent ${key} file upload resets quiet time and its metadata is cached`, async () => {
+  const world = quietWorld();
+  const fallback = world.pluginRpc;
+  const inputs = [];
+  world.pluginRpc = (call) => {
+    if (call.method !== "listAttachments") return fallback(call);
+    inputs.push(call.input);
+    return { attachments: key in call.input ? [{ createdAt: at(HOUR) }] : [] };
+  };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    assert.equal(checkIns.inProgress[0].updatedAt, Date.parse(at(HOUR)));
+    assert.deepEqual(inputs, [{ taskId: quietTask.id }, { commentsOfTaskId: quietTask.id }]);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: an unattached quiet task never triggers an automations list", async () => {
+  const { harness } = await start({}, {}, quietWorld());
+  try {
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 1);
+    assert.equal(harness.sdk.callsTo("plugins.callRpc").filter(([c]) => c.method === "automations_list").length, 0);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: a close survives reopen and merge of the same PR until its own expiry", async () => {
+  const root = bbThread("thr_pragain");
+  let state = "closed";
+  const world = { threads: [root], events: () => [], pluginRpc(call) {
+    if (call.method !== "pullRequests") return pluginRpc(call);
+    return { [root.environmentId]: { outcome: "available", pullRequest: { number: 1, title: "Reopened", url: "https://example.org/pull/1",
+      state, updatedAt: state === "closed" ? at(4 * HOUR) : at(HOUR) } } };
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    const kinds = async (time) => (await observedMoves(harness, time)).map((m) => m.kind).filter((k) => ["closed", "merged"].includes(k)).sort();
+    await indexOnce(harness);
+    state = "open";
+    await indexOnce(harness);
+    assert.deepEqual(await kinds(now), ["closed"]);
+    state = "merged";
+    await indexOnce(harness);
+    await indexOnce(harness);
+    assert.deepEqual(await kinds(now), ["closed", "merged"]);
+    assert.deepEqual(await kinds(now + 20 * HOUR), ["merged"]);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: a reported run ending survives a follow-up turn until its own expiry", async () => {
+  const root = bbThread("thr_again", { title: "Resume the work", updatedAt: now - 2 * HOUR });
+  const events = [request(3 * HOUR), started(3 * HOUR - MIN), completed(2 * HOUR)];
+  const world = { threads: [root], events: (_, afterSeq, limit, input) => input.beforeSeq ? [] : events.filter((e) => +e.seq > Number(afterSeq ?? 0)).slice(0, Number(limit)) };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    const endings = async (time) => (await observedMoves(harness, time)).filter((m) => m.kind === "ended").map((m) => m.at);
+    assert.deepEqual(await endings(now), [now - 2 * HOUR]);
+    root.status = "active";
+    root.updatedAt = now - HOUR;
+    events.push(request(HOUR), started(HOUR));
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).runs[0].outcome, null);
+    assert.deepEqual(await endings(now), [now - 2 * HOUR]);
+    assert.deepEqual(await endings(now + 22 * HOUR), []);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: an idle hidden thread with a pending interaction is live", async () => {
+  const id = "thr_question";
+  const world = quietWorld({ attachments: [attachmentTo(id)] });
+  world.getThread = () => bbThread(id, { updatedAt: now - 48 * HOUR });
+  world.interactions = () => [{ id: "pending-question" }];
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    assert.equal(checkIns.inProgress[0].threads[0].live, true);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: observed task status changes survive the task leaving the covered lists", async () => {
+  const task = { ...quietTask, updatedAt: at(3 * HOUR) };
+  let visible = true;
+  const world = quietWorld({ comments: [{ kind: "system", body: "Status changed to In progress by Peter", createdAt: at(3 * HOUR) }] });
+  const fallback = world.pluginRpc;
+  world.pluginRpc = (call) => call.method === "listTasks" ? { tasks: listedTasks(visible ? [task] : [], call.input), nextCursor: null } : fallback(call);
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    visible = false;
+    await indexOnce(harness);
+    const { checkIns } = await harness.callRpc("runs_list", null);
+    assert.deepEqual(checkIns.statusMoves.map((move) => move.at), [Date.parse(at(3 * HOUR))]);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: a failing working-thread event probe cannot starve other working threads", async () => {
+  const threads = Array.from({ length: 23 }, (_, i) => bbThread(`thr_probe${i}`, { createdAt: now - 48 * HOUR, updatedAt: now - 48 * HOUR, status: "active" }));
+  const reads = [];
+  const world = { threads, events: (id, after, limit, input) => {
+    if (input.order !== "desc") return [];
+    reads.push(id);
+    if (id === threads[0].id) throw new Error("temporarily unavailable");
+    return [{ seq: "1", createdAt: now - 48 * HOUR }];
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    await indexOnce(harness);
+    assert.deepEqual(reads, threads.map((t) => t.id));
+    const { runs } = await harness.callRpc("runs_list", null);
+    assert.equal(runs.find((r) => r.rootId === threads.at(-1).id).lastEventAt, now - 48 * HOUR);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: a later edit to a continuously closed PR cannot change the date of its observed close", async () => {
+  const root = bbThread("thr_prnote");
+  let updatedAt = at(5 * HOUR);
+  const world = { threads: [root], events: () => [], pluginRpc(call) {
+    if (call.method !== "pullRequests") return pluginRpc(call);
+    return { [root.environmentId]: { outcome: "available", pullRequest: { number: 1, title: "Edited", url: "https://example.org/pull/1", state: "closed", updatedAt } } };
+  } };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    updatedAt = at(HOUR);
+    await indexOnce(harness);
+    assert.deepEqual((await observedMoves(harness)).filter((m) => m.kind === "closed").map((m) => m.at), [Date.parse(at(5 * HOUR))]);
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: gate queries use the hidden recipient's project and skip archived-only projects", async () => {
+  const world = quietWorld({ attachments: [attachmentTo("thr_sleep"), attachmentTo("thr_archive")] });
+  const fallback = world.pluginRpc;
+  const projects = [];
+  world.pluginRpc = (call) => {
+    if (call.method === "automations_list") {
+      projects.push(call.input.projectId);
+      if (call.input.projectId === "proj_hidden") return [{ name: "Resume", enabled: true, execution: { mode: "agent", targetThreadId: "thr_sleep" } }];
+    }
+    return fallback(call);
+  };
+  world.getThread = (id) => bbThread(id, { archivedAt: id === "thr_archive" ? now - 48 * HOUR : null,
+    projectId: id === "thr_archive" ? "proj_archive" : "proj_hidden", updatedAt: now - 48 * HOUR });
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    assert.deepEqual(projects.sort(), ["proj_hidden", "proj_npi"]);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress[0].gate, "Resume");
+  } finally { await harness.dispose(); }
+});
+
+test("read 3: partial upload coverage suppresses a quiet task and retries after the cache expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const world = quietWorld();
+  const fallback = world.pluginRpc;
+  let failed = true;
+  world.pluginRpc = (call) => {
+    if (failed && call.method === "listAttachments" && call.input.commentsOfTaskId) throw new Error("source unavailable");
+    return fallback(call);
+  };
+  const { harness } = await start({}, {}, world);
+  try {
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 0);
+    failed = false;
+    t.mock.timers.tick(10 * MIN);
+    await indexOnce(harness);
+    assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 1);
   } finally { await harness.dispose(); }
 });

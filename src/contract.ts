@@ -65,6 +65,7 @@ export const runSummarySchema = z.object({
    * Null while it runs, and for a merge or close, whose time BB does not report.
    */
   endedAt: z.number().nullable(),
+  observedEnding: z.object({ kind: z.enum(["ended", "abandoned"]), at: z.number() }).nullish(),
   threadCount: z.number(),
   /** The column of the latest turn. */
   stage: columnSchema.nullable(),
@@ -115,6 +116,7 @@ export const watchedTaskSchema = z.object({
       /** Working now, or waiting on a question. */
       live: z.boolean(),
       archived: z.boolean(),
+      deleted: z.boolean().optional(),
       /** Its last sign of life, as for a run's `lastEventAt`. */
       movedAt: z.number(),
     }),

@@ -164,11 +164,12 @@ export function movesLine(moves: readonly RunMove[], now: number): string {
 /** "Quiet for 3d 2h · 2 threads idle, 1 archived", or "· No thread attached". */
 export function stalledTaskLine(task: WatchedTask, now: number): string {
   const archived = task.threads.filter((thread) => thread.archived).length;
-  const idle = task.threads.length - archived;
+  const deleted = task.threads.filter((thread) => thread.deleted).length;
+  const idle = task.threads.length - archived - deleted;
   const threads =
     task.threads.length === 0
       ? "No thread attached"
-      : [idle === 0 ? null : `${plural(idle, "thread")} idle`, archived === 0 ? null : `${archived} archived`].filter(Boolean).join(", ");
+      : [idle === 0 ? null : `${plural(idle, "thread")} idle`, archived === 0 ? null : `${archived} archived`, deleted === 0 ? null : `${deleted} deleted`].filter(Boolean).join(", ");
   return `Quiet for ${duration(now - taskMovedAt(task))} · ${threads}`;
 }
 

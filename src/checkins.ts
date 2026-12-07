@@ -148,9 +148,9 @@ export function runMoves(run: RunSummary, now: number): RunMove[] {
       moves.push({ kind: pr.state, at: pr.updatedAt, exact: false });
     }
   }
-  if ((run.outcome === "ended" || run.outcome === "abandoned") && run.endedAt !== null && within(run.endedAt, now)) {
-    moves.push({ kind: run.outcome, at: run.endedAt, exact: true });
-  }
+  const current = (run.outcome === "ended" || run.outcome === "abandoned") && run.endedAt !== null ? { kind: run.outcome, at: run.endedAt } : null;
+  const ending = run.observedEnding && run.observedEnding.at > (current?.at ?? 0) ? run.observedEnding : current;
+  if (ending && within(ending.at, now)) moves.push({ ...ending, exact: true });
   return moves;
 }
 
