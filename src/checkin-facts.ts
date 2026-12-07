@@ -8,8 +8,12 @@ import type { CheckIns, Decision, RunSummary, StatusMove, WatchedTask } from "./
 import { isWorking } from "./runs";
 import { runOfThread, threadMovedAt, type Index } from "./view";
 
+/** Metadata for an attached thread outside the Runs list, from a direct BB read. */
+export type AttachmentState = { live: boolean; archived: boolean; deleted: boolean; movedAt: number; projectId: string | null };
+
 /** What the service read from BB Tasks and Automations, before it meets the index. */
 export type TaskFacts = {
+  missingThreads?: ReadonlyMap<string, AttachmentState>;
   decisions: readonly {
     key: string;
     title: string;
@@ -102,27 +106,34 @@ export function buildCheckIns(index: Index, runs: readonly RunSummary[], facts: 
     runRootId: (task.asker === null ? null : runOfThread(index, task.asker)) ?? runOfKey(task.parentKey) ?? runOfKey(task.key),
   }));
 
-  const inProgress: WatchedTask[] = facts.inProgress.map((task) => {
-    const threads = task.threads.map((attached) => {
+  const inProgress: WatchedTask[] = facts.inProgress.flatMap((task) => {
+    const threads: WatchedTask["threads"] = [];
+    for (const attached of task.threads) {
       const thread = index.byId.get(attached.threadId);
-      // Every unarchived thread is indexed, so one the index lacks was archived
-      // long ago or deleted; BB Tasks' row says when it last changed.
-      if (thread === undefined) return { threadId: attached.threadId, title: attached.title, live: false, archived: true, movedAt: attached.updatedAt };
-      return {
-        threadId: thread.id,
-        title: thread.title,
-        live: thread.archivedAt === null && (isWorking(thread) || thread.hasPendingInteraction),
-        archived: thread.archivedAt !== null,
-        movedAt: Math.max(attached.updatedAt, threadMovedAt(index, thread)),
-      };
-    });
+      if (thread === undefined) {
+        const resolved = facts.missingThreads?.get(attached.threadId);
+        if (!resolved) return [];
+        threads.push({
+          threadId: attached.threadId, title: attached.title, live: resolved.live, archived: resolved.archived,
+          ...(resolved.deleted ? { deleted: true } : {}), movedAt: Math.max(resolved.movedAt, attached.updatedAt),
+        });
+      } else {
+        threads.push({
+          threadId: thread.id,
+          title: thread.title,
+          live: thread.archivedAt === null && (isWorking(thread) || thread.hasPendingInteraction),
+          archived: thread.archivedAt !== null,
+          movedAt: Math.max(attached.updatedAt, threadMovedAt(index, thread)),
+        });
+      }
+    }
     const newest = [...threads].sort((left, right) => right.movedAt - left.movedAt).map((thread) => runOfThread(index, thread.threadId)).find((id) => id !== null);
     return {
       key: task.key,
       title: task.title,
       updatedAt: task.updatedAt,
       threads,
-      gate: gateFor(new Set(threads.map((thread) => thread.threadId)), facts.gates),
+      gate: gateFor(new Set(threads.filter((thread) => !thread.archived && !thread.deleted).map((thread) => thread.threadId)), facts.gates),
       runRootId: newest ?? runOfKey(task.key),
     };
   });

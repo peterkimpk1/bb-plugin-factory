@@ -27,6 +27,7 @@ export type Snapshot = {
   blockedNotes: ReadonlyMap<string, BlockedNote>;
   /** Environment id → its pull request, when the PR status plugin knows one. */
   prs: ReadonlyMap<string, PrRef>;
+  observedEndings?: ReadonlyMap<string, NonNullable<RunSummary["observedEnding"]>>;
   recentTerminalPrs?: ReadonlyMap<string, readonly PrRef[]>;
   /** Task key → its label names, lowercased, for the column function. */
   taskLabels: ReadonlyMap<string, readonly string[]>;
@@ -265,12 +266,17 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     return end == null ? latest : Math.max(latest ?? end, end);
   }, null);
   const endedAt = outcome === "ended" ? lastEnd : outcome === "abandoned" ? lastEventAt + ABANDONED_AFTER_MS : null;
-  const observed = new Map(prs.map((entry) => [entry.url, entry]));
+  const observed = new Map<string, PrRef>();
   if (!index.standing.has(rootId)) {
     for (const thread of members) {
-      for (const past of index.snapshot.recentTerminalPrs?.get(thread.environmentId ?? "") ?? []) {
-        if (!observed.has(past.url)) observed.set(past.url, past);
-      }
+      const id = thread.environmentId;
+      if (id === null) continue;
+      const records = index.snapshot.recentTerminalPrs?.get(id) ?? [];
+      for (const past of records) observed.set(JSON.stringify([past.url, past.state, past.updatedAt]), past);
+    }
+    // Fixtures and older snapshots can supply current PRs without an observation history.
+    if (!index.snapshot.recentTerminalPrs) {
+      for (const pr of prs) if (pr.state === "merged" || pr.state === "closed") observed.set(pr.url, pr);
     }
   }
   return {
@@ -289,7 +295,8 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     since: since[status],
     failedAt: failure?.at ?? null,
     endedAt,
-    terminalPrs: [...observed.values()].filter((entry) => entry.state === "merged" || entry.state === "closed"),
+    terminalPrs: [...observed.values()],
+    observedEnding: index.snapshot.observedEndings?.get(rootId) ?? null,
     threadCount: members.length,
     stage,
     pr,

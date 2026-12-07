@@ -96,7 +96,7 @@ test("Stalled: a gate counts for the thread it wakes, never for the task or thre
 });
 
 test("Stalled: a task that is only a gate's condition stays eligible; the task whose thread the gate wakes is gated", () => {
-  const index = buildIndex(snapshot({ threads: [] }));
+  const index = buildIndex(snapshot({ threads: [thread("thr_waiter"), thread("thr_builder")] }));
   const lead = (threadId) => ({ threadId, title: threadId, liveStatus: "idle", updatedAt: NOW - 3 * DAY_MS });
   const joined = buildCheckIns(index, [], {
     decisions: [],
@@ -327,6 +327,7 @@ test("the service joins a task's threads to the index: live, idle or archived, a
     decisions: [],
     statusMoves: [],
     gates: [],
+    missingThreads: new Map([["thr_gone", { live: false, archived: true, deleted: false, movedAt: 0, projectId: null }]]),
     inProgress: [{ key: "NM-1", title: "One", updatedAt: NOW - 9 * DAY_MS, threads: ["thr_idle", "thr_arch", "thr_ask", "thr_work", "thr_quiet", "thr_gone"].map(lead) }],
   });
   const threads = new Map(joined.inProgress[0].threads.map((entry) => [entry.threadId, entry]));
@@ -335,7 +336,7 @@ test("the service joins a task's threads to the index: live, idle or archived, a
   assert.equal(threads.get("thr_ask").live, true, "waiting on a question");
   assert.deepEqual([threads.get("thr_work").live, threads.get("thr_work").movedAt], [true, NOW]);
   assert.deepEqual([threads.get("thr_quiet").live, threads.get("thr_quiet").movedAt], [true, NOW - 1.5 * DAY_MS]);
-  assert.deepEqual(threads.get("thr_gone"), { threadId: "thr_gone", title: "thr_gone", live: false, archived: true, movedAt: NOW - 9 * DAY_MS }, "not indexed: archived, as of its row in Tasks");
+  assert.deepEqual(threads.get("thr_gone"), { threadId: "thr_gone", title: "thr_gone", live: false, archived: true, movedAt: NOW - 9 * DAY_MS }, "direct lookup confirmed the archive");
   assert.equal(joined.gatesKnown, true);
   assert.equal(buildCheckIns(index, runs, { decisions: [], statusMoves: [], gates: null, inProgress: [] }).gatesKnown, false, "gates unread");
 });

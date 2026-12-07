@@ -357,6 +357,10 @@ function dayFromNow(days: number): string {
 }
 const attachedTo = (threadId: string, minutesAgo: number) => ({ threadId, title: index.byId.get(threadId)?.title ?? "Archived thread", liveStatus: "idle", updatedAt: ago(minutesAgo) });
 const taskFacts: TaskFacts = {
+  missingThreads: new Map([
+    ["thr_z3331gone0", { live: false, archived: true, deleted: false, movedAt: ago(60 * 50), projectId: "proj_npi" }],
+    ["thr_z3344wait0", { live: false, archived: false, deleted: false, movedAt: ago(60 * 40), projectId: "proj_npi" }],
+  ]),
   decisions: [
     { key: "NM-3456", title: "Publish Factory views: public fork or private repo?", labels: ["decision"], dueDate: dayFromNow(4), createdAt: ago(96), parentKey: "NM-3430", asker: B },
     { key: "NM-3461", title: "Approve the Okta admin request for the sandbox tenant", labels: ["approval"], dueDate: dayFromNow(-1), createdAt: ago(60 * 19), parentKey: "NM-3377", asker: null },
