@@ -9,7 +9,8 @@
 import metricsFixture from "../src/fixtures/metrics-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
-import type { CheckIns, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import type { CheckIns, ContributorsView, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import { buildContributors, type DiscordThreadIn, type GithubFacts } from "../src/contributors";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import { EVENT_WINDOW, conversationPage, type StoredReply } from "../src/messages";
 import type { SlimEvent, ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
@@ -345,6 +346,8 @@ const index = buildIndex({
   taskLabels: new Map(),
   // O's newest event, read because its turn has run more than a day with nothing indexed since.
   latestEvents: new Map([[O, ago(60 * 27)]]),
+  // P began as Avery's Discord message: the Discord plugin's starts.authors names them.
+  requesters: new Map([[P, { name: "Avery Lane", githubLogin: "avery-lane" }]]),
 });
 const runs = listRuns(index);
 
@@ -422,6 +425,93 @@ export function demoRunDetail(rootId: string, view: PageView & { before: number 
   return { ...detail, conversation };
 }
 export const FEATURED_RUN = A;
+
+// ---------- Contributors ----------
+// GitHub's search results and the Discord plugin's reply threads as the
+// background reads store them, joined by the plugin's own buildContributors.
+
+const pr = (repo: string, number: number, title: string, author: string, state: GithubFacts["prs"][number]["state"], updated: number, extra: Partial<GithubFacts["prs"][number]> = {}) => ({
+  repo,
+  number,
+  title,
+  url: `https://github.com/${repo}/pull/${number}`,
+  state,
+  review: "review_required" as const,
+  checks: "passing" as const,
+  author,
+  createdAt: ago(updated + 60 * 20),
+  updatedAt: ago(updated),
+  ...extra,
+});
+const issue = (repo: string, number: number, title: string, author: string, state: "open" | "closed", updated: number) => ({
+  repo,
+  number,
+  title,
+  url: `https://github.com/${repo}/issues/${number}`,
+  state,
+  author,
+  createdAt: ago(updated + 60 * 30),
+  updatedAt: ago(updated),
+});
+const NPI = "example/npi-manager";
+const FACTORY = "example/bb-plugin-factory";
+const github: GithubFacts = {
+  state: "ok",
+  readAt: ago(4),
+  reason: null,
+  repos: [NPI, FACTORY],
+  windowDays: 30,
+  truncated: [],
+  viewer: "peter-demo",
+  prs: [
+    pr(NPI, 2874, "Show supplier lead times on the order form", "avery-lane", "open", 35),
+    pr(NPI, 2868, "Round invoice totals to the cent", "avery-lane", "draft", 60 * 3, { checks: "pending" }),
+    pr(NPI, 2852, "Fix the vendor search debounce", "avery-lane", "merged", 60 * 26),
+    pr(NPI, 2861, "Order history CSV export", "jordan-reyes", "open", 121, { review: "approved" }),
+    pr(NPI, 2870, "Retry failed webhook deliveries", "jordan-reyes", "open", 60 * 5, { checks: "failing" }),
+    pr(FACTORY, 31, "Add a dark mode toggle to the dashboard", "jordan-reyes", "open", 60 * 8),
+    pr(NPI, 2848, "Bump the PDF library", "jordan-reyes", "closed", 60 * 24 * 3, { checks: "none" }),
+    ...[2840, 2841, 2842, 2843, 2844, 2845].map((number, offset) => pr(NPI, number, `Supplier portal slice ${offset + 1}`, "sam-okafor", "open", 60 * (30 + offset * 7), { checks: offset === 2 ? "failing" : "passing", review: offset === 0 ? "changes_requested" : "review_required" })),
+    pr(NPI, 2880, "Tidy the onboarding copy", "peter-demo", "open", 20),
+  ],
+  issues: [
+    issue(NPI, 2877, "Lead times show in days, suppliers quote weeks", "avery-lane", "open", 60 * 2),
+    issue(NPI, 2860, "Webhook retries can double-post", "jordan-reyes", "closed", 60 * 24 * 2),
+    issue(FACTORY, 29, "Dashboard is hard to read at night", "morgan-diaz", "open", 60 * 30),
+  ],
+};
+const discordThread = (threadId: string, authorId: string, authorName: string | null, githubLogin: string | null, request: string, state: DiscordThreadIn["state"], at: number, extra: Partial<DiscordThreadIn> = {}): DiscordThreadIn => ({
+  threadId,
+  guildId: "900000000000000001",
+  channelId: "900000000000000002",
+  authorId,
+  authorName,
+  githubLogin,
+  request,
+  state,
+  openQuestion: null,
+  runThreadId: null,
+  taskKey: null,
+  createdAt: ago(at),
+  ...extra,
+});
+const discordThreads: DiscordThreadIn[] = [
+  discordThread("910000000000000001", "100000000000001111", "Avery Lane", "avery-lane", "Can invoice totals round to the cent? Finance keeps finding 0.001 drift", "started", 60 * 7 + 5, { runThreadId: P, taskKey: "NM-3366" }),
+  discordThread("910000000000000002", "100000000000001111", "Avery Lane", "avery-lane", "Supplier lead times on the order form", "asked", 60 * 2, { openQuestion: "Pick one: a new feature, a fix to the order form, a question" }),
+  discordThread("910000000000000003", "100000000000002222", "Jordan Reyes", "jordan-reyes", "Why do webhook retries double-post?", "replied", 60 * 30),
+  discordThread("910000000000000004", "100000000000004321", null, null, "is there a way to export the vendor list as excel", "replied", 60 * 9),
+  discordThread("910000000000000005", "100000000000005555", "Riley Chen", null, "the login page says 'Sign on' but the button says 'Log in'", "refused", 60 * 50),
+];
+export function demoContributors(state: "ok" | "github-down" | "discord-down" = "ok"): ContributorsView {
+  return buildContributors({
+    now: NOW,
+    github: state === "github-down" ? { ...github, state: "unavailable", reason: "gh exited with 1: gh: not logged in to any hosts", prs: [], issues: [], viewer: null } : github,
+    discord: state === "discord-down" ? { state: "unavailable", readAt: null, reason: "The Discord plugin is not running" } : { state: "ok", readAt: ago(2), reason: null, threads: discordThreads },
+    runs,
+    rootOf: index.membership.rootOf,
+    openPrLimit: 5,
+  });
+}
 
 // ---------- the dashboard ----------
 

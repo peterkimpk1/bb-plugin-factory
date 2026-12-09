@@ -1,6 +1,7 @@
-// The panel's frame: Runs and Dashboard tabs over the page the sub-path names.
+// The panel's frame: Runs, Contributors and Dashboard tabs over the page the sub-path names.
 // BB and the demo both render this, each with its own FactoryHost.
 import { cn } from "@/lib/utils";
+import { ContributorsPage, PersonPage } from "./contributors-page";
 import { DashboardPage } from "./dashboard-page";
 import { parseRoute, runsRoute, useHost, type Route } from "./host";
 import { RunPage } from "./run-page";
@@ -9,14 +10,15 @@ import { RunsPage } from "./runs-page";
 export function FactoryPage({ subPath }: { subPath: string }) {
   const host = useHost();
   const route = parseRoute(subPath);
-  const section = route.page === "dashboard" ? "dashboard" : "runs";
+  const section = route.page === "dashboard" ? "dashboard" : route.page === "contributors" ? "contributors" : "runs";
   const links: { value: typeof section; label: string; to: Route }[] = [
     { value: "runs", label: "Runs", to: route.page === "runs" ? route : runsRoute() },
+    { value: "contributors", label: "Contributors", to: { page: "contributors", personId: null } },
     { value: "dashboard", label: "Dashboard", to: { page: "dashboard", projectId: route.page === "dashboard" ? route.projectId : null } },
   ];
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <nav className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-4" aria-label="Factory">
+      <nav className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-4 [scrollbar-width:none]" aria-label="Factory">
         <span className="mr-3 text-sm font-medium">Factory</span>
         {links.map((link) => (
           <button
@@ -25,14 +27,14 @@ export function FactoryPage({ subPath }: { subPath: string }) {
             aria-current={section === link.value ? "page" : undefined}
             onClick={() => host.go(link.to)}
             className={cn(
-              "h-7 cursor-pointer rounded-md px-2.5 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "h-7 shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2.5 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               section === link.value ? "bg-state-active text-foreground" : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
             )}
           >
             {link.label}
           </button>
         ))}
-        <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">Reads everything; sends only what you type in a message box</span>
+        <span className="ml-auto hidden whitespace-nowrap text-xs text-muted-foreground lg:inline">Reads everything; sends only what you type in a message box</span>
       </nav>
       {route.page === "run" ? (
         <div className="min-h-0 flex-1">
@@ -40,7 +42,15 @@ export function FactoryPage({ subPath }: { subPath: string }) {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-6xl px-4 py-4">{route.page === "dashboard" ? <DashboardPage projectId={route.projectId} /> : <RunsPage view={route.page === "runs" ? route.view : "all"} />}</div>
+          <div className="mx-auto w-full max-w-6xl px-4 py-4">
+            {route.page === "dashboard" ? (
+              <DashboardPage projectId={route.projectId} />
+            ) : route.page === "contributors" ? (
+              route.personId === null ? <ContributorsPage /> : <PersonPage key={route.personId} personId={route.personId} />
+            ) : (
+              <RunsPage view={route.page === "runs" ? route.view : "all"} />
+            )}
+          </div>
         </div>
       )}
     </div>

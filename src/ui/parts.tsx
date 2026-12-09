@@ -234,3 +234,36 @@ export function UnavailableNote({ names }: { names: readonly string[] }) {
     </div>
   );
 }
+
+/**
+ * A per-item notice: a small badge whose popover says what it means and what
+ * to do. `warn` tints it amber for something that wants attention.
+ */
+export function NoticeBadge({ icon, label, warn = false, children }: { icon: IconName; label: string; warn?: boolean; children: ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        className={cn(
+          "relative z-10 inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          warn ? "border-amber-500/50 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-200" : "border-border text-muted-foreground hover:bg-state-hover hover:text-foreground",
+        )}
+      >
+        <Icon name={icon} className="size-3" aria-hidden />
+        {label}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 space-y-1.5 p-3 text-xs text-muted-foreground">
+        {children}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A source that did not answer, said once over the page it affects. */
+export function SourceBanner({ children }: { children: ReactNode }) {
+  return (
+    <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+      <Icon name="CloudOff" className="mt-px size-3.5 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </div>
+  );
+}

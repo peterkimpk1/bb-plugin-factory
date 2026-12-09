@@ -38,6 +38,8 @@ const PLUGIN_READS = new Set([
   "tasks.listComments",
   "tasks.listTaskThreads",
   "automations.automations_list",
+  "discord-notifications.contributors.threads",
+  "discord-notifications.starts.authors",
 ]);
 
 function bbThread(id, overrides = {}) {
@@ -178,6 +180,7 @@ async function start(
   world = { threads: THREADS, events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)) },
 ) {
   const hostCalls = [];
+  const githubCalls = [];
   const fake = createFakePluginHost({
     pluginId: "factory-views",
     settings,
@@ -203,12 +206,16 @@ async function start(
       },
     },
     experimental_callHostRpc: async (call) => {
+      if (call.method === "github_search") {
+        githubCalls.push(call);
+        return world.github?.(call) ?? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 40, timedOut: false };
+      }
       hostCalls.push(call);
       return { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
     },
   });
   await createFactoryPlugin({ ...FAST, ...tuning })(fake.bb);
-  return { ...fake, hostCalls };
+  return { ...fake, hostCalls, githubCalls };
 }
 
 /** Polls `probe` until it returns something other than null or undefined. */
@@ -234,7 +241,7 @@ async function indexOnce(harness) {
   await done;
 }
 
-function assertReadOnly(harness, hostCalls) {
+function assertReadOnly(harness, hostCalls, githubCalls = []) {
   for (const call of harness.sdk.calls) {
     assert.ok(SDK_READS.has(call.path), `wrote through bb.sdk.${call.path}`);
     if (call.path === "plugins.callRpc") {
@@ -244,6 +251,7 @@ function assertReadOnly(harness, hostCalls) {
   }
   assert.equal(harness.pendingInteractions.length, 0, "asked a question");
   for (const call of hostCalls) assert.equal(call.method, "run_command");
+  for (const call of githubCalls) assert.equal(call.method, "github_search");
 }
 
 test("an index pass groups threads into runs and explains where each stands", async () => {
@@ -1436,4 +1444,137 @@ test("read 3: partial upload coverage suppresses a quiet task and retries after 
     await indexOnce(harness);
     assert.equal((await harness.callRpc("runs_list", null)).checkIns.inProgress.length, 1);
   } finally { await harness.dispose(); }
+});
+
+// ---------- Contributors (NM-3477) ----------
+
+const GH_NOW = new Date(now).toISOString();
+function githubReply(repo, prs, issues = []) {
+  return JSON.stringify({ data: { viewer: { login: "Owner-Me" }, prs: { issueCount: prs.length, nodes: prs }, issues: { issueCount: issues.length, nodes: issues } } });
+}
+const ghPrNode = (number, login, overrides = {}) => ({
+  number, title: `PR ${number}`, url: `https://github.com/example/factory/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null,
+  createdAt: GH_NOW, updatedAt: GH_NOW, author: { login }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, ...overrides,
+});
+const DISCORD_THREADS = [
+  { threadId: "700000000000000001", guildId: "900000000000000001", channelId: "800000000000000001", authorId: "100000000000001001", authorName: "Avery Lane", githubLogin: "avery-lane", request: "Add CSV export", state: "started", openQuestion: null, runThreadId: "thr_root000001", taskKey: null, createdAt: now - 30 * MIN },
+  { threadId: "700000000000000002", guildId: null, channelId: "800000000000000001", authorId: "100000000000004321", authorName: null, githubLogin: null, request: "The export button is grey", state: "asked", openQuestion: "Pick one: bug-fix, question", runThreadId: null, taskKey: null, createdAt: now - 70 * MIN },
+];
+const discordThreadFor = (githubLogin) => ({ ...DISCORD_THREADS[0], threadId: `7000000000000${githubLogin.length}${githubLogin.charCodeAt(0)}`, githubLogin, runThreadId: null });
+function discordRpc(overrides = {}) {
+  return (input) => {
+    const key = `${input.pluginId}.${input.method}`;
+    if (key === "discord-notifications.contributors.threads") return overrides.threads ?? { available: true, threads: DISCORD_THREADS };
+    if (key === "discord-notifications.starts.authors") {
+      if (overrides.authors) return overrides.authors;
+      return Object.fromEntries(input.input.runThreadIds.filter((id) => id === "thr_root000001").map((id) => [id, { authorId: "100000000000001001", authorName: "Avery Lane", githubLogin: "avery-lane" }]));
+    }
+    return pluginRpc(input);
+  };
+}
+const worldWith = (extra) => ({
+  threads: THREADS,
+  events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)),
+  ...extra,
+});
+
+test("the background pass reads GitHub through the host's gh, and the Contributors handler only reads what it stored", async () => {
+  const world = worldWith({
+    pluginRpc: discordRpc(),
+    github: (call) => ({ code: 0, stdout: githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(42, "Owner-Me")]), stderr: "", durationMs: 300, timedOut: false }),
+  });
+  const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, world);
+  await indexOnce(harness);
+  assert.equal(githubCalls.length, 1);
+  assert.equal(githubCalls[0].input.repo, "example/factory");
+  assert.match(githubCalls[0].input.since, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(githubCalls[0].hostId, "host_mbp");
+
+  const view = await harness.callRpc("contributors_list", null);
+  assert.equal(githubCalls.length, 1, "the handler made no GitHub call");
+  assert.equal(view.github.state, "ok");
+  assert.deepEqual(view.github.repos, ["example/factory"]);
+  assert.equal(view.github.windowDays, 30);
+  assert.equal(view.openPrLimit, 5);
+  assert.equal(view.discord.state, "ok");
+  const ids = view.people.map((person) => person.id).sort();
+  assert.deepEqual(ids, ["avery-lane", "discord:100000000000004321"], "the owner (gh's viewer) is left out");
+  const avery = view.people.find((person) => person.id === "avery-lane");
+  assert.equal(avery.name, "Avery Lane");
+  assert.deepEqual(avery.prs.map((entry) => [entry.number, entry.run?.rootId ?? null]), [[41, "thr_root000001"]]);
+  assert.equal(avery.threads[0].run.rootId, "thr_root000001");
+  assert.equal(view.people.find((person) => person.githubLogin === null).name, "Discord user 4321");
+
+  const { runs } = await harness.callRpc("runs_list", null);
+  const root = runs.find((run) => run.rootId === "thr_root000001");
+  assert.deepEqual(root.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" });
+  assertReadOnly(harness, hostCalls, githubCalls);
+});
+
+test("a failed gh read shows GitHub as unavailable with its reason, never as no activity", async () => {
+  const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc() }));
+  await indexOnce(harness);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.equal(view.github.state, "unavailable");
+  assert.match(view.github.reason, /not logged in/);
+  const avery = view.people.find((person) => person.id === "avery-lane");
+  assert.equal(avery.openPrs, null);
+  const { sources } = await harness.callRpc("runs_list", null);
+  assert.deepEqual(sources.unavailable, [], "the Runs page's sources are unchanged");
+  assertReadOnly(harness, hostCalls, githubCalls);
+});
+
+test("a failed gh read keeps the owner's login from the last good one, so the owner stays off Contributors", async () => {
+  let fail = false;
+  const world = worldWith({
+    pluginRpc: discordRpc({ threads: { available: true, threads: [discordThreadFor("owner-me"), discordThreadFor("avery-lane")] } }),
+    github: (call) => (fail ? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 1, timedOut: false } : { code: 0, stdout: githubReply(call.input.repo, []), stderr: "", durationMs: 1, timedOut: false }),
+  });
+  const { harness } = await start({ githubRepos: "example/factory" }, {}, world);
+  await indexOnce(harness);
+  fail = true;
+  // A changed window reads GitHub again at once.
+  await harness.setSettings({ githubRepos: "example/factory", githubWindowDays: 14 });
+  await indexOnce(harness);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.equal(view.github.state, "unavailable");
+  assert.deepEqual(view.people.map((person) => person.id), ["avery-lane"]);
+});
+
+test("with no repositories set, GitHub is read for the repositories the runs' pull requests live in", async () => {
+  const world = worldWith({ github: (call) => ({ code: 0, stdout: githubReply(call.input.repo, []), stderr: "", durationMs: 1, timedOut: false }) });
+  const { harness, githubCalls } = await start({}, {}, world);
+  await indexOnce(harness);
+  assert.deepEqual(githubCalls.map((call) => call.input.repo), ["example/factory"]);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.deepEqual(view.github.repos, ["example/factory"]);
+});
+
+test("the Discord plugin answering available: false, failing or not running reads as unavailable, never as empty", async () => {
+  const off = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc({ threads: { available: false, reason: "The bot is off" }, authors: { available: false, reason: "The bot is off" } }) }));
+  await indexOnce(off.harness);
+  const offView = await off.harness.callRpc("contributors_list", null);
+  assert.equal(offView.discord.state, "unavailable");
+  assert.equal(offView.discord.reason, "The bot is off");
+
+  const missing = await start({ githubRepos: "example/factory" }, {}, worldWith({ plugins: [{ id: "bb--github-pr-status", status: "running" }] }));
+  await indexOnce(missing.harness);
+  const missingView = await missing.harness.callRpc("contributors_list", null);
+  assert.equal(missingView.discord.state, "unavailable");
+  assert.match(missingView.discord.reason, /not running/);
+  assert.ok(!missing.harness.sdk.callsTo("plugins.callRpc").some(([input]) => input.pluginId === "discord-notifications"));
+
+  const broken = await start({ githubRepos: "example/factory" }, {}, worldWith({}));
+  await indexOnce(broken.harness);
+  const brokenView = await broken.harness.callRpc("contributors_list", null);
+  assert.equal(brokenView.discord.state, "unavailable");
+});
+
+test("the run summary carries the root thread's branch", async () => {
+  const threads = THREADS.map((entry) => (entry.id === "thr_root000001" ? { ...entry, environmentBranchName: "feat/NM-3430-views" } : entry));
+  const { harness } = await start({}, {}, worldWith({ threads }));
+  await indexOnce(harness);
+  const { runs } = await harness.callRpc("runs_list", null);
+  assert.equal(runs.find((run) => run.rootId === "thr_root000001").branch, "feat/NM-3430-views");
+  assert.equal(runs.find((run) => run.rootId === "thr_failed0001").branch, null);
 });

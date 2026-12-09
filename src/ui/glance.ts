@@ -57,10 +57,38 @@ export const ANY_SCOPE: RunScope = { person: null, machine: null };
 
 /**
  * Who a run is from: whoever started it, and for a work item whoever started
- * its coordinator, since the coordinator thread started the item.
+ * its coordinator, since the coordinator thread started the item. A run
+ * started from Discord is the person whose message started it.
  */
-export function personOf(run: RunSummary, coordinators: ReadonlyMap<string, RunSummary>): string {
-  return (coordinators.get(run.partOf?.rootId ?? "") ?? run).starter.label;
+export function personOf(run: Pick<RunSummary, "partOf" | "starter" | "requestedBy">, coordinators: ReadonlyMap<string, Pick<RunSummary, "starter" | "requestedBy">>): string {
+  const from = coordinators.get(run.partOf?.rootId ?? "") ?? run;
+  return from.requestedBy?.name ?? from.starter.label;
+}
+
+/** Who started a run, as a run's line names them: "you", "Avery Lane from Discord", "Docs desk". */
+export function starterName(run: Pick<RunSummary, "starter" | "requestedBy">): string {
+  if (run.requestedBy !== null && run.requestedBy !== undefined) return `${run.requestedBy.name} from Discord`;
+  return run.starter.kind === "you" ? "you" : run.starter.label;
+}
+
+const OUTCOME_WORD: Record<string, string> = { merged: "Merged", closed: "Closed", abandoned: "Abandoned" };
+
+/**
+ * A run row's one line (NM-3477): its state, how long, and who started it.
+ * The reason a run stands where it does is in the row's tooltip and the run
+ * page's Why, never here.
+ */
+export function slimLine(
+  run: Pick<RunSummary, "status" | "since" | "startedAt" | "starter" | "requestedBy" | "outcome"> & Partial<Pick<RunSummary, "endedAt" | "lastEventAt">>,
+  now: number,
+): string {
+  let state: string;
+  if (run.status === "waiting") state = run.since === null ? "Waiting on you" : `Waiting on you for ${duration(Math.max(0, now - run.since))}`;
+  else if (run.status === "running") state = `Running, started ${ago(run.startedAt, now)}`;
+  else if (run.status === "blocked") state = run.since === null ? "Blocked" : `Blocked for ${duration(Math.max(0, now - run.since))}`;
+  else if (run.status === "failed") state = run.since === null ? "Failed" : `Failed ${ago(run.since, now)}`;
+  else state = `${OUTCOME_WORD[run.outcome ?? ""] ?? "Complete"} ${ago(run.endedAt ?? run.since ?? run.lastEventAt ?? run.startedAt, now)}`;
+  return `${state} · by ${starterName(run)}`;
 }
 
 export function machineOf(run: Pick<RunSummary, "hostLabel">): string {

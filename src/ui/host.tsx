@@ -2,7 +2,7 @@
 // plugin RPC, realtime signals, navigation and BB's thread send. The demo
 // supplies the same from a synthetic fixture, so it renders these same pages.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { CheckIns, DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
+import type { CheckIns, ContributorsView, DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
 import type { SendMessage } from "./composer";
 import { failRead, openRead, settleRead, type ReadState } from "./reads";
 import type { Route } from "./routes";
@@ -17,6 +17,8 @@ export type FactoryHost = {
    * the latest rows, or those before `before`.
    */
   runDetail(rootId: string, view: { until: number | null; threadId: string | null; before: number | null }): Promise<RunDetail | null>;
+  /** Contributors: people with their Discord requests, issues and pull requests, as the background reads left them. */
+  contributorsList(): Promise<ContributorsView>;
   dashboardGet(projectId: string | null): Promise<DashboardView>;
   dashboardRefresh(projectId: string): Promise<DashboardView>;
   /** Calls `handler` whenever the index or a command result changes. */

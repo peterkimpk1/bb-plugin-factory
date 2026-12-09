@@ -9,7 +9,7 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { latestBlockedNote } = await import("../src/blocked.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, summarize } = await import("../src/view.ts");
-const { ANY_SCOPE, coordinatorLine, listOrder, scopeOptions, scopeRuns, seatLine, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
+const { ANY_SCOPE, coordinatorLine, listOrder, scopeOptions, scopeRuns, seatLine, slimLine, starterName, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
 
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -176,4 +176,35 @@ test("the list filters by who started the work and the machine it runs on", () =
     { value: "MacBook Pro", count: 1 },
     { value: "Unknown machine", count: 1 },
   ]);
+});
+
+// NM-3477: a run row is its status, its title and one line: state, time and who started it.
+test("the slim row's line says the state, how long and who started it, and nothing else", () => {
+  const base = { status: "running", statusReason: "Now in Build", since: null, startedAt: T0, starter: { kind: "you", label: "You" }, requestedBy: null, outcome: null, pr: null };
+  const now = T0 + 40 * MIN;
+  assert.equal(slimLine(base, now), "Running, started 40 min ago · by you");
+  assert.equal(slimLine({ ...base, status: "waiting", statusReason: "A question in Build", since: T0 + 28 * MIN }, now), "Waiting on you for 12m · by you");
+  assert.equal(slimLine({ ...base, status: "blocked", since: now - 2 * DAY - 4 * HOUR, starter: { kind: "desk", label: "Docs desk" } }, now), "Blocked for 2d 4h · by Docs desk");
+  assert.equal(slimLine({ ...base, status: "failed", since: now - 2 * HOUR, starter: { kind: "automation", label: "Automation" } }, now), "Failed 2 h ago · by Automation");
+  assert.equal(slimLine({ ...base, status: "complete", outcome: "merged", since: null, pr: { number: 9 } }, now), "Merged 40 min ago · by you");
+  assert.equal(slimLine({ ...base, status: "complete", outcome: "ended", since: null }, now), "Complete 40 min ago · by you");
+  assert.equal(slimLine({ ...base, starter: { kind: "unknown", label: "Unknown" }, requestedBy: { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" } }, now), "Running, started 40 min ago · by Avery Lane from Discord");
+  assert.ok(!slimLine({ ...base, status: "failed", since: now - HOUR, statusReason: "Typecheck failed" }, now).includes("Typecheck"), "the reason is in the tooltip and the detail, not the line");
+});
+
+test("a run started from Discord is the requester's in the Started by filter", () => {
+  const run = { rootId: "r", partOf: null, starter: { kind: "unknown", label: "Unknown" }, requestedBy: { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" } };
+  assert.equal(personOf(run, new Map()), "Avery Lane");
+  assert.equal(starterName({ ...run, requestedBy: null, starter: { kind: "you", label: "You" } }), "you");
+});
+
+test("the run summary carries the root thread's branch and its Discord requester", () => {
+  const root = thread("thr_root", { title: "Add CSV export (NM-3477)", branch: "feat/NM-3477-csv" });
+  const index = buildIndex(snapshot({ threads: [root], requesters: new Map([["thr_root", { name: "Avery Lane", githubLogin: "avery-lane" }]]) }));
+  const run = summarize(index, "thr_root");
+  assert.equal(run.branch, "feat/NM-3477-csv");
+  assert.deepEqual(run.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" });
+  const plain = summarize(buildIndex(snapshot({ threads: [thread("thr_b")] })), "thr_b");
+  assert.equal(plain.branch, null);
+  assert.equal(plain.requestedBy, null);
 });

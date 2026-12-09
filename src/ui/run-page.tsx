@@ -10,9 +10,10 @@ import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
 import type { AgentRow, PrRef, RunDetail } from "../contract";
 import { ago, dateTime, duration, modelName, plural } from "./format";
-import { statusLine } from "./glance";
+import { seatLine, slimLine, starterName, statusLine } from "./glance";
 import { runsRoute, useHost, useLoad, useNow } from "./host";
 import { ColumnChip, EmptyState, PrChip, PrLink, Spinner, StarterTile, StatusGlyph, Tabs, UnavailableNote } from "./parts";
+import type { RunSummary } from "../contract";
 import { SummaryPane } from "./summary-pane";
 import { mergeSpans } from "../timeline";
 import { TimelineView } from "./timeline-view";
@@ -80,46 +81,22 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="space-y-1 border-b border-border px-4 py-3">
+      <header className="space-y-2 border-b border-border px-4 py-3">
         <nav className="flex items-center gap-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
           <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go(runsRoute())}>
             Runs
           </button>
           <Icon name="ChevronRight" className="size-3" aria-hidden />
-          {summary.partOf === null ? null : (
-            <>
-              <button
-                type="button"
-                className="min-w-0 max-w-64 cursor-pointer truncate hover:text-foreground hover:underline"
-                onClick={() => host.go({ page: "run", rootId: summary.partOf!.rootId, threadId: null })}
-              >
-                {summary.partOf.title}
-              </button>
-              <Icon name="ChevronRight" className="size-3 shrink-0" aria-hidden />
-            </>
-          )}
           <span className="truncate">{summary.taskKey ?? summary.rootId}</span>
         </nav>
-        <div className="flex min-w-0 items-center gap-2">
-          <StatusGlyph status={summary.status} />
+        <div className="grid grid-cols-[16px_minmax(0,1fr)] items-center gap-x-3">
+          {summary.workItems === null ? <StatusGlyph status={summary.status} /> : <Icon name="Layers" className="size-4 text-muted-foreground" aria-label="Standing coordinator" />}
           <h1 className="min-w-0 truncate text-lg font-medium">{summary.title}</h1>
-          {summary.pr === null ? null : <PrChip pr={summary.pr} onPlainClick={() => host.openUrl(summary.pr!.url)} />}
+          <p className={cn("col-start-2 truncate text-xs", summary.status === "waiting" ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>
+            {summary.workItems !== null ? `Standing coordinator · ${plural(summary.workItems, "work item")} · started by ${starterName(summary)}` : slimLine(summary, now)}
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span className={cn(summary.status === "waiting" ? "text-amber-700 dark:text-amber-300" : null)}>
-            {summary.workItems !== null
-              ? `Standing coordinator · ${plural(summary.workItems, "work item")}`
-              : (summary.status === "blocked" || summary.status === "failed") && summary.since !== null
-                ? statusLine(summary, now)
-                : [RUN_STATUS_LABELS[summary.status], statusLine(summary, now)].filter(Boolean).join(": ")}
-          </span>
-          <span aria-hidden>·</span>
-          <span className="inline-flex items-center gap-1">
-            <StarterTile starter={summary.starter} /> {summary.starter.label}, <span title={dateTime(summary.startedAt)}>{ago(summary.startedAt, now)}</span>
-          </span>
-          <span aria-hidden>·</span>
-          <span>{[summary.projectName, summary.hostLabel].filter(Boolean).join(" · ")}</span>
-        </div>
+        <RunFacts summary={summary} now={now} />
       </header>
 
       {/* Wide: conversation beside the panel. Narrow: the conversation is one more tab. */}
@@ -165,6 +142,77 @@ export function RunPage({ rootId, threadId }: { rootId: string; threadId: string
     </div>
   );
 }
+
+/**
+ * What the Runs row left out (NM-3477), under the run's title: why it stands
+ * where it does, who started it and when, its pull request with its checks,
+ * branch, task, machine, agents and models, and the coordinator it is part of.
+ */
+function RunFacts({ summary, now }: { summary: RunSummary; now: number }) {
+  const host = useHost();
+  const why = summary.workItems !== null ? null : statusLine(summary, now);
+  const where = [summary.projectName, summary.hostLabel].filter(Boolean).join(" · ");
+  const facts: { icon: IconName; label: string; value: ReactNode }[] = [
+    { icon: "CircleHelp", label: "Why", value: why ?? <span className="text-muted-foreground">{RUN_STATUS_LABELS[summary.status]}</span> },
+    {
+      icon: "User",
+      label: "Started by",
+      value: (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <StarterTile starter={summary.starter} />
+          <span className="truncate" title={`Started ${dateTime(summary.startedAt)}`}>
+            {summary.requestedBy === null ? summary.starter.label : `${summary.requestedBy.name} from Discord`}
+          </span>
+        </span>
+      ),
+    },
+    {
+      icon: "GitPullRequest",
+      label: "Pull request",
+      value:
+        summary.pr === null ? (
+          <span className="text-muted-foreground">None</span>
+        ) : (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <PrChip pr={summary.pr} onPlainClick={() => host.openUrl(summary.pr!.url)} />
+            <span>{summary.pr.inMergeQueue ? "In the merge queue" : PR_STATE_LABEL[summary.pr.state]}</span>
+            {summary.pr.checks === null || summary.pr.checks.total === 0 ? null : (
+              <span className={cn("truncate text-xs", summary.pr.checks.failed > 0 ? "text-destructive" : "text-muted-foreground")}>{checksLabel(summary.pr.checks)}</span>
+            )}
+          </span>
+        ),
+    },
+    { icon: "GitBranch", label: "Branch", value: summary.branch === null ? <span className="text-muted-foreground">None</span> : <span className="font-mono text-xs" title={summary.branch}>{summary.branch}</span> },
+    { icon: "Tag", label: "Task", value: summary.taskKey === null ? <span className="text-muted-foreground">None</span> : <span className="font-mono text-xs">{summary.taskKey}</span> },
+    { icon: "Monitor", label: "Machine", value: where === "" ? <span className="text-muted-foreground">Unknown</span> : where },
+    { icon: "Bot", label: "Agents", value: <span title={seatLine(summary)}>{`${seatLine(summary)}${summary.reviewRounds === 0 ? "" : ` · ${plural(summary.reviewRounds, "review round")}`}`}</span> },
+    {
+      icon: "Layers",
+      label: "Part of",
+      value:
+        summary.partOf === null ? (
+          <span className="text-muted-foreground">{summary.workItems === null ? "No coordinator" : "This is a standing coordinator"}</span>
+        ) : (
+          <button type="button" className="cursor-pointer truncate text-left underline-offset-4 hover:underline" onClick={() => host.go({ page: "run", rootId: summary.partOf!.rootId, threadId: null })}>
+            {summary.partOf.title}
+          </button>
+        ),
+    },
+  ];
+  return (
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3" aria-label="Run details">
+      {facts.map((fact) => (
+        <div key={fact.label} className="grid min-w-0 grid-cols-[16px_76px_minmax(0,1fr)] items-start gap-x-2 text-sm">
+          <Icon name={fact.icon} className="mt-0.5 size-4 text-muted-foreground" aria-hidden />
+          <dt className="pt-px text-xs leading-5 text-muted-foreground">{fact.label}</dt>
+          <dd className="min-w-0 truncate leading-5">{fact.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const PR_STATE_LABEL: Record<PrRef["state"], string> = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" };
 
 /** Which agent's conversation shows: a control with its list in a popover on it. */
 function AgentBar({ agents, agent, onSelect, onOpen }: { agents: AgentRow[]; agent: AgentRow; onSelect: (threadId: string) => void; onOpen: () => void }) {

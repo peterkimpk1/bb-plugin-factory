@@ -38,6 +38,8 @@ export type Snapshot = {
    * the same as a hung one.
    */
   latestEvents?: ReadonlyMap<string, number>;
+  /** Run root → whose Discord message started it, from the Discord plugin's `starts.authors`. */
+  requesters?: ReadonlyMap<string, { name: string; githubLogin: string | null }>;
 };
 
 export type Index = {
@@ -305,7 +307,14 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     outcome,
     reviewRounds,
     seats: seatsOf(index, members),
+    branch: root.branch,
+    requestedBy: requesterOf(index, rootId),
   };
+}
+
+function requesterOf(index: Index, rootId: string): RunSummary["requestedBy"] {
+  const requester = index.snapshot.requesters?.get(rootId);
+  return requester === undefined ? null : { name: requester.name, githubLogin: requester.githubLogin, via: "discord" };
 }
 
 const OUTCOME_LABELS: Record<RunOutcome, string> = { merged: "Merged", closed: "Closed without merging", failed: "Failed", abandoned: "Abandoned", ended: "Ended" };
