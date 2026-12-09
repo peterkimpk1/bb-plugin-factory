@@ -1189,8 +1189,9 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       );
     } catch (error) {
       if (signal.aborted) throw error;
+      // Until the Discord plugin ships these reads every pass fails the same way: log the first.
+      if (facts.discord.reason !== String(error).slice(0, 300)) bb.log.warn(`Discord contributors unavailable: ${String(error)}`);
       unavailable(String(error));
-      bb.log.warn(`Discord contributors unavailable: ${String(error)}`);
     }
   }
 
