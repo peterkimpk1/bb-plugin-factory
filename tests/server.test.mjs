@@ -1473,7 +1473,7 @@ async function refreshOnce(harness) {
   }
 }
 const ghPrNode = (number, login, overrides = {}) => ({
-  number, title: `PR ${number}`, url: `https://github.com/example/factory/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null,
+  __typename: "PullRequest", number, title: `PR ${number}`, url: `https://github.com/example/factory/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null,
   createdAt: GH_NOW, updatedAt: GH_NOW, author: { login }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, ...overrides,
 });
 const DISCORD_THREADS = [

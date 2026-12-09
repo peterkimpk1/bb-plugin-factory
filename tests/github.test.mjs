@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 const { GITHUB_FAILURES, GITHUB_QUERY, classifyGhFailure, githubArgs, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, searchStrings } = await import("../src/github.ts");
 
 const T = Date.parse("2026-12-09T12:00:00.000Z");
+const SINCE = "2026-11-09";
 const iso = (ms) => new Date(ms).toISOString();
 
 function pr(number, overrides = {}) {
@@ -52,7 +53,7 @@ test("the search strings name one repository, its kind and the window's first da
 });
 
 test("pull requests read their state, draft, review decision and checks; logins are lowercased", () => {
-  const parsed = parseGithubSearch("acme/web", reply(
+  const parsed = parseGithubSearch("acme/web", SINCE, reply(
     [
       pr(1),
       pr(2, { isDraft: true, commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] } }),
@@ -78,20 +79,20 @@ test("pull requests read their state, draft, review decision and checks; logins 
 });
 
 test("a deleted author (no login) is dropped, and a capped search says it was cut", () => {
-  const parsed = parseGithubSearch("acme/web", JSON.stringify({ data: { viewer: { login: "o" }, prs: { issueCount: 140, nodes: [pr(1, { author: null })] }, issues: { issueCount: 0, nodes: [] }, open: { issueCount: 0, nodes: [] } } }));
+  const parsed = parseGithubSearch("acme/web", SINCE, JSON.stringify({ data: { viewer: { login: "o" }, prs: { issueCount: 140, nodes: [pr(1, { author: null })] }, issues: { issueCount: 0, nodes: [] }, open: { issueCount: 0, nodes: [] } } }));
   assert.equal(parsed.ok, true);
   assert.equal(parsed.prs.length, 0);
   assert.equal(parsed.truncated, true);
 });
 
 test("a reply that is not the expected shape, or carries errors, is a failed read with a fixed reason; GitHub's text is detail for the log", () => {
-  assert.equal(parseGithubSearch("acme/web", "").failure, "failed");
-  assert.equal(parseGithubSearch("acme/web", "{\"metrics\": 1}").failure, "failed");
-  const errors = parseGithubSearch("acme/web", JSON.stringify({ errors: [{ message: "Could not resolve to a Repository MARKER-7f3a" }] }));
+  assert.equal(parseGithubSearch("acme/web", SINCE, "").failure, "failed");
+  assert.equal(parseGithubSearch("acme/web", SINCE, "{\"metrics\": 1}").failure, "failed");
+  const errors = parseGithubSearch("acme/web", SINCE, JSON.stringify({ errors: [{ message: "Could not resolve to a Repository MARKER-7f3a" }] }));
   assert.deepEqual([errors.ok, errors.failure], [false, "failed"]);
   assert.match(errors.detail, /MARKER-7f3a/);
   assert.ok(!("reason" in errors), "no free text a page could show");
-  const limited = parseGithubSearch("acme/web", JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user MARKER-7f3a" }] }));
+  const limited = parseGithubSearch("acme/web", SINCE, JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user MARKER-7f3a" }] }));
   assert.equal(limited.failure, "rate_limited");
 });
 
@@ -131,7 +132,7 @@ test("the read cannot write: one constant query document, no mutation, and only 
 
 test("open pull requests and issues count whatever their age: the open search adds those last updated before the window", () => {
   const old = Date.parse("2026-09-01T00:00:00.000Z");
-  const parsed = parseGithubSearch("acme/web", JSON.stringify({
+  const parsed = parseGithubSearch("acme/web", SINCE, JSON.stringify({
     data: {
       viewer: { login: "o" },
       prs: { issueCount: 1, nodes: [pr(1)] },
@@ -144,7 +145,7 @@ test("open pull requests and issues count whatever their age: the open search ad
 });
 
 test("a merged or closed pull request carries when it merged or closed", () => {
-  const parsed = parseGithubSearch("acme/web", reply([pr(3, { state: "MERGED", mergedAt: iso(T - 3_600_000), closedAt: iso(T - 3_600_000) }), pr(4, { state: "CLOSED", mergedAt: null, closedAt: iso(T - 7_200_000) }), pr(5)], []));
+  const parsed = parseGithubSearch("acme/web", SINCE, reply([pr(3, { state: "MERGED", mergedAt: iso(T - 3_600_000), closedAt: iso(T - 3_600_000) }), pr(4, { state: "CLOSED", mergedAt: null, closedAt: iso(T - 7_200_000) }), pr(5)], []));
   assert.deepEqual(parsed.prs.map((entry) => [entry.number, entry.endedAt]), [[3, T - 3_600_000], [4, T - 7_200_000], [5, null]]);
 });
 
@@ -164,4 +165,36 @@ test("the repository setting takes owner/name pairs and refuses anything else", 
 
 test("with no repositories set, the ones the runs' pull requests live in are read", () => {
   assert.deepEqual(reposFromUrls(["https://github.com/Acme/Web/pull/4", "https://github.com/acme/web/pull/9", "https://github.com/acme/tools/pull/1", "https://gitlab.com/x/y/merge_requests/1", "nonsense"]), ["acme/web", "acme/tools"]);
+});
+
+test("inside the window is the item's own update time, never which search returned it: a capped window search leaves open work to the open search", () => {
+  const owner = Array.from({ length: 100 }, (_, index) => pr(1000 + index, { author: { login: "owner" }, updatedAt: iso(T - 86_400_000) }));
+  const fifteenDays = iso(T - 15 * 86_400_000);
+  const parsed = parseGithubSearch("acme/web", SINCE, JSON.stringify({
+    data: {
+      viewer: { login: "owner" },
+      prs: { issueCount: 140, nodes: owner },
+      issues: { issueCount: 0, nodes: [] },
+      open: { issueCount: 3, nodes: [pr(7, { author: { login: "alice" }, updatedAt: fifteenDays }), issue(8, { author: { login: "alice" }, updatedAt: fifteenDays }), pr(9, { updatedAt: iso(Date.parse("2026-09-01T00:00:00.000Z")) })] },
+    },
+  }));
+  const byNumber = new Map([...parsed.prs, ...parsed.issues].map((entry) => [entry.number, entry.inWindow]));
+  assert.equal(byNumber.get(7), true, "an open PR updated 15 days ago is inside 30 days");
+  assert.equal(byNumber.get(8), true, "so is an issue");
+  assert.equal(byNumber.get(9), false, "one last updated in September is not");
+  assert.equal(parsed.truncated, true);
+});
+
+test("a node's kind is its own __typename, never the search it came from; a node without one is dropped", () => {
+  const { __typename: _drop, ...untyped } = issue(21);
+  const parsed = parseGithubSearch("acme/web", SINCE, JSON.stringify({
+    data: {
+      viewer: { login: "o" },
+      prs: { issueCount: 1, nodes: [issue(20)] },
+      issues: { issueCount: 0, nodes: [] },
+      open: { issueCount: 1, nodes: [untyped] },
+    },
+  }));
+  assert.deepEqual(parsed.prs.map((entry) => entry.number), []);
+  assert.deepEqual(parsed.issues.map((entry) => entry.number), [20]);
 });

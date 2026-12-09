@@ -75,7 +75,7 @@ export function windowStart(now: number, days: number): string {
 
 const author = z.object({ login: z.string() }).nullable().catch(null);
 const prNode = z.object({
-  __typename: z.literal("PullRequest").optional(),
+  __typename: z.literal("PullRequest"),
   number: z.number(),
   title: z.string(),
   url: z.string(),
@@ -92,7 +92,7 @@ const prNode = z.object({
     .nullable()
     .catch(null),
 });
-const issueNode = z.object({ __typename: z.literal("Issue").optional(), number: z.number(), title: z.string(), url: z.string(), state: z.enum(["OPEN", "CLOSED"]), createdAt: z.string(), updatedAt: z.string(), author });
+const issueNode = z.object({ __typename: z.literal("Issue"), number: z.number(), title: z.string(), url: z.string(), state: z.enum(["OPEN", "CLOSED"]), createdAt: z.string(), updatedAt: z.string(), author });
 const replySchema = z.object({
   data: z.object({
     viewer: z.object({ login: z.string() }),
@@ -117,8 +117,15 @@ function checksOf(state: string | null): GithubPr["checks"] {
   return "pending";
 }
 
-/** One repository's reply. Anything but the expected shape is a failed read. */
-export function parseGithubSearch(repo: string, stdout: string): GithubRead {
+/**
+ * One repository's reply for the window starting on `since` (YYYY-MM-DD,
+ * UTC). Anything but the expected shape is a failed read. What an item is,
+ * and whether it is inside the window, come from the item itself (its
+ * `__typename`, its `updatedAt`), never from which search returned it: a
+ * window search capped at 100 leaves recent open work to the open search.
+ */
+export function parseGithubSearch(repo: string, since: string, stdout: string): GithubRead {
+  const windowStartMs = Date.parse(`${since}T00:00:00.000Z`);
   let json: unknown;
   try {
     json = JSON.parse(stdout);
@@ -135,7 +142,7 @@ export function parseGithubSearch(repo: string, stdout: string): GithubRead {
   const { viewer, prs, issues, open } = reply.data.data;
   const parsedPrs = new Map<string, GithubPrRead>();
   const parsedIssues = new Map<string, GithubIssue>();
-  const addPr = (node: unknown, inWindow: boolean) => {
+  const addPr = (node: unknown) => {
     const pr = prNode.safeParse(node);
     if (!pr.success || pr.data.author === null || parsedPrs.has(pr.data.url)) return;
     const { data } = pr;
@@ -152,10 +159,10 @@ export function parseGithubSearch(repo: string, stdout: string): GithubRead {
       createdAt: Date.parse(data.createdAt),
       updatedAt: Date.parse(data.updatedAt),
       endedAt: ended === null ? null : Date.parse(ended),
-      inWindow,
+      inWindow: Date.parse(data.updatedAt) >= windowStartMs,
     });
   };
-  const addIssue = (node: unknown, inWindow: boolean) => {
+  const addIssue = (node: unknown) => {
     const issue = issueNode.safeParse(node);
     if (!issue.success || issue.data.author === null || parsedIssues.has(issue.data.url)) return;
     const { data } = issue;
@@ -168,16 +175,15 @@ export function parseGithubSearch(repo: string, stdout: string): GithubRead {
       author: data.author!.login.toLowerCase(),
       createdAt: Date.parse(data.createdAt),
       updatedAt: Date.parse(data.updatedAt),
-      inWindow,
+      inWindow: Date.parse(data.updatedAt) >= windowStartMs,
     });
   };
-  for (const node of prs.nodes) addPr(node, true);
-  for (const node of issues.nodes) addIssue(node, true);
-  // What is open whatever its age; those already read above stay in the window.
-  for (const node of open.nodes) {
+  // Every node says what it is; one that does not is dropped rather than guessed from its search.
+  for (const node of [...prs.nodes, ...issues.nodes, ...open.nodes]) {
     const kind = z.object({ __typename: z.string() }).safeParse(node);
-    if (kind.success && kind.data.__typename === "Issue") addIssue(node, false);
-    else addPr(node, false);
+    if (!kind.success) continue;
+    if (kind.data.__typename === "PullRequest") addPr(node);
+    else if (kind.data.__typename === "Issue") addIssue(node);
   }
   return {
     ok: true,

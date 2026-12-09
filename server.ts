@@ -1308,7 +1308,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         return failed(signal.aborted ? "timed_out" : "failed", repo, String(error));
       }
       if (result.timedOut || result.code !== 0) return failed(classifyGhFailure(result), repo, `exit ${result.code}: ${result.stderr.trim().slice(-500)}`);
-      const parsed = parseGithubSearch(repo, result.stdout);
+      const parsed = parseGithubSearch(repo, since, result.stdout);
       if (!parsed.ok) return failed(parsed.failure, repo, parsed.detail);
       read.viewer = parsed.viewer;
       read.prs.push(...parsed.prs);
