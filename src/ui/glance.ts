@@ -62,12 +62,13 @@ export const ANY_SCOPE: RunScope = { person: null, machine: null };
  */
 export function personOf(run: Pick<RunSummary, "partOf" | "starter" | "requestedBy">, coordinators: ReadonlyMap<string, Pick<RunSummary, "starter" | "requestedBy">>): string {
   const from = coordinators.get(run.partOf?.rootId ?? "") ?? run;
-  return from.requestedBy?.name ?? from.starter.label;
+  if (from.requestedBy) return from.requestedBy.name ?? "A Discord user";
+  return from.starter.label;
 }
 
 /** Who started a run, as a run's line names them: "you", "Avery Lane from Discord", "Docs desk". */
 export function starterName(run: Pick<RunSummary, "starter" | "requestedBy">): string {
-  if (run.requestedBy !== null && run.requestedBy !== undefined) return `${run.requestedBy.name} from Discord`;
+  if (run.requestedBy) return run.requestedBy.name === null ? "a Discord user" : `${run.requestedBy.name} from Discord`;
   return run.starter.kind === "you" ? "you" : run.starter.label;
 }
 
@@ -79,7 +80,7 @@ const OUTCOME_WORD: Record<string, string> = { merged: "Merged", closed: "Closed
  * page's Why, never here.
  */
 export function slimLine(
-  run: Pick<RunSummary, "status" | "since" | "startedAt" | "starter" | "requestedBy" | "outcome"> & Partial<Pick<RunSummary, "endedAt" | "lastEventAt">>,
+  run: Pick<RunSummary, "status" | "since" | "startedAt" | "starter" | "requestedBy" | "outcome"> & Partial<Pick<RunSummary, "endedAt" | "lastEventAt">> & { pr?: { updatedAt?: number | null } | null },
   now: number,
 ): string {
   let state: string;
@@ -87,7 +88,12 @@ export function slimLine(
   else if (run.status === "running") state = `Running, started ${ago(run.startedAt, now)}`;
   else if (run.status === "blocked") state = run.since === null ? "Blocked" : `Blocked for ${duration(Math.max(0, now - run.since))}`;
   else if (run.status === "failed") state = run.since === null ? "Failed" : `Failed ${ago(run.since, now)}`;
-  else state = `${OUTCOME_WORD[run.outcome ?? ""] ?? "Complete"} ${ago(run.endedAt ?? run.since ?? run.lastEventAt ?? run.startedAt, now)}`;
+  else if (run.outcome === "merged" || run.outcome === "closed") {
+    // GitHub's merge or close time; BB reports none, and the run's last event is not it.
+    const word = OUTCOME_WORD[run.outcome]!;
+    const updated = run.pr?.updatedAt ?? null;
+    state = run.endedAt != null ? `${word} ${ago(run.endedAt, now)}` : updated !== null ? `${word} · PR updated ${ago(updated, now)}` : word;
+  } else state = `${OUTCOME_WORD[run.outcome ?? ""] ?? "Complete"} ${ago(run.endedAt ?? run.since ?? run.lastEventAt ?? run.startedAt, now)}`;
   return `${state} · by ${starterName(run)}`;
 }
 

@@ -11,10 +11,10 @@ const NOW = Date.parse("2026-12-09T17:00:00.000Z");
 const MIN = 60_000;
 
 function ghPr(number, author, overrides = {}) {
-  return { repo: "acme/web", number, title: `PR ${number}`, url: `https://github.com/acme/web/pull/${number}`, state: "open", review: "none", checks: "passing", author, createdAt: NOW - 60 * MIN, updatedAt: NOW - number * MIN, ...overrides };
+  return { repo: "acme/web", number, title: `PR ${number}`, url: `https://github.com/acme/web/pull/${number}`, state: "open", review: "none", checks: "passing", author, createdAt: NOW - 60 * MIN, updatedAt: NOW - number * MIN, endedAt: null, inWindow: true, ...overrides };
 }
 function ghIssue(number, author, overrides = {}) {
-  return { repo: "acme/web", number, title: `Issue ${number}`, url: `https://github.com/acme/web/issues/${number}`, state: "open", author, createdAt: NOW - 60 * MIN, updatedAt: NOW - number * MIN, ...overrides };
+  return { repo: "acme/web", number, title: `Issue ${number}`, url: `https://github.com/acme/web/issues/${number}`, state: "open", author, createdAt: NOW - 60 * MIN, updatedAt: NOW - number * MIN, inWindow: true, ...overrides };
 }
 function thread(threadId, authorId, overrides = {}) {
   return { threadId, guildId: "900000000000000001", channelId: "800000000000000001", authorId, authorName: null, githubLogin: null, request: `Request ${threadId}`, state: "replied", openQuestion: null, runThreadId: null, taskKey: null, createdAt: NOW - 30 * MIN, ...overrides };
@@ -24,7 +24,7 @@ const okDiscord = (threads) => ({ state: "ok", readAt: NOW - MIN, reason: null, 
 const DOWN = { state: "unavailable", readAt: null, reason: "gh exited with 1" };
 
 function build(overrides = {}) {
-  return buildContributors({ now: NOW, github: okGithub([]), discord: okDiscord([]), runs: [], rootOf: new Map(), openPrLimit: 5, ...overrides });
+  return buildContributors({ now: NOW, github: okGithub([]), discord: okDiscord([]), runs: [], runOfPr: new Map(), rootOf: new Map(), openPrLimit: 5, owner: { logins: ["owner"], from: "setting" }, readAt: NOW - MIN, ...overrides });
 }
 
 test("a collaborator with open, merged and closed pull requests shows each group", () => {
@@ -41,8 +41,8 @@ test("a collaborator with open, merged and closed pull requests shows each group
 });
 
 test("a pull request with no run summary says the summary is missing; one with a run on this BB links it", () => {
-  const runs = [{ rootId: "thr_run0000001", title: "Add CSV export", status: "running", pr: { url: "https://github.com/acme/web/pull/1" }, terminalPrs: [] }];
-  const view = build({ github: okGithub([ghPr(1, "avery"), ghPr(2, "avery")]), runs });
+  const runs = [{ rootId: "thr_run0000001", title: "Add CSV export", status: "running" }];
+  const view = build({ github: okGithub([ghPr(1, "avery"), ghPr(2, "avery")]), runs, runOfPr: new Map([["https://github.com/acme/web/pull/1", "thr_run0000001"]]) });
   const [avery] = view.people;
   const byNumber = new Map(avery.prs.map((entry) => [entry.number, entry]));
   assert.deepEqual(byNumber.get(1).run, { rootId: "thr_run0000001", title: "Add CSV export", status: "running" });
@@ -97,9 +97,34 @@ test("the owner is left out: their GitHub login and any Discord thread mapped to
   assert.deepEqual(view.people.map((person) => person.id), ["avery"]);
 });
 
-test("the owner stays left out while GitHub is unavailable, through the last viewer login the service kept", () => {
-  const view = build({ github: { ...DOWN, repos: ["acme/web"], windowDays: 30, truncated: [], viewer: "owner", prs: [], issues: [] }, discord: okDiscord([thread("t1", "1001", { githubLogin: "owner" }), thread("t2", "1002", { githubLogin: "avery" })]) });
-  assert.deepEqual(view.people.map((person) => person.id), ["avery"]);
+test("the owner is whoever the owner setting names, not the account gh is signed in as", () => {
+  const view = build({
+    github: okGithub([ghPr(1, "peter-kim"), ghPr(2, "service-bot"), ghPr(3, "avery")], [], { viewer: "service-bot" }),
+    owner: { logins: ["peter-kim"], from: "setting" },
+  });
+  assert.deepEqual(view.people.map((person) => person.id).sort(), ["avery", "service-bot"]);
+  assert.deepEqual(view.owner, { logins: ["peter-kim"], from: "setting" });
+});
+
+test("every pull request a local run made links to it, not just the one its summary shows", () => {
+  const runs = [{ rootId: "thr_run0000001", title: "Add CSV export", status: "running" }];
+  const runOfPr = new Map([["https://github.com/acme/web/pull/41", "thr_run0000001"], ["https://github.com/acme/web/pull/42", "thr_run0000001"]]);
+  const [avery] = build({ github: okGithub([ghPr(41, "avery"), ghPr(42, "avery")]), runs, runOfPr }).people;
+  assert.deepEqual(avery.prs.map((entry) => [entry.number, entry.summary, entry.run?.rootId]), [[41, "run", "thr_run0000001"], [42, "run", "thr_run0000001"]]);
+});
+
+test("an open pull request last updated before the window still counts toward the open count and the flag", () => {
+  const prs = [1, 2, 3, 4, 5].map((number) => ghPr(number, "sam")).concat(ghPr(6, "sam", { inWindow: false, updatedAt: NOW - 60 * 24 * 60 * MIN }));
+  const [sam] = build({ github: okGithub(prs) }).people;
+  assert.equal(sam.openPrs, 6);
+  assert.equal(sam.overLimit, true);
+  assert.ok(sam.lastActiveAt >= NOW - 5 * MIN, "activity goes by what is in the window");
+});
+
+test("Discord partly answering keeps its requests and says so", () => {
+  const view = build({ discord: { state: "partial", readAt: NOW - MIN, reason: "Which runs Discord started is unavailable", threads: [thread("t1", "1001", { githubLogin: "sam" })] } });
+  assert.equal(view.discord.state, "partial");
+  assert.equal(view.people[0].threads.length, 1);
 });
 
 test("the open-PR flag appears above the limit, not at it", () => {

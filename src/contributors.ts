@@ -3,8 +3,9 @@
 // them only through the githubLogin the owner entered on the Discord plugin's
 // People record, never through a display name; a Discord author without one
 // gets a row of their own. The owner is left out: Discord's read already
-// excludes them, and gh's viewer is the owner on GitHub. A source that did not
-// answer reads as unavailable, never as empty. No JSX here, so node:test runs it.
+// excludes them, and on GitHub the owner setting names them (gh's viewer only
+// when it is empty). A source that did not answer reads as unavailable, never
+// as empty. No JSX here, so node:test runs it.
 import type { Contributor, ContributorSource, ContributorThread, ContributorsView, GithubIssue, GithubPr, RunSummary } from "./contract";
 import { plural } from "./ui/format";
 
@@ -28,13 +29,13 @@ export type GithubFacts = ContributorSource & {
   repos: string[];
   windowDays: number;
   truncated: string[];
-  /** gh's signed-in login, lowercased: the owner. */
+  /** gh's signed-in login, lowercased: the owner only when the owner setting is empty. */
   viewer: string | null;
   prs: Omit<GithubPr, "run" | "summary">[];
   issues: GithubIssue[];
 };
 export type DiscordFacts = ContributorSource & { threads?: DiscordThreadIn[] };
-type RunRef = Pick<RunSummary, "rootId" | "title" | "status"> & { pr: { url: string } | null; terminalPrs?: readonly { url: string }[] };
+type RunRef = Pick<RunSummary, "rootId" | "title" | "status">;
 
 /** An unlinked Discord author with no name: "Discord user" and the last four digits of their id. */
 export function discordFallbackName(authorId: string): string {
@@ -47,27 +48,28 @@ export function readyForReview(pr: Pick<GithubPr, "state" | "review" | "checks">
 }
 
 export const isOpenPr = (pr: Pick<GithubPr, "state">) => pr.state === "open" || pr.state === "draft";
+/** Discord's requests are readable: all of the read answered, or all but which runs it started. */
+export const discordReadable = (source: Pick<ContributorSource, "state">) => source.state === "ok" || source.state === "partial";
 
 export function buildContributors(input: {
   now: number;
   github: GithubFacts;
   discord: DiscordFacts;
   runs: readonly RunRef[];
+  /** Every pull request a run on this BB made, by any of its threads, → that run's root (prRuns in src/view.ts). */
+  runOfPr: ReadonlyMap<string, string>;
   /** Thread → its run's root, from the index. */
   rootOf: ReadonlyMap<string, string>;
   openPrLimit: number;
+  owner: ContributorsView["owner"];
+  readAt: number | null;
 }): ContributorsView {
   const { github, discord, openPrLimit } = input;
   const runsById = new Map(input.runs.map((run) => [run.rootId, run]));
-  const runByPrUrl = new Map<string, RunRef>();
-  for (const run of input.runs) {
-    for (const pr of run.terminalPrs ?? []) runByPrUrl.set(pr.url, run);
-    if (run.pr !== null) runByPrUrl.set(run.pr.url, run);
-  }
   const linked = (run: RunRef | undefined) => (run === undefined ? null : { rootId: run.rootId, title: run.title, status: run.status });
-  const owner = github.viewer;
+  const owners = new Set(input.owner.logins);
   const githubOk = github.state === "ok";
-  const discordOk = discord.state === "ok";
+  const discordOk = discordReadable(discord);
 
   type Draft = { id: string; githubLogin: string | null; names: string[]; discord: Contributor["discord"]; threads: ContributorThread[]; prs: GithubPr[]; issues: GithubIssue[] };
   const people = new Map<string, Draft>();
@@ -83,7 +85,7 @@ export function buildContributors(input: {
   if (discordOk) {
     for (const thread of [...(discord.threads ?? [])].sort((left, right) => right.createdAt - left.createdAt)) {
       const login = thread.githubLogin?.toLowerCase() ?? null;
-      if (login !== null && login === owner) continue;
+      if (login !== null && owners.has(login)) continue;
       const entry = login === null ? person(`discord:${thread.authorId}`, null) : person(login, login);
       if (thread.authorName !== null && thread.authorName.trim() !== "") entry.names.push(thread.authorName.trim());
       entry.discord ??= { authorId: thread.authorId, linked: login !== null };
@@ -102,12 +104,12 @@ export function buildContributors(input: {
   }
   if (githubOk) {
     for (const pr of github.prs) {
-      if (pr.author === owner) continue;
-      const run = linked(runByPrUrl.get(pr.url));
+      if (owners.has(pr.author)) continue;
+      const run = linked(runsById.get(input.runOfPr.get(pr.url) ?? ""));
       person(pr.author, pr.author).prs.push({ ...pr, run, summary: run === null ? "missing" : "run" });
     }
     for (const issue of github.issues) {
-      if (issue.author === owner) continue;
+      if (owners.has(issue.author)) continue;
       person(issue.author, issue.author).issues.push(issue);
     }
   }
@@ -116,7 +118,8 @@ export function buildContributors(input: {
     const prs = [...draft.prs].sort((left, right) => right.updatedAt - left.updatedAt);
     const issues = [...draft.issues].sort((left, right) => right.updatedAt - left.updatedAt);
     const openPrs = draft.githubLogin === null || !githubOk ? null : prs.filter(isOpenPr).length;
-    const times = [...draft.threads.map((thread) => thread.createdAt), ...prs.map((pr) => pr.updatedAt), ...issues.map((issue) => issue.updatedAt)];
+    // Open counts are state, whatever the age; activity is what moved in the window.
+    const times = [...draft.threads.map((thread) => thread.createdAt), ...prs.filter((pr) => pr.inWindow).map((pr) => pr.updatedAt), ...issues.filter((issue) => issue.inWindow).map((issue) => issue.updatedAt)];
     return {
       id: draft.id,
       name: draft.names[0] ?? draft.githubLogin ?? discordFallbackName(draft.discord?.authorId ?? draft.id),
@@ -134,7 +137,7 @@ export function buildContributors(input: {
   contributors.sort((left, right) => Number(right.needsYou > 0) - Number(left.needsYou > 0) || (right.lastActiveAt ?? 0) - (left.lastActiveAt ?? 0) || left.name.localeCompare(right.name));
   const { viewer: _viewer, prs: _prs, issues: _issues, ...githubState } = github;
   const { threads: _threads, ...discordState } = discord;
-  return { now: input.now, people: contributors, github: githubState, discord: discordState, openPrLimit };
+  return { now: input.now, people: contributors, github: githubState, discord: discordState, openPrLimit, owner: input.owner, readAt: input.readAt };
 }
 
 /** A person's pull requests as the person page groups them: open (with drafts), merged, closed. */

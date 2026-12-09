@@ -1449,8 +1449,28 @@ test("read 3: partial upload coverage suppresses a quiet task and retries after 
 // ---------- Contributors (NM-3477) ----------
 
 const GH_NOW = new Date(now).toISOString();
-function githubReply(repo, prs, issues = []) {
-  return JSON.stringify({ data: { viewer: { login: "Owner-Me" }, prs: { issueCount: prs.length, nodes: prs }, issues: { issueCount: issues.length, nodes: issues } } });
+function githubReply(repo, prs, issues = [], viewer = "Owner-Me") {
+  const open = [...prs, ...issues].filter((node) => node.state === "OPEN");
+  return JSON.stringify({ data: { viewer: { login: viewer }, prs: { issueCount: prs.length, nodes: prs }, issues: { issueCount: issues.length, nodes: issues }, open: { issueCount: open.length, nodes: open } } });
+}
+const ghOk = (stdout) => ({ code: 0, stdout, stderr: "", durationMs: 1, timedOut: false });
+/**
+ * One Contributors round: the service runs until the contributors loop has
+ * read both sources after an index pass, then stops. The index pass never
+ * waits for it.
+ */
+async function refreshOnce(harness) {
+  const before = (await harness.callRpc("contributors_list", null)).readAt;
+  const { controller, done } = harness.runService("indexer");
+  try {
+    await eventually(async () => {
+      const view = await harness.callRpc("contributors_list", null);
+      return view.readAt !== null && view.readAt !== before;
+    });
+  } finally {
+    controller.abort();
+    await done;
+  }
 }
 const ghPrNode = (number, login, overrides = {}) => ({
   number, title: `PR ${number}`, url: `https://github.com/example/factory/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null,
@@ -1460,7 +1480,6 @@ const DISCORD_THREADS = [
   { threadId: "700000000000000001", guildId: "900000000000000001", channelId: "800000000000000001", authorId: "100000000000001001", authorName: "Avery Lane", githubLogin: "avery-lane", request: "Add CSV export", state: "started", openQuestion: null, runThreadId: "thr_root000001", taskKey: null, createdAt: now - 30 * MIN },
   { threadId: "700000000000000002", guildId: null, channelId: "800000000000000001", authorId: "100000000000004321", authorName: null, githubLogin: null, request: "The export button is grey", state: "asked", openQuestion: "Pick one: bug-fix, question", runThreadId: null, taskKey: null, createdAt: now - 70 * MIN },
 ];
-const discordThreadFor = (githubLogin) => ({ ...DISCORD_THREADS[0], threadId: `7000000000000${githubLogin.length}${githubLogin.charCodeAt(0)}`, githubLogin, runThreadId: null });
 function discordRpc(overrides = {}) {
   return (input) => {
     const key = `${input.pluginId}.${input.method}`;
@@ -1481,10 +1500,10 @@ const worldWith = (extra) => ({
 test("the background pass reads GitHub through the host's gh, and the Contributors handler only reads what it stored", async () => {
   const world = worldWith({
     pluginRpc: discordRpc(),
-    github: (call) => ({ code: 0, stdout: githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(42, "Owner-Me")]), stderr: "", durationMs: 300, timedOut: false }),
+    github: (call) => ({ code: 0, stdout: githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(43, "Owner-Me")]), stderr: "", durationMs: 300, timedOut: false }),
   });
   const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, world);
-  await indexOnce(harness);
+  await refreshOnce(harness);
   assert.equal(githubCalls.length, 1);
   assert.equal(githubCalls[0].input.repo, "example/factory");
   assert.match(githubCalls[0].input.since, /^\d{4}-\d{2}-\d{2}$/);
@@ -1498,7 +1517,8 @@ test("the background pass reads GitHub through the host's gh, and the Contributo
   assert.equal(view.openPrLimit, 5);
   assert.equal(view.discord.state, "ok");
   const ids = view.people.map((person) => person.id).sort();
-  assert.deepEqual(ids, ["avery-lane", "discord:100000000000004321"], "the owner (gh's viewer) is left out");
+  assert.deepEqual(ids, ["avery-lane", "discord:100000000000004321"], "the owner (gh's viewer, with no owner setting) is left out");
+  assert.deepEqual(view.owner, { logins: ["owner-me"], from: "gh" });
   const avery = view.people.find((person) => person.id === "avery-lane");
   assert.equal(avery.name, "Avery Lane");
   assert.deepEqual(avery.prs.map((entry) => [entry.number, entry.run?.rootId ?? null]), [[41, "thr_root000001"]]);
@@ -1513,10 +1533,10 @@ test("the background pass reads GitHub through the host's gh, and the Contributo
 
 test("a failed gh read shows GitHub as unavailable with its reason, never as no activity", async () => {
   const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc() }));
-  await indexOnce(harness);
+  await refreshOnce(harness);
   const view = await harness.callRpc("contributors_list", null);
   assert.equal(view.github.state, "unavailable");
-  assert.match(view.github.reason, /not logged in/);
+  assert.equal(view.github.reason, "gh is not signed in to GitHub on the machine that reads it");
   const avery = view.people.find((person) => person.id === "avery-lane");
   assert.equal(avery.openPrs, null);
   const { sources } = await harness.callRpc("runs_list", null);
@@ -1524,27 +1544,90 @@ test("a failed gh read shows GitHub as unavailable with its reason, never as no 
   assertReadOnly(harness, hostCalls, githubCalls);
 });
 
-test("a failed gh read keeps the owner's login from the last good one, so the owner stays off Contributors", async () => {
-  let fail = false;
+test("what gh or GitHub printed never reaches Contributors: a failure is one of four fixed reasons, the detail goes to the log", async () => {
+  const marker = "MARKER-7f3a";
+  for (const github of [
+    () => ({ code: 1, stdout: "", stderr: `${marker} fatal: something broke`, durationMs: 1, timedOut: false }),
+    () => ghOk(JSON.stringify({ errors: [{ message: `Could not resolve ${marker}` }] })),
+    () => { throw new Error(`host worker said ${marker}`); },
+  ]) {
+    const { harness } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc(), github }));
+    await refreshOnce(harness);
+    const view = await harness.callRpc("contributors_list", null);
+    assert.equal(view.github.state, "unavailable");
+    assert.equal(view.github.reason, "The GitHub read failed; the plugin log has the detail");
+    assert.ok(!JSON.stringify(view).includes(marker), "no raw text in the RPC");
+  }
+  const discordThrows = (input) => {
+    if (input.pluginId === "discord-notifications") throw new Error(`store said ${marker}`);
+    return pluginRpc(input);
+  };
+  const { harness } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordThrows, plugins: [{ id: "discord-notifications", status: "running" }] }));
+  await refreshOnce(harness);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.equal(view.discord.state, "unavailable");
+  assert.equal(view.discord.reason, "The Discord plugin did not answer");
+  assert.ok(!JSON.stringify(view).includes(marker));
+});
+
+test("a GitHub read that never answers holds up neither the Runs index nor a cold Runs view", async () => {
+  const { harness, githubCalls } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc(), github: () => new Promise(() => {}) }));
+  await indexOnce(harness);
+  const { runs, sources } = await harness.callRpc("runs_list", null);
+  assert.ok(sources.indexedAt !== null);
+  assert.ok(runs.some((run) => run.rootId === "thr_root000001"));
+  assert.ok(githubCalls.length <= 1);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.notEqual(view.github.state, "ok");
+});
+
+test("the owner setting names whose work is left out; gh's signed-in account is used only when it is empty", async () => {
+  const github = (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(43, "Peter-Kim"), ghPrNode(44, "service-bot")], [], "service-bot"));
+  const { harness } = await start({ githubRepos: "example/factory", ownerGithubLogins: "Peter-Kim" }, {}, worldWith({ pluginRpc: discordRpc(), github }));
+  await refreshOnce(harness);
+  const view = await harness.callRpc("contributors_list", null);
+  assert.deepEqual(view.owner, { logins: ["peter-kim"], from: "setting" });
+  assert.ok(!view.people.some((person) => person.id === "peter-kim"));
+  assert.ok(view.people.some((person) => person.id === "service-bot"), "gh's account is someone else's work here");
+});
+
+test("Discord's requests reading while its run authors do not reads as partly unavailable, and a run Discord started has an unknown requester", async () => {
   const world = worldWith({
-    pluginRpc: discordRpc({ threads: { available: true, threads: [discordThreadFor("owner-me"), discordThreadFor("avery-lane")] } }),
-    github: (call) => (fail ? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 1, timedOut: false } : { code: 0, stdout: githubReply(call.input.repo, []), stderr: "", durationMs: 1, timedOut: false }),
+    threads: [...THREADS, bbThread("thr_discord01", { title: "Add CSV export", originPluginId: "discord-notifications", createdAt: now - HOUR })],
+    pluginRpc: discordRpc({ authors: { available: false, reason: "The intake store is locked" } }),
+    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane")])),
   });
   const { harness } = await start({ githubRepos: "example/factory" }, {}, world);
-  await indexOnce(harness);
-  fail = true;
-  // A changed window reads GitHub again at once.
-  await harness.setSettings({ githubRepos: "example/factory", githubWindowDays: 14 });
-  await indexOnce(harness);
+  await refreshOnce(harness);
   const view = await harness.callRpc("contributors_list", null);
-  assert.equal(view.github.state, "unavailable");
-  assert.deepEqual(view.people.map((person) => person.id), ["avery-lane"]);
+  assert.equal(view.discord.state, "partial");
+  assert.match(view.discord.reason, /The intake store is locked/);
+  assert.equal(view.people.find((person) => person.id === "avery-lane").threads.length, 1, "the requests still show");
+  const { runs } = await harness.callRpc("runs_list", null);
+  assert.deepEqual(runs.find((run) => run.rootId === "thr_discord01").requestedBy, { name: null, githubLogin: null, via: "discord" });
+  assert.equal(runs.find((run) => run.rootId === "thr_root000001").requestedBy, null);
+});
+
+test("each pull request a local run's threads made links to the run; none is marked Summary missing", async () => {
+  const prsBoth = (input) => {
+    if (`${input.pluginId}.${input.method}` !== "bb--github-pr-status.pullRequests") return discordRpc()(input);
+    return Object.fromEntries(input.input.keys.map((id) => {
+      if (id === "env_thr_root000001") return [id, { outcome: "available", pullRequest: { number: 41, title: "Factory views", url: "https://github.com/example/factory/pull/41", state: "open", inMergeQueue: false } }];
+      if (id === "env_thr_child00001") return [id, { outcome: "available", pullRequest: { number: 42, title: "Run index", url: "https://github.com/example/factory/pull/42", state: "open", inMergeQueue: false } }];
+      return [id, { outcome: "none" }];
+    }));
+  };
+  const github = (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(42, "avery-lane")]));
+  const { harness } = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: prsBoth, github }));
+  await refreshOnce(harness);
+  const avery = (await harness.callRpc("contributors_list", null)).people.find((person) => person.id === "avery-lane");
+  assert.deepEqual(avery.prs.map((pr) => [pr.number, pr.summary, pr.run?.rootId]).sort(), [[41, "run", "thr_root000001"], [42, "run", "thr_root000001"]]);
 });
 
 test("with no repositories set, GitHub is read for the repositories the runs' pull requests live in", async () => {
   const world = worldWith({ github: (call) => ({ code: 0, stdout: githubReply(call.input.repo, []), stderr: "", durationMs: 1, timedOut: false }) });
   const { harness, githubCalls } = await start({}, {}, world);
-  await indexOnce(harness);
+  await refreshOnce(harness);
   assert.deepEqual(githubCalls.map((call) => call.input.repo), ["example/factory"]);
   const view = await harness.callRpc("contributors_list", null);
   assert.deepEqual(view.github.repos, ["example/factory"]);
@@ -1552,20 +1635,20 @@ test("with no repositories set, GitHub is read for the repositories the runs' pu
 
 test("the Discord plugin answering available: false, failing or not running reads as unavailable, never as empty", async () => {
   const off = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc({ threads: { available: false, reason: "The bot is off" }, authors: { available: false, reason: "The bot is off" } }) }));
-  await indexOnce(off.harness);
+  await refreshOnce(off.harness);
   const offView = await off.harness.callRpc("contributors_list", null);
   assert.equal(offView.discord.state, "unavailable");
   assert.equal(offView.discord.reason, "The bot is off");
 
   const missing = await start({ githubRepos: "example/factory" }, {}, worldWith({ plugins: [{ id: "bb--github-pr-status", status: "running" }] }));
-  await indexOnce(missing.harness);
+  await refreshOnce(missing.harness);
   const missingView = await missing.harness.callRpc("contributors_list", null);
   assert.equal(missingView.discord.state, "unavailable");
   assert.match(missingView.discord.reason, /not running/);
   assert.ok(!missing.harness.sdk.callsTo("plugins.callRpc").some(([input]) => input.pluginId === "discord-notifications"));
 
   const broken = await start({ githubRepos: "example/factory" }, {}, worldWith({}));
-  await indexOnce(broken.harness);
+  await refreshOnce(broken.harness);
   const brokenView = await broken.harness.callRpc("contributors_list", null);
   assert.equal(brokenView.discord.state, "unavailable");
 });
@@ -1573,7 +1656,7 @@ test("the Discord plugin answering available: false, failing or not running read
 test("the run summary carries the root thread's branch", async () => {
   const threads = THREADS.map((entry) => (entry.id === "thr_root000001" ? { ...entry, environmentBranchName: "feat/NM-3430-views" } : entry));
   const { harness } = await start({}, {}, worldWith({ threads }));
-  await indexOnce(harness);
+  await refreshOnce(harness);
   const { runs } = await harness.callRpc("runs_list", null);
   assert.equal(runs.find((run) => run.rootId === "thr_root000001").branch, "feat/NM-3430-views");
   assert.equal(runs.find((run) => run.rootId === "thr_failed0001").branch, null);

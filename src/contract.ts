@@ -61,8 +61,9 @@ export const runSummarySchema = z.object({
   failedAt: z.number().nullable(),
   /**
    * When a finished run ended, when the index knows: its last turn's end for
-   * an ending without a merge or close, the 7-day mark for an abandoned one.
-   * Null while it runs, and for a merge or close, whose time BB does not report.
+   * an ending without a merge or close, the 7-day mark for an abandoned one,
+   * and for a merge or close the time Factory's GitHub read gives (BB reports
+   * none). Null while it runs, and for a merge or close GitHub has not given.
    */
   endedAt: z.number().nullable(),
   observedEnding: z.object({ kind: z.enum(["ended", "abandoned"]), at: z.number() }).nullish(),
@@ -91,7 +92,12 @@ export const runSummarySchema = z.object({
    * Whose Discord message started the run, from the Discord plugin's start
    * record (its `starts.authors`); null for a run it did not start.
    */
-  requestedBy: z.object({ name: z.string(), githubLogin: z.string().nullable(), via: z.literal("discord") }).nullable(),
+  /**
+   * Who asked for the run in Discord, from the Discord plugin's
+   * `starts.authors`. `name` is null when the Discord plugin started the run
+   * but could not say who asked: unknown, never the ordinary starter.
+   */
+  requestedBy: z.object({ name: z.string().nullable(), githubLogin: z.string().nullable(), via: z.literal("discord") }).nullable(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 
@@ -320,7 +326,8 @@ export type DashboardView = z.infer<typeof dashboardSchema>;
 
 /** A source the Contributors view reads: answering, not answering, or not set up. Never read as empty. */
 const contributorSourceSchema = z.object({
-  state: z.enum(["ok", "unavailable", "off"]),
+  /** `partial`: part of the read answered, and `reason` says which part did not. */
+  state: z.enum(["ok", "partial", "unavailable", "off"]),
   /** When the last good read landed; null when none has. */
   readAt: z.number().nullable(),
   reason: z.string().nullable(),
@@ -343,6 +350,10 @@ export const githubPrSchema = z.object({
   author: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** When it merged or closed; null while open. */
+  endedAt: z.number().nullable(),
+  /** Updated inside the window. An open one from before it still counts as open. */
+  inWindow: z.boolean(),
   run: linkedRunSchema,
   /**
    * The run summary behind the pull request: `run` when a run on this BB made
@@ -361,6 +372,8 @@ export const githubIssueSchema = z.object({
   author: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** Updated inside the window. An open one from before it still counts as open. */
+  inWindow: z.boolean(),
 });
 export type GithubIssue = z.infer<typeof githubIssueSchema>;
 
@@ -409,6 +422,10 @@ export const contributorsViewSchema = z.object({
   }),
   discord: contributorSourceSchema,
   openPrLimit: z.number(),
+  /** Whose work is left out as yours: the owner setting, else the login gh is signed in as. */
+  owner: z.object({ logins: z.array(z.string()), from: z.enum(["setting", "gh", "unknown"]) }),
+  /** When the background service last finished reading both sources; null before its first round. */
+  readAt: z.number().nullable(),
 });
 export type ContributorsView = z.infer<typeof contributorsViewSchema>;
 

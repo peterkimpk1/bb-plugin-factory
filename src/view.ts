@@ -40,7 +40,17 @@ export type Snapshot = {
   latestEvents?: ReadonlyMap<string, number>;
   /** Run root → whose Discord message started it, from the Discord plugin's `starts.authors`. */
   requesters?: ReadonlyMap<string, { name: string; githubLogin: string | null }>;
+  /**
+   * False when the Discord plugin could not say who asked for its runs: a run
+   * it started with no known requester then reads as unknown, not as nobody.
+   */
+  requestersKnown?: boolean;
+  /** Pull request URL → when it merged or closed, from Factory's GitHub read. BB reports neither. */
+  prEndings?: ReadonlyMap<string, number>;
 };
+
+/** The plugin whose threads are runs started from a Discord message. */
+export const DISCORD_PLUGIN_ID = "discord-notifications";
 
 export type Index = {
   snapshot: Snapshot;
@@ -267,7 +277,9 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     const end = activityOf(index, thread.id).turns.at(-1)?.endedAt;
     return end == null ? latest : Math.max(latest ?? end, end);
   }, null);
-  const endedAt = outcome === "ended" ? lastEnd : outcome === "abandoned" ? lastEventAt + ABANDONED_AFTER_MS : null;
+  // A merge or close goes by GitHub's time for it, never the run's last BB event.
+  const prEnded = (outcome === "merged" || outcome === "closed") && pr !== null ? (index.snapshot.prEndings?.get(pr.url) ?? null) : null;
+  const endedAt = outcome === "ended" ? lastEnd : outcome === "abandoned" ? lastEventAt + ABANDONED_AFTER_MS : prEnded;
   const observed = new Map<string, PrRef>();
   if (!index.standing.has(rootId)) {
     for (const thread of members) {
@@ -314,7 +326,29 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
 
 function requesterOf(index: Index, rootId: string): RunSummary["requestedBy"] {
   const requester = index.snapshot.requesters?.get(rootId);
-  return requester === undefined ? null : { name: requester.name, githubLogin: requester.githubLogin, via: "discord" };
+  if (requester !== undefined) return { name: requester.name, githubLogin: requester.githubLogin, via: "discord" };
+  const fromDiscord = index.byId.get(rootId)?.originPluginId === DISCORD_PLUGIN_ID;
+  return fromDiscord && index.snapshot.requestersKnown === false ? { name: null, githubLogin: null, via: "discord" } : null;
+}
+
+/**
+ * Every pull request a run on this BB made → that run's root: each thread's
+ * current pull request and those it was seen to merge or close, not only the
+ * one a summary shows. A work item keeps its own; its coordinator has none.
+ */
+export function prRuns(index: Index): Map<string, string> {
+  const result = new Map<string, string>();
+  const ids = index.membership.roots.flatMap((root) => [root, ...(index.standing.get(root) ?? [])]);
+  for (const rootId of ids) {
+    if (index.standing.has(rootId)) continue;
+    for (const thread of membersOf(index, rootId)) {
+      if (thread.environmentId === null) continue;
+      const current = index.snapshot.prs.get(thread.environmentId);
+      if (current !== undefined) result.set(current.url, rootId);
+      for (const past of index.snapshot.recentTerminalPrs?.get(thread.environmentId) ?? []) result.set(past.url, rootId);
+    }
+  }
+  return result;
 }
 
 const OUTCOME_LABELS: Record<RunOutcome, string> = { merged: "Merged", closed: "Closed without merging", failed: "Failed", abandoned: "Abandoned", ended: "Ended" };

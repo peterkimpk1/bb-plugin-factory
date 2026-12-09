@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
 import type { Contributor, ContributorThread, ContributorsView, GithubIssue, GithubPr } from "../contract";
-import { groupPrs, isOpenPr, personLine, readyForReview } from "../contributors";
+import { discordReadable, groupPrs, isOpenPr, personLine, readyForReview } from "../contributors";
 import { chipClass } from "./checkin-bar";
 import { ago, dateTime, initials, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
@@ -108,7 +108,7 @@ export function ContributorsPage() {
 
 /** Why the list is empty: only when every source answered is it really empty. */
 function emptyReason(view: ContributorsView): string {
-  if (view.github.state !== "ok" || view.discord.state !== "ok") return "Contributors fill in when GitHub and the Discord plugin answer.";
+  if (view.github.state !== "ok" || !discordReadable(view.discord)) return "Contributors fill in when GitHub and the Discord plugin answer.";
   return `Nobody else opened an issue or pull request, or sent a Discord request, in the last ${view.github.windowDays} days.`;
 }
 
@@ -121,7 +121,9 @@ function SourceBanners({ view }: { view: ContributorsView }) {
           {view.github.reason === null ? "" : `: ${view.github.reason}`}. Issue and pull request counts show as unavailable, and people known only from GitHub appear when it answers.
         </SourceBanner>
       )}
-      {view.discord.state === "ok" ? null : (
+      {view.discord.state === "ok" ? null : view.discord.state === "partial" ? (
+        <SourceBanner>Discord requests show, but only part of the Discord read answered: {view.discord.reason}. Runs it started say their requester is unknown.</SourceBanner>
+      ) : (
         <SourceBanner>
           Discord requests are unavailable{view.discord.reason === null ? "" : `: ${view.discord.reason}`}. People known only from Discord appear when the Discord plugin answers.
         </SourceBanner>
@@ -135,7 +137,7 @@ function SourceBanners({ view }: { view: ContributorsView }) {
 
 function SourcesFooter({ view, now, count }: { view: ContributorsView; now: number; count?: number }) {
   const read = (source: ContributorsView["github"] | ContributorsView["discord"]) =>
-    source.state === "ok" ? `read ${source.readAt === null ? "" : ago(source.readAt, now)}` : source.state === "off" ? "not set up" : "unavailable";
+    source.state === "ok" ? `read ${source.readAt === null ? "" : ago(source.readAt, now)}` : source.state === "partial" ? "partly read" : source.state === "off" ? "not set up" : "unavailable";
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
       {count === undefined ? null : <span>{plural(count, "person", "people")}</span>}
@@ -146,6 +148,14 @@ function SourcesFooter({ view, now, count }: { view: ContributorsView; now: numb
       <span className="inline-flex items-center gap-1.5">
         <Icon name="GitPullRequest" className="size-3.5" aria-hidden />
         GitHub: {view.github.repos.length === 0 ? "no repositories" : view.github.repos.join(", ")}, last {view.github.windowDays} days, {read(view.github)}
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <Icon name="User" className="size-3.5" aria-hidden />
+        {view.owner.from === "setting"
+          ? `Leaving out your work: ${view.owner.logins.map((login) => `@${login}`).join(", ")}`
+          : view.owner.from === "gh"
+            ? `Leaving out @${view.owner.logins[0]}, the account gh is signed in as. Set Your GitHub logins in the plugin settings if that is not you`
+            : "Your GitHub login is unknown: set Your GitHub logins in the plugin settings"}
       </span>
     </div>
   );
@@ -162,7 +172,7 @@ function PersonBadges({ person, view }: { person: Contributor; view: Contributor
           <p>Factory never matches a person by name. Add their GitHub login on the Discord plugin's People page and this row joins their GitHub work.</p>
         </NoticeBadge>
       ) : null}
-      {person.githubLogin !== null && person.discord === null && view.discord.state === "ok" ? (
+      {person.githubLogin !== null && person.discord === null && discordReadable(view.discord) ? (
         <NoticeBadge icon="MessageSquare" label="No Discord mapping">
           <p className="text-sm font-medium text-foreground">GitHub only</p>
           <p>No People record in the Discord plugin names {person.githubLogin}, so their Discord requests, if any, are not shown here.</p>
@@ -189,7 +199,7 @@ function Count({ value, known }: { value: number | null; known: boolean }) {
 
 function PersonRow({ person, view, now, onOpen }: { person: Contributor; view: ContributorsView; now: number; onOpen: () => void }) {
   const githubOk = view.github.state === "ok";
-  const discordOk = view.discord.state === "ok";
+  const discordOk = discordReadable(view.discord);
   const openIssues = person.issues.filter((issue) => issue.state === "open").length;
   const phone = [
     person.discord === null ? null : discordOk ? plural(person.threads.length, "request") : "Discord unavailable",
@@ -258,7 +268,7 @@ export function PersonPage({ personId }: { personId: string }) {
     );
   }
   const githubOk = data.github.state === "ok";
-  const discordOk = data.discord.state === "ok";
+  const discordOk = discordReadable(data.discord);
   const ready = person.prs.filter(readyForReview);
   const open = (url: string) => host.openUrl(url);
   const openRun = (rootId: string) => host.go({ page: "run", rootId, threadId: null });
@@ -291,26 +301,34 @@ export function PersonPage({ personId }: { personId: string }) {
         None by @{person.githubLogin} in {data.github.repos.join(", ")} in the last {data.github.windowDays} days.
       </SectionEmpty>
     );
+  // An open one counts whatever its age; the window bounds activity.
+  const olderOpenPrs = person.prs.filter((pr) => !pr.inWindow && isOpenPr(pr));
   const prSection =
     person.prs.length === 0 ? (
       githubEmpty("pull requests")
     ) : (
       <List>
-        {groupPrs(person.prs).map((group) => (
+        {groupPrs(person.prs.filter((pr) => pr.inWindow)).map((group) => (
           <Group key={group.label} label={group.label} count={group.prs.length} none={`None ${group.label.toLowerCase()}`}>
             {group.prs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} />)}
           </Group>
         ))}
+        {olderOpenPrs.length === 0 ? null : (
+          <Group label={`Open, last updated before the ${data.github.windowDays} days`} count={olderOpenPrs.length}>
+            {olderOpenPrs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} />)}
+          </Group>
+        )}
       </List>
     );
-  const openIssues = person.issues.filter((issue) => issue.state === "open");
-  const closedIssues = person.issues.filter((issue) => issue.state === "closed");
+  const openIssues = person.issues.filter((issue) => issue.state === "open" && issue.inWindow);
+  const closedIssues = person.issues.filter((issue) => issue.state === "closed" && issue.inWindow);
+  const olderOpenIssues = person.issues.filter((issue) => issue.state === "open" && !issue.inWindow);
   const issueSection =
     person.issues.length === 0 ? (
       githubEmpty("issues")
     ) : (
       <List>
-        {[["Open", openIssues], ["Closed", closedIssues] as const].map(([label, list]) =>
+        {[["Open", openIssues], ["Closed", closedIssues], [`Open, last updated before the ${data.github.windowDays} days`, olderOpenIssues]].map(([label, list]) =>
           list.length === 0 ? null : (
             <Group key={label as string} label={label as string} count={list.length}>
               {(list as GithubIssue[]).map((issue) => <IssueRow key={issue.url} issue={issue} now={now} onOpen={open} />)}

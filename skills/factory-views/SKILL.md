@@ -79,13 +79,23 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   only through the GitHub login entered on the Discord plugin's People page,
   never by name. A Discord author without one has a row of their own, badged
   "Not linked to GitHub" (named, or "Discord user" and the last four digits
-  of their ID). A person with more open pull requests than the limit carries
-  an "N open PRs" badge; nothing is blocked. A person's page leads with what
-  needs you, then Discord requests, pull requests (open, merged, closed) and
-  issues. A pull request with a run on this BB links to it; an open one with
-  none says "Summary missing". GitHub is read in the background with `gh` on
-  the first connected machine (never from a page). A source that did not
-  answer says so, and its counts read "Unavailable", never 0. Merge
+  of their ID). Open counts are state, so an open pull request or issue
+  counts whatever its age; the window bounds activity, and the person page
+  lists older open ones in their own group. A person with more open pull
+  requests than the limit carries an "N open PRs" badge; nothing is blocked.
+  A person's page leads with what needs you, then Discord requests, pull
+  requests (open, merged, closed) and issues. A pull request any thread of a
+  run on this BB made links to that run; an open one with none says "Summary
+  missing". Your own work is left out: the logins in **Your GitHub logins**,
+  else the account `gh` is signed in as (the footer says which). Contributors
+  is read on its own loop after each index pass, so a slow GitHub or Discord
+  never holds up Runs: GitHub with `gh` on the first connected machine,
+  never from a page. A source that did not answer says so, and its counts
+  read "Unavailable", never 0. A GitHub failure is one of four fixed
+  reasons (not signed in, rate limited, timed out, failed); what `gh` printed
+  is in the plugin log only. When Discord's requests read but who asked for
+  its runs does not, Discord reads as partly unavailable and a run it started
+  says "a Discord user" until the Discord plugin can say who. Merge
   coordinator threads are runs, never contributors.
 - **Dashboard**: renders the JSON printed by the project's metrics command.
   It computes no metric itself.
@@ -317,8 +327,15 @@ example document under a "Sample data" banner.
 - **GitHub repositories for Contributors** (`githubRepos`): `owner/name`
   pairs, separated by commas or lines. Empty reads the repositories your
   runs' pull requests live in. Each is read every 10 minutes, and at once
-  when this or the window changes, with one read-only `gh api graphql` call
-  (the first 100 pull requests and 100 issues updated in the window).
+  when this or the window changes, with one read-only `gh api graphql` call:
+  a constant query, never a mutation (GitHub's GraphQL endpoint takes only
+  POST). It asks for the first 100 pull requests and 100 issues updated in
+  the window, and the first 100 open ones whatever their age, with when each
+  pull request merged or closed. A merged run's time on Runs comes from it.
+- **Your GitHub logins** (`ownerGithubLogins`): whose work Contributors
+  leaves out. Empty uses the account `gh` is signed in as on the reading
+  machine; set it when that machine's `gh` is someone else's, such as a
+  service account.
 - **Days of GitHub activity** (`githubWindowDays`, default 30).
 - **Open pull requests per person** (`openPrLimit`, default 5): above it a
   person carries a badge.

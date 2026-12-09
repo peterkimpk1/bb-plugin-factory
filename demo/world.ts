@@ -11,11 +11,12 @@ import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
 import type { CheckIns, ContributorsView, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { buildContributors, type DiscordThreadIn, type GithubFacts } from "../src/contributors";
+import { GITHUB_FAILURES } from "../src/github";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import { EVENT_WINDOW, conversationPage, type StoredReply } from "../src/messages";
 import type { SlimEvent, ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
 import { isWorking, type Desk } from "../src/runs";
-import { buildIndex, listRuns, runDetail, type OpenDecision, type PageView, type TrailFacts } from "../src/view";
+import { buildIndex, listRuns, prRuns, runDetail, type OpenDecision, type PageView, type TrailFacts } from "../src/view";
 import type { DecisionTask } from "../src/waits";
 
 const MIN = 60_000;
@@ -348,6 +349,9 @@ const index = buildIndex({
   latestEvents: new Map([[O, ago(60 * 27)]]),
   // P began as Avery's Discord message: the Discord plugin's starts.authors names them.
   requesters: new Map([[P, { name: "Avery Lane", githubLogin: "avery-lane" }]]),
+  requestersKnown: true,
+  // H's PR merged at 6 h ago by GitHub's clock, from Factory's GitHub read.
+  prEndings: new Map([["https://github.com/example/npi-manager/pull/2859", ago(60 * 6)]]),
 });
 const runs = listRuns(index);
 
@@ -441,6 +445,8 @@ const pr = (repo: string, number: number, title: string, author: string, state: 
   author,
   createdAt: ago(updated + 60 * 20),
   updatedAt: ago(updated),
+  endedAt: state === "merged" || state === "closed" ? ago(updated) : null,
+  inWindow: true,
   ...extra,
 });
 const issue = (repo: string, number: number, title: string, author: string, state: "open" | "closed", updated: number) => ({
@@ -452,6 +458,7 @@ const issue = (repo: string, number: number, title: string, author: string, stat
   author,
   createdAt: ago(updated + 60 * 30),
   updatedAt: ago(updated),
+  inWindow: true,
 });
 const NPI = "example/npi-manager";
 const FACTORY = "example/bb-plugin-factory";
@@ -471,6 +478,8 @@ const github: GithubFacts = {
     pr(NPI, 2870, "Retry failed webhook deliveries", "jordan-reyes", "open", 60 * 5, { checks: "failing" }),
     pr(FACTORY, 31, "Add a dark mode toggle to the dashboard", "jordan-reyes", "open", 60 * 8),
     pr(NPI, 2848, "Bump the PDF library", "jordan-reyes", "closed", 60 * 24 * 3, { checks: "none" }),
+    // Open since before the window: it still counts toward Jordan's open pull requests.
+    pr(NPI, 2611, "Spike: supplier EDI import", "jordan-reyes", "draft", 60 * 24 * 41, { checks: "none", inWindow: false }),
     ...[2840, 2841, 2842, 2843, 2844, 2845].map((number, offset) => pr(NPI, number, `Supplier portal slice ${offset + 1}`, "sam-okafor", "open", 60 * (30 + offset * 7), { checks: offset === 2 ? "failing" : "passing", review: offset === 0 ? "changes_requested" : "review_required" })),
     pr(NPI, 2880, "Tidy the onboarding copy", "peter-demo", "open", 20),
   ],
@@ -505,11 +514,14 @@ const discordThreads: DiscordThreadIn[] = [
 export function demoContributors(state: "ok" | "github-down" | "discord-down" = "ok"): ContributorsView {
   return buildContributors({
     now: NOW,
-    github: state === "github-down" ? { ...github, state: "unavailable", reason: "gh exited with 1: gh: not logged in to any hosts", prs: [], issues: [], viewer: null } : github,
+    github: state === "github-down" ? { ...github, state: "unavailable", reason: GITHUB_FAILURES.not_signed_in, prs: [], issues: [], viewer: null } : github,
     discord: state === "discord-down" ? { state: "unavailable", readAt: null, reason: "The Discord plugin is not running" } : { state: "ok", readAt: ago(2), reason: null, threads: discordThreads },
     runs,
+    runOfPr: prRuns(index),
     rootOf: index.membership.rootOf,
     openPrLimit: 5,
+    owner: { logins: ["peter-demo"], from: "setting" },
+    readAt: ago(2),
   });
 }
 

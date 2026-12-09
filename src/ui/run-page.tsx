@@ -161,7 +161,11 @@ function RunFacts({ summary, now }: { summary: RunSummary; now: number }) {
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <StarterTile starter={summary.starter} />
           <span className="truncate" title={`Started ${dateTime(summary.startedAt)}`}>
-            {summary.requestedBy === null ? summary.starter.label : `${summary.requestedBy.name} from Discord`}
+            {summary.requestedBy === null
+              ? summary.starter.label
+              : summary.requestedBy.name === null
+                ? "A Discord user (the Discord plugin could not say who)"
+                : `${summary.requestedBy.name} from Discord`}
           </span>
         </span>
       ),
