@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { FactoryPage } from "../src/ui/factory-page";
 import { HostProvider, routePath, type FactoryHost } from "../src/ui/host";
 import type { SendMessage } from "../src/ui/composer";
-import { demoDashboard, demoRunDetail, demoRunsList, markRefreshed } from "./world";
+import { demoContributors, demoDashboard, demoRunDetail, demoRunsList, markRefreshed } from "./world";
 
 const listeners = new Set<() => void>();
 const emitChanged = () => listeners.forEach((listener) => listener());
@@ -52,6 +52,8 @@ function Demo() {
     () => ({
       runsList: () => wait(demoRunsList()),
       runDetail: (rootId, view) => wait(demoRunDetail(rootId, view)),
+      // ?contributors=github-down or discord-down shows a source that did not answer.
+      contributorsList: () => wait(demoContributors((new URLSearchParams(location.search).get("contributors") as "github-down" | "discord-down" | null) ?? "ok")),
       dashboardGet: (projectId) => wait(demoDashboard(projectId, refreshing.current)),
       // Like the plugin: Refresh returns at once and the page refetches when the command lands.
       dashboardRefresh: (projectId) => {

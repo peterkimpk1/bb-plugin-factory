@@ -6,15 +6,21 @@ A BB plugin that answers three questions about agent work:
 - who started each one,
 - where each one stands.
 
-It adds a **Factory** panel with three pages:
+It adds a **Factory** panel with four pages:
 
 - **Runs**: one row per run, where a run is a root thread plus its
-  descendants. Each row shows the starter (you, a bot desk, an automation or
-  a parent thread), when it started, the project and machine, its status and
-  its pull request. A standing coordinator, such as the merge queue thread,
-  heads a group of its work items. Three check-in filters sit over the list,
-  each in place of one of Chief's daily check-ins (see below).
-- **Run page**: a timeline beside the selected agent's conversation: each
+  descendants. Each row is its status, its title and one line: its state,
+  how long, and who started it (you, a bot desk, an automation, a parent
+  thread, or a person through Discord). Why it stands there is the row's
+  tooltip; the project, machine, models, branch, task and pull request are
+  on the run page. A standing coordinator, such as the merge queue thread,
+  heads the list as a row of its own. Three check-in filters sit over the
+  list, each in place of one of Chief's daily check-ins (see below).
+- **Contributors**: each collaborator's Discord requests, issues and pull
+  requests over the last 30 days, what waits on your review first. GitHub is
+  read in the background with `gh`; Discord comes from the Discord plugin.
+- **Run page**: the run's facts (why, started by, pull request and checks,
+  branch, task, machine, agents, part of), then a timeline beside the selected agent's conversation: each
   message sent to it and each turn's closing reply, as plain text from the
   index, with a message box under it. **Open thread** opens BB's full thread
   view. The timeline has four
@@ -88,6 +94,7 @@ only does what is not done yet.
 | `src/waits.ts`, `src/timeline.ts` | Wait signals, idle gaps, timeline layout |
 | `src/view.ts` | Builds run summaries, standing coordinators' work items and the bounded run page from a snapshot |
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
+| `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` query and its parsing, and the join of GitHub with the Discord plugin's reply threads |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |

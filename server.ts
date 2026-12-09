@@ -1,5 +1,5 @@
-// Factory views: a read-only index of BB runs, for the Runs list, the run page
-// and the dashboard.
+// Factory views: a read-only index of BB runs, for the Runs list, the run page,
+// Contributors and the dashboard.
 //
 // One background service does all the work. Its pass lists threads, appends
 // each thread's new events past its sequence cursor, gathers the facts that
@@ -9,7 +9,10 @@
 // index from the store. RPC handlers only read what it built, so
 // they answer in milliseconds whatever the size of a run. Per-project
 // commands, set in the plugin settings, supply verification rows and the
-// metrics document. The plugin spawns no thread, sends no message, posts no
+// metrics document. Contributors comes from two more background reads: the
+// Discord plugin's reply threads and run requesters (the FV-23 shared
+// contract), and GitHub's pull requests and issues through the host's `gh`
+// (src/github.ts). The plugin spawns no thread, sends no message, posts no
 // review and merges nothing: every SDK and RPC call here reads.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -25,7 +28,10 @@ import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { latestBlockedNote, type BlockedNote } from "./src/blocked";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
-import { buildIndex, lastIndexedAt, listRuns, pageScope, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
+import { DISCORD_PLUGIN_ID, buildIndex, lastIndexedAt, listRuns, pageScope, prRuns, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
+import { buildContributors, discordFallbackName, type DiscordFacts, type DiscordThreadIn, type GithubFacts } from "./src/contributors";
+import { GITHUB_FAILURES, classifyGhFailure, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, windowStart, type GithubFailure } from "./src/github";
+import { GITHUB_TIMEOUT_MS } from "./src/host-contract";
 import type { DecisionTask, TrailStep } from "./src/waits";
 
 export { rpcContract };
@@ -96,6 +102,20 @@ const GATES_TTL_MS = 30 * 60_000;
 /** Working threads whose newest event is read per pass, when nothing the index holds is newer than about a day. */
 const LATEST_EVENT_READS = 20;
 const LATEST_EVENT_TTL_MS = 10 * 60_000;
+/** GitHub is read again after this long, or at once when its repositories or window change. */
+const GITHUB_TTL_MS = 10 * 60_000;
+/** The most run roots one `starts.authors` call names (the shared contract's cap). */
+const REQUESTER_IDS_MAX = 500;
+const DISCORD_PLUGIN = DISCORD_PLUGIN_ID;
+/** Contributors' reads run on their own loop: after each index pass, and at least this often. */
+const CONTRIBUTORS_IDLE_MS = 60_000;
+/** How long one round of Discord reads may take before it counts as no answer. */
+const DISCORD_DEADLINE_MS = 30_000;
+/** How long one GitHub read of every repository may take before it counts as timed out. */
+const GITHUB_DEADLINE_MS = 3 * 60_000;
+const NOT_READ_YET = "Not read yet";
+/** What Contributors says when the Discord plugin threw: its error text goes to the log only. */
+const DISCORD_NO_ANSWER = "The Discord plugin did not answer";
 type Screenshot = RunDetail["artifacts"]["screenshots"][number];
 
 /**
@@ -230,6 +250,29 @@ const automationsSchema = z.array(
 );
 type Gate = NonNullable<TaskFacts["gates"]>[number];
 const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"];
+// The Discord plugin's reads for Contributors (the FV-23 shared contract,
+// amendment 1). Either answers { available: false, reason } when its bot is
+// off or its store cannot be read; that is unavailable, never empty.
+const discordUnavailableSchema = z.object({ available: z.literal(false), reason: z.string().catch("The Discord plugin is unavailable") });
+const discordThreadSchema = z.object({
+  threadId: z.string(),
+  guildId: z.string().nullable(),
+  channelId: z.string(),
+  authorId: z.string(),
+  authorName: z.string().nullable(),
+  githubLogin: z.string().nullable(),
+  request: z.string(),
+  state: z.enum(["started", "asked", "replied", "refused", "failed", "open"]).catch("open"),
+  openQuestion: z.string().nullable(),
+  runThreadId: z.string().nullable(),
+  taskKey: z.string().nullable(),
+  createdAt: z.number(),
+});
+const contributorThreadsSchema = z.union([discordUnavailableSchema, z.object({ available: z.literal(true), threads: z.array(z.unknown()) })]);
+const startAuthorsSchema = z.union([
+  discordUnavailableSchema,
+  z.record(z.string(), z.object({ authorId: z.string(), authorName: z.string().nullable(), githubLogin: z.string().nullable() })),
+]);
 
 export default createFactoryPlugin();
 
@@ -261,6 +304,36 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         }
       }, `Use a JSON list such as [{"project": "proj_abc", "metrics": "${METRICS_COMMAND_EXAMPLE}"}]`),
       default: "[]",
+    },
+    githubRepos: {
+      type: "string",
+      label: "GitHub repositories for Contributors",
+      description:
+        "owner/name pairs, separated by commas or lines, whose pull requests and issues Contributors lists. Empty reads the repositories your runs' pull requests live in. Read in the background with gh on your first connected machine, never written to.",
+      experimental_schema: z.string().max(2000).refine((value) => parseGithubRepos(value).ok, "Use owner/name pairs such as acme/web, acme/tools"),
+      default: "",
+    },
+    ownerGithubLogins: {
+      type: "string",
+      label: "Your GitHub logins",
+      description:
+        "The GitHub logins whose work is yours, separated by commas: Contributors leaves them out. Empty uses the account gh is signed in as on the machine that reads GitHub; set this when that machine's gh is signed in as someone else, such as a service account.",
+      experimental_schema: z.string().max(500).refine((value) => parseGithubLogins(value).ok, "Use GitHub logins such as peter-kim, peterkim2"),
+      default: "",
+    },
+    githubWindowDays: {
+      type: "number",
+      label: "Days of GitHub activity",
+      description: "Contributors lists pull requests, issues and Discord requests from this many days.",
+      experimental_schema: z.number().int().min(1).max(90),
+      default: 30,
+    },
+    openPrLimit: {
+      type: "number",
+      label: "Open pull requests per person",
+      description: "Contributors flags a person with more open pull requests than this. It only shows the count; nothing is blocked.",
+      experimental_schema: z.number().int().min(1).max(100),
+      default: 5,
     },
   });
   async function projectCommands(): Promise<ProjectCommands> {
@@ -311,6 +384,16 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     pendingThreads: 0,
     /** The thread ids the last pass listed; a deleted thread drops out before the store prunes it. */
     listed: null as Set<string> | null,
+    /** The machine gh runs on for Contributors: the first connected one BB enrolled. */
+    githubHostId: null as string | null,
+    github: { state: "unavailable", readAt: null, reason: NOT_READ_YET, repos: [], windowDays: 30, truncated: [], viewer: null, prs: [], issues: [] } as GithubFacts,
+    discord: { state: "unavailable", readAt: null, reason: NOT_READ_YET } as DiscordFacts,
+    /** Run root → whose Discord message started it. A run's requester never changes, so a failed read keeps these. */
+    requesters: new Map<string, { name: string; githubLogin: string | null }>(),
+    /** False while the Discord plugin cannot say who asked for its runs. */
+    requestersKnown: false,
+    /** When the contributors loop last finished a round; null before the first. */
+    contributorsReadAt: null as number | null,
   };
 
   // Open pages refetch on this signal. It is sent at most once every
@@ -474,6 +557,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const [projects, hosts] = await Promise.all([bb.sdk.projects.list(), bb.sdk.hosts.list()]);
     facts.projectNames = new Map(projects.map((project) => [project.id, project.name]));
     facts.hostNames = new Map(hosts.map((entry) => [entry.id, (entry as { name?: string }).name ?? entry.id]));
+    const connected = (hosts as { id: string; status?: string; createdAt?: number }[])
+      .filter((entry) => entry.status !== "disconnected")
+      .sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
+    facts.githubHostId = connected[0]?.id ?? null;
   }
   async function readDesks(signal: AbortSignal): Promise<void> {
     const { bots } = await callPlugin(signal, "bots-sidebar", "bots_list", null, botsSchema);
@@ -1077,6 +1164,9 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       observedEndings: facts.observedEndings,
       taskLabels: new Map([...facts.taskLabels.entries()].map(([key, entry]) => [key, entry.labels])),
       latestEvents: new Map([...facts.latestEvents].flatMap(([id, entry]) => (entry.at === null ? [] : [[id, entry.at] as const]))),
+      requesters: facts.requesters,
+      requestersKnown: facts.requestersKnown,
+      prEndings: new Map(facts.github.prs.flatMap((pr) => (pr.endedAt === null ? [] : [[pr.url, pr.endedAt] as const]))),
     });
     const runs = listRuns(index);
     built = { index, runs, checkIns: buildCheckIns(index, runs, taskFacts()) };
@@ -1085,6 +1175,184 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       bb.log.info(`index rebuilt: ${threads.length} threads, ${stale.length} re-derived in ${derivedAt - startedAt} ms, ${built.runs.length} runs, ${tookMs} ms in all`);
     }
     changed();
+  }
+
+  // ---------- Contributors: Discord and GitHub, read in the background ----------
+
+  /** A deadline for one read, on top of the service's own stop. */
+  const deadline = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  /** Logs a source's failure once per distinct detail: an unchanged failure would repeat every round. */
+  const logged = new Map<string, string>();
+  function logOnce(source: string, detail: string): void {
+    if (logged.get(source) === detail) return;
+    logged.set(source, detail);
+    bb.log.warn(`${source}: ${detail}`);
+  }
+
+  /**
+   * The Discord plugin's reply threads and the requesters of the runs it
+   * started. A plugin that is not running, throws, or answers
+   * `available: false` reads as unavailable; requests that read while the
+   * run authors do not read as partial. A failure never clears requesters
+   * already known: it leaves the rest unknown.
+   */
+  async function readDiscord(outer: AbortSignal): Promise<void> {
+    const signal = deadline(outer, DISCORD_DEADLINE_MS);
+    const unavailable = (reason: string) => {
+      facts.discord = { state: "unavailable", readAt: facts.discord.readAt, reason: reason.slice(0, 200) };
+      facts.requestersKnown = false;
+    };
+    if (!isRunning(DISCORD_PLUGIN)) return unavailable("The Discord plugin is not running");
+    try {
+      const windowDays = (await settings.get()).githubWindowDays;
+      const result = await callPlugin(signal, DISCORD_PLUGIN, "contributors.threads", { sinceMs: Date.now() - windowDays * DAY_MS }, contributorThreadsSchema);
+      // The contract's reason is written for people to read.
+      if (!result.available) return unavailable(result.reason);
+      const threads: DiscordThreadIn[] = result.threads.flatMap((entry) => {
+        const parsed = discordThreadSchema.safeParse(entry);
+        return parsed.success ? [parsed.data] : [];
+      });
+      const runThreadIds = (built?.runs ?? []).map((run) => run.rootId).slice(0, REQUESTER_IDS_MAX);
+      const authors = runThreadIds.length === 0 ? {} : await callPlugin(signal, DISCORD_PLUGIN, "starts.authors", { runThreadIds }, startAuthorsSchema);
+      if ("available" in authors && authors.available === false) {
+        const reason = String(authors.reason).slice(0, 200);
+        facts.discord = { state: "partial", readAt: Date.now(), reason: `Who asked for the runs Discord started is unavailable: ${reason}`, threads };
+        facts.requestersKnown = false;
+        return;
+      }
+      const record = authors as Record<string, { authorId: string; authorName: string | null; githubLogin: string | null }>;
+      const requesters = new Map(facts.requesters);
+      for (const [rootId, author] of Object.entries(record)) {
+        requesters.set(rootId, { name: author.authorName?.trim() || discordFallbackName(author.authorId), githubLogin: author.githubLogin?.toLowerCase() ?? null });
+      }
+      // Runs that left the index drop out; the rest keep what is known.
+      const live = new Set(built?.runs.map((run) => run.rootId) ?? []);
+      for (const rootId of requesters.keys()) if (!live.has(rootId)) requesters.delete(rootId);
+      facts.requesters = requesters;
+      facts.requestersKnown = true;
+      facts.discord = { state: "ok", readAt: Date.now(), reason: null, threads };
+    } catch (error) {
+      if (outer.aborted) throw error;
+      logOnce("Discord contributors unavailable", String(error));
+      unavailable(DISCORD_NO_ANSWER);
+    }
+  }
+
+  let githubKey = "";
+  let githubTriedAt = 0;
+  /** The pull request URLs the index has seen, for the default repositories. */
+  function knownPrUrls(): string[] {
+    return [...[...facts.prs.values()].map((pr) => pr.url), ...[...facts.recentTerminalPrs.values()].flatMap((prs) => prs.map((pr) => pr.url))];
+  }
+  /** A promise that settles when `promise` does, or rejects when `signal` aborts first: a host call that never answers cannot hold the loop. */
+  function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+  /**
+   * Each configured repository's pull requests and issues, through `gh` on
+   * the host worker. Any repository failing makes GitHub unavailable with
+   * one of four fixed reasons: a partial read would undercount people. What
+   * gh or GitHub said goes to the log only.
+   */
+  async function readGithub(outer: AbortSignal): Promise<void> {
+    const current = await settings.get();
+    const windowDays = current.githubWindowDays;
+    const configured = parseGithubRepos(current.githubRepos);
+    const repos = configured.ok && configured.repos.length > 0 ? configured.repos : reposFromUrls(knownPrUrls());
+    const base = { repos, windowDays, truncated: [] as string[], viewer: null, prs: [], issues: [] };
+    if (!configured.ok) {
+      facts.github = { ...base, state: "off", readAt: null, reason: `The GitHub repositories setting is not valid: ${configured.problem}` };
+      return;
+    }
+    if (repos.length === 0) {
+      facts.github = { ...base, state: "off", readAt: null, reason: "No GitHub repositories: set them in the plugin settings, or wait for a run's pull request" };
+      return;
+    }
+    const key = JSON.stringify([repos, windowDays]);
+    if (key === githubKey && Date.now() - githubTriedAt < GITHUB_TTL_MS) return;
+    githubKey = key;
+    githubTriedAt = Date.now();
+    const failed = (failure: GithubFailure, repo: string, detail: string) => {
+      logOnce("GitHub read for Contributors failed", `${repo}: ${failure}: ${detail}`);
+      facts.github = { ...base, state: "unavailable", readAt: facts.github.readAt, reason: GITHUB_FAILURES[failure] };
+    };
+    const hostId = facts.githubHostId;
+    if (hostId === null) {
+      facts.github = { ...base, state: "unavailable", readAt: facts.github.readAt, reason: "No connected machine to run gh on" };
+      return;
+    }
+    const signal = deadline(outer, GITHUB_DEADLINE_MS);
+    const since = windowStart(Date.now(), windowDays);
+    const read: Pick<GithubFacts, "prs" | "issues" | "truncated"> & { viewer: string | null } = { prs: [], issues: [], truncated: [], viewer: null };
+    for (const repo of repos) {
+      let result;
+      try {
+        await pace(signal);
+        result = await untilAborted(host.call("github_search", { repo, since }, { hostId, signal, timeoutMs: GITHUB_TIMEOUT_MS + 15_000 }), signal);
+      } catch (error) {
+        if (outer.aborted) throw error;
+        return failed(signal.aborted ? "timed_out" : "failed", repo, String(error));
+      }
+      if (result.timedOut || result.code !== 0) return failed(classifyGhFailure(result), repo, `exit ${result.code}: ${result.stderr.trim().slice(-500)}`);
+      const parsed = parseGithubSearch(repo, since, result.stdout);
+      if (!parsed.ok) return failed(parsed.failure, repo, parsed.detail);
+      read.viewer = parsed.viewer;
+      read.prs.push(...parsed.prs);
+      read.issues.push(...parsed.issues);
+      if (parsed.truncated) read.truncated.push(repo);
+    }
+    facts.github = { ...base, ...read, state: "ok", readAt: Date.now(), reason: null };
+  }
+
+  /** Whose work Contributors leaves out: the owner setting, else gh's signed-in account. */
+  async function ownerNow(): Promise<{ logins: string[]; from: "setting" | "gh" | "unknown" }> {
+    const parsed = parseGithubLogins((await settings.get()).ownerGithubLogins);
+    if (parsed.ok && parsed.logins.length > 0) return { logins: parsed.logins, from: "setting" };
+    return facts.github.viewer === null ? { logins: [], from: "unknown" } : { logins: [facts.github.viewer], from: "gh" };
+  }
+
+  // ---------- the contributors loop: never part of the index pass ----------
+
+  const contributorsWake = wakeable();
+  let contributorsDue = false;
+  /** One round: Discord, then GitHub, then a rebuild when what the index takes from them moved. */
+  async function contributorsRound(signal: AbortSignal): Promise<void> {
+    const before = JSON.stringify([[...facts.requesters], facts.requestersKnown, facts.github.prs.map((pr) => [pr.url, pr.endedAt])]);
+    await readDiscord(signal);
+    await readGithub(signal);
+    const after = JSON.stringify([[...facts.requesters], facts.requestersKnown, facts.github.prs.map((pr) => [pr.url, pr.endedAt])]);
+    if (after !== before) await rebuild(signal);
+    facts.contributorsReadAt = Date.now();
+    changed();
+  }
+  async function contributorsLoop(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      if (!contributorsDue) await contributorsWake.wait(CONTRIBUTORS_IDLE_MS, signal);
+      if (signal.aborted) return;
+      // The first round waits for an index pass: requesters name its runs, and default repositories come from its pull requests.
+      if (facts.indexedAt === null) continue;
+      contributorsDue = false;
+      try {
+        await contributorsRound(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        bb.log.warn(`contributors read failed: ${String(error)}`);
+      }
+    }
   }
 
   // ---------- closing replies ----------
@@ -1214,6 +1482,9 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     await source("Closing replies", signal, () => readRecentReplies(signal));
     facts.indexedAt = Date.now();
     changed();
+    // Contributors read on their own loop; the pass never waits for GitHub or Discord.
+    contributorsDue = true;
+    contributorsWake.wake();
     return backlog;
   }
 
@@ -1389,7 +1660,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   }
   bb.background.service("indexer", {
     async start(signal) {
-      await Promise.all([indexLoop(signal), pageLoop(signal)]);
+      await Promise.all([indexLoop(signal), pageLoop(signal), contributorsLoop(signal)]);
     },
   });
   for (const event of ["thread.created", "thread.idle", "thread.active", "thread.failed", "thread.archived"] as const) {
@@ -1554,6 +1825,21 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         if (detail === null) return null;
         return { ...detail, conversation: members.includes(selected) ? conversationOf(index, selected, before ?? null) : null };
       }),
+    // Joins what the background reads stored; it reads nothing itself.
+    contributors_list: () =>
+      timed("contributors_list", "", async () =>
+        buildContributors({
+          now: Date.now(),
+          github: facts.github,
+          discord: facts.discord,
+          runs: built?.runs ?? [],
+          runOfPr: built === null ? new Map() : prRuns(built.index),
+          rootOf: built?.index.membership.rootOf ?? new Map(),
+          openPrLimit: (await settings.get()).openPrLimit,
+          owner: await ownerNow(),
+          readAt: facts.contributorsReadAt,
+        }),
+      ),
     dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => dashboard(projectId)),
     // Starts the metrics command and returns at once; the page refetches when it lands.
     dashboard_refresh: ({ projectId }) =>

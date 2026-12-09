@@ -61,8 +61,9 @@ export const runSummarySchema = z.object({
   failedAt: z.number().nullable(),
   /**
    * When a finished run ended, when the index knows: its last turn's end for
-   * an ending without a merge or close, the 7-day mark for an abandoned one.
-   * Null while it runs, and for a merge or close, whose time BB does not report.
+   * an ending without a merge or close, the 7-day mark for an abandoned one,
+   * and for a merge or close the time Factory's GitHub read gives (BB reports
+   * none). Null while it runs, and for a merge or close GitHub has not given.
    */
   endedAt: z.number().nullable(),
   observedEnding: z.object({ kind: z.enum(["ended", "abandoned"]), at: z.number() }).nullish(),
@@ -85,6 +86,18 @@ export const runSummarySchema = z.object({
   reviewRounds: z.number(),
   /** The model and effort the run's agents last ran on, the most agents first. */
   seats: z.array(z.object({ model: z.string().nullable(), reasoning: z.string().nullable(), agents: z.number() })),
+  /** The root thread's branch, when its environment has one. */
+  branch: z.string().nullable(),
+  /**
+   * Whose Discord message started the run, from the Discord plugin's start
+   * record (its `starts.authors`); null for a run it did not start.
+   */
+  /**
+   * Who asked for the run in Discord, from the Discord plugin's
+   * `starts.authors`. `name` is null when the Discord plugin started the run
+   * but could not say who asked: unknown, never the ordinary starter.
+   */
+  requestedBy: z.object({ name: z.string().nullable(), githubLogin: z.string().nullable(), via: z.literal("discord") }).nullable(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 
@@ -309,6 +322,113 @@ export const dashboardSchema = z.object({
 });
 export type DashboardView = z.infer<typeof dashboardSchema>;
 
+// ---------- Contributors (NM-3477) ----------
+
+/** A source the Contributors view reads: answering, not answering, or not set up. Never read as empty. */
+const contributorSourceSchema = z.object({
+  /** `partial`: part of the read answered, and `reason` says which part did not. */
+  state: z.enum(["ok", "partial", "unavailable", "off"]),
+  /** When the last good read landed; null when none has. */
+  readAt: z.number().nullable(),
+  reason: z.string().nullable(),
+});
+export type ContributorSource = z.infer<typeof contributorSourceSchema>;
+
+/** The run on this BB a request or pull request belongs to. */
+const linkedRunSchema = z.object({ rootId: z.string(), title: z.string(), status: z.enum(RUN_STATUSES) }).nullable();
+
+export const githubPrSchema = z.object({
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  url: z.string(),
+  state: z.enum(["draft", "open", "merged", "closed"]),
+  review: z.enum(["approved", "changes_requested", "review_required", "none"]),
+  /** The head commit's combined checks. */
+  checks: z.enum(["passing", "failing", "pending", "none"]),
+  /** GitHub login, lowercased. */
+  author: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  /** When it merged or closed; null while open. */
+  endedAt: z.number().nullable(),
+  /** Updated inside the window. An open one from before it still counts as open. */
+  inWindow: z.boolean(),
+  run: linkedRunSchema,
+  /**
+   * The run summary behind the pull request: `run` when a run on this BB made
+   * it, `missing` when none reached Factory (the author's BB publishes none yet).
+   */
+  summary: z.enum(["run", "missing"]),
+});
+export type GithubPr = z.infer<typeof githubPrSchema>;
+
+export const githubIssueSchema = z.object({
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  url: z.string(),
+  state: z.enum(["open", "closed"]),
+  author: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  /** Updated inside the window. An open one from before it still counts as open. */
+  inWindow: z.boolean(),
+});
+export type GithubIssue = z.infer<typeof githubIssueSchema>;
+
+/** One of Claudia's reply threads, from the Discord plugin's `contributors.threads`. */
+export const contributorThreadSchema = z.object({
+  threadId: z.string(),
+  /** The Discord thread's link; null when its server is unknown. */
+  url: z.string().nullable(),
+  request: z.string(),
+  state: z.enum(["started", "asked", "replied", "refused", "failed", "open"]),
+  openQuestion: z.string().nullable(),
+  taskKey: z.string().nullable(),
+  createdAt: z.number(),
+  run: linkedRunSchema,
+});
+export type ContributorThread = z.infer<typeof contributorThreadSchema>;
+
+export const contributorSchema = z.object({
+  /** The GitHub login, or `discord:<id>` for a Discord author with no GitHub login. */
+  id: z.string(),
+  name: z.string(),
+  githubLogin: z.string().nullable(),
+  /** Their Discord identity: linked through the Discord plugin's People record, or unlinked; null when none is mapped. */
+  discord: z.object({ authorId: z.string(), linked: z.boolean() }).nullable(),
+  threads: z.array(contributorThreadSchema),
+  prs: z.array(githubPrSchema),
+  issues: z.array(githubIssueSchema),
+  /** Open and draft pull requests; null when GitHub did not answer or the person has no login. */
+  openPrs: z.number().nullable(),
+  /** More open pull requests than the configured limit. */
+  overLimit: z.boolean(),
+  /** Pull requests ready for the owner's review. */
+  needsYou: z.number(),
+  lastActiveAt: z.number().nullable(),
+});
+export type Contributor = z.infer<typeof contributorSchema>;
+
+export const contributorsViewSchema = z.object({
+  now: z.number(),
+  people: z.array(contributorSchema),
+  github: contributorSourceSchema.extend({
+    repos: z.array(z.string()),
+    windowDays: z.number(),
+    /** Repositories whose search hit GitHub's 100-result page. */
+    truncated: z.array(z.string()),
+  }),
+  discord: contributorSourceSchema,
+  openPrLimit: z.number(),
+  /** Whose work is left out as yours: the owner setting, else the login gh is signed in as. */
+  owner: z.object({ logins: z.array(z.string()), from: z.enum(["setting", "gh", "unknown"]) }),
+  /** When the background service last finished reading both sources; null before its first round. */
+  readAt: z.number().nullable(),
+});
+export type ContributorsView = z.infer<typeof contributorsViewSchema>;
+
 export const rpcContract = defineRpcContract({
   runs_list: {
     input: z.null(),
@@ -325,6 +445,10 @@ export const rpcContract = defineRpcContract({
       before: z.number().int().nonnegative().nullable().optional(),
     }),
     output: runDetailSchema.nullable(),
+  },
+  contributors_list: {
+    input: z.null(),
+    output: contributorsViewSchema,
   },
   dashboard_get: {
     input: z.object({ projectId: z.string().nullable() }),
