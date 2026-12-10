@@ -531,6 +531,7 @@ const METRICS_COMMAND = METRICS_COMMAND_EXAMPLE;
 const metricsOutput = JSON.stringify(metricsFixture);
 // The MacBook Pro is not the BB server host: its report marks BB activity
 // unavailable and holds zeros there, so the Dashboard shows the Mac mini's.
+// The same goes for spending, on the Spending tab.
 // Verification is host-local, so its own (smaller) numbers add to the total.
 const NO_CYCLE = { medianMs: null, p75Ms: null, n: null };
 const partialOutput = JSON.stringify({
@@ -547,8 +548,10 @@ const partialOutput = JSON.stringify({
   totals: { ...metricsFixture.totals, humanTurnsPerMergedPr: null },
   cycleTime: { ...metricsFixture.cycleTime, kickoffToPr: NO_CYCLE, kickoffToMerge: NO_CYCLE },
   runsBySeat: [],
-  coverage: { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable" },
-  coverageNotes: ["BB activity is reported by the BB server host.", "bbActivityAndPullRequests: needs bbActivity."],
+  // Spending reads the token ledger, which only the BB server host has.
+  spending: { ...metricsFixture.spending, totals: { ...metricsFixture.spending.totals, costUsd: 0 }, costPerMergedPr: null, bySeat: [], byStage: [], byModel: [], byEpic: [] },
+  coverage: { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable", spending: "unavailable" },
+  coverageNotes: ["BB activity is reported by the BB server host.", "bbActivityAndPullRequests: needs bbActivity.", "spending: the token ledger is on the BB server host."],
 });
 // `?metrics=github-down`: the Mac mini (the BB server host) could not read
 // GitHub, so neither host has turns per merged PR or the kickoff times, while

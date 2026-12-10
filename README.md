@@ -35,7 +35,32 @@ It adds a **Factory** panel with four pages:
   does what the browser does with a link, and in BB's desktop app a right
   click offers Open in browser and Copy link.
 - **Dashboard**: the JSON document a per-project metrics command prints, as
-  charts and tables. The plugin computes no metric.
+  charts and tables. The plugin computes no metric. Productivity shows pull
+  requests, your turns, cycle times and verification. Spending shows cost per
+  merged pull request, spend by day, seat, stage, model and epic, and three
+  scorers, from the optional `spending` and `scorers` sections.
+
+### Spending and scorers scripts
+
+Two scripts print those sections. Each reads one JSON document from
+`--input` or stdin and prints one JSON document; neither runs an agent turn.
+
+```sh
+node scripts/factory-spending.mjs --input ledger.json      # the spending section
+node scripts/factory-spending.mjs --input ledger.json --by-thread
+node scripts/scorers.mjs --input facts.json                # all three scorers
+node scripts/scorers.mjs --input facts.json --scorer reverted-prs
+node scripts/scorers/first-pass-verification.mjs --input facts.json
+```
+
+Spending prices the token totals BB reports for each thread
+(`thread/tokenUsage/updated`) with Burn's list prices, so its totals
+reconcile with Burn for the same threads and UTC days. A model with no price
+keeps its tokens and is named as unpriced. `tests/fixtures/burn-golden.json`
+is Burn's own output for the test's transcript lines; refresh it with
+`node scripts/burn-golden.mjs --burn <Burn's host.mjs>`. The input formats are
+`SpendingCommandInput` in `src/spending.ts` and `ScorersInput` in
+`src/scorers.ts`.
 
 The plugin is read-only except for the run page's message box: it sends what
 a person types there, as their message, to the thread on screen. It sends
@@ -96,7 +121,10 @@ only does what is not done yet.
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
 | `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` query and its parsing, and the join of GitHub with the Discord plugin's reply threads |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
-| `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
+| `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
+| `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts` | Burn's price table, BB token usage read into counts, and the spending section |
+| `src/scorers.ts` | First-pass verification rate, review rounds to acceptance, reverted pull requests |
+| `scripts/` | The spending and scorer scripts, and the Burn golden-file writer |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |
 | `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`), the settings it writes (`defaults.json`) and the routing file it copies (`registry.json`) |
 | `docs/` | The setup guide for a collaborator's own BB |

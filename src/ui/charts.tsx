@@ -1,11 +1,15 @@
-// Two small SVG charts for the dashboard: lines over days and stacked bars
-// over days. Thin marks, a recessive grid, one y axis, a legend for two or
-// more series, and a crosshair that follows the pointer (no click focus).
+// Small SVG charts for the dashboard: lines over days, stacked bars over
+// days, and a bar list for a breakdown. Thin marks, a recessive grid, one y
+// axis, a legend for two or more series, and a crosshair that follows the
+// pointer (no click focus). `format` writes a value, such as dollars, in the
+// axis, tooltip and table; whole counts are the default.
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
 import { shortDay } from "./format";
 
 export type Series = { key: string; label: string; color: string; values: number[] };
+export type Format = (value: number) => string;
+const plain: Format = (value) => String(value);
 
 const HEIGHT = 180;
 const PAD = { top: 12, right: 12, bottom: 24, left: 36 };
@@ -47,7 +51,7 @@ export function Legend({ series }: { series: Pick<Series, "key" | "label" | "col
 
 type Frame = { days: string[]; width: number; max: number; x: (index: number) => number; y: (value: number) => number; band: number };
 
-function ChartFrame({ days, max, children, tooltip, label }: { days: string[]; max: number; children: (frame: Frame) => ReactNode; tooltip: (index: number) => ReactNode; label: string }) {
+function ChartFrame({ days, max, children, tooltip, label, axis }: { days: string[]; max: number; children: (frame: Frame) => ReactNode; tooltip: (index: number) => ReactNode; label: string; axis?: Format }) {
   const [ref, width] = useWidth();
   const [pin, setPin] = useState<number | null>(null);
   const top = niceMax(max);
@@ -90,7 +94,7 @@ function ChartFrame({ days, max, children, tooltip, label }: { days: string[]; m
             <g key={tick}>
               <line x1={PAD.left} x2={width - PAD.right} y1={frame.y(tick)} y2={frame.y(tick)} className="stroke-border" strokeWidth={1} />
               <text x={PAD.left - 6} y={frame.y(tick)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-xs">
-                {Number.isInteger(tick) ? tick : tick.toFixed(1)}
+                {axis !== undefined ? axis(tick) : Number.isInteger(tick) ? tick : tick.toFixed(1)}
               </text>
             </g>
           ))}
@@ -118,24 +122,24 @@ function ChartFrame({ days, max, children, tooltip, label }: { days: string[]; m
   );
 }
 
-function TooltipRows({ series, index }: { series: Series[]; index: number }) {
+function TooltipRows({ series, index, format = plain }: { series: Series[]; index: number; format?: Format }) {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-0.5">
       {series.map((entry) => (
         <div key={entry.key} className="contents">
           <span className="inline-block size-2 rounded-sm" style={{ background: entry.color }} aria-hidden />
           <dt className="text-muted-foreground">{entry.label}</dt>
-          <dd className="text-right font-mono">{entry.values[index] ?? 0}</dd>
+          <dd className="text-right font-mono">{format(entry.values[index] ?? 0)}</dd>
         </div>
       ))}
     </dl>
   );
 }
 
-export function LineChart({ days, series, label }: { days: string[]; series: Series[]; label: string }) {
+export function LineChart({ days, series, label, format, axis }: { days: string[]; series: Series[]; label: string; format?: Format; axis?: Format }) {
   const max = Math.max(0, ...series.flatMap((entry) => entry.values));
   return (
-    <ChartFrame days={days} max={max} label={label} tooltip={(index) => <TooltipRows series={series} index={index} />}>
+    <ChartFrame days={days} max={max} label={label} axis={axis} tooltip={(index) => <TooltipRows series={series} index={index} format={format} />}>
       {(frame) =>
         series.map((entry) => {
           const points = entry.values.map((value, index) => `${frame.x(index)},${frame.y(value)}`).join(" ");
@@ -152,7 +156,7 @@ export function LineChart({ days, series, label }: { days: string[]; series: Ser
   );
 }
 
-export function StackedBars({ days, series, label }: { days: string[]; series: Series[]; label: string }) {
+export function StackedBars({ days, series, label, format = plain, axis }: { days: string[]; series: Series[]; label: string; format?: Format; axis?: Format }) {
   const totals = days.map((_, index) => series.reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0));
   const max = Math.max(0, ...totals);
   return (
@@ -160,10 +164,11 @@ export function StackedBars({ days, series, label }: { days: string[]; series: S
       days={days}
       max={max}
       label={label}
+      axis={axis}
       tooltip={(index) => (
         <>
-          <TooltipRows series={series} index={index} />
-          {series.length > 1 ? <div className="mt-1 flex justify-between border-t border-border pt-1"><span className="text-muted-foreground">Total</span><span className="font-mono">{totals[index]}</span></div> : null}
+          <TooltipRows series={series} index={index} format={format} />
+          {series.length > 1 ? <div className="mt-1 flex justify-between border-t border-border pt-1"><span className="text-muted-foreground">Total</span><span className="font-mono">{format(totals[index] ?? 0)}</span></div> : null}
         </>
       )}
     >
@@ -203,7 +208,7 @@ export function StackedBars({ days, series, label }: { days: string[]; series: S
 }
 
 /** The same numbers as a table: the chart's text alternative and the relief for low-contrast hues. */
-export function SeriesTable({ days, series, className }: { days: string[]; series: Series[]; className?: string }) {
+export function SeriesTable({ days, series, className, formats }: { days: string[]; series: Series[]; className?: string; formats?: Record<string, Format> }) {
   return (
     <div className={cn("overflow-x-auto", className)}>
       <table className="w-full text-xs">
@@ -220,12 +225,44 @@ export function SeriesTable({ days, series, className }: { days: string[]; serie
             <tr key={day} className="border-t border-border">
               <td className="py-1 pr-3 font-sans">{shortDay(day)}</td>
               {series.map((entry) => (
-                <td key={entry.key} className="px-2 py-1 text-right">{entry.values[index] ?? 0}</td>
+                <td key={entry.key} className="px-2 py-1 text-right">{(formats?.[entry.key] ?? plain)(entry.values[index] ?? 0)}</td>
               ))}
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+export type BarRow = { key: string; label: string; value: number; detail?: string; muted?: boolean };
+
+/**
+ * One bar per row, longest first as given, each labelled with its value. A
+ * breakdown's chart; every bar has its value in text, so no hue carries
+ * meaning on its own.
+ */
+export function BarList({ rows, format, color = "var(--s1)", label }: { rows: BarRow[]; format: Format; color?: string; label: string }) {
+  const max = Math.max(0, ...rows.map((row) => row.value));
+  return (
+    <ul className="space-y-2" aria-label={label}>
+      {rows.map((row) => (
+        <li key={row.key} className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_8rem] items-center gap-x-3 text-xs">
+          <span className={cn("truncate", row.muted ? "text-muted-foreground" : null)} title={row.label}>
+            {row.label}
+          </span>
+          <span className="h-2.5 rounded-sm bg-muted" aria-hidden>
+            <span
+              className={cn("block h-full rounded-sm", row.muted ? "bg-muted-foreground/50" : null)}
+              style={{ width: `${max > 0 ? (row.value / max) * 100 : 0}%`, background: row.muted ? undefined : color }}
+            />
+          </span>
+          <span className="text-right font-mono">
+            {format(row.value)}
+            {row.detail === undefined ? null : <span className="ml-1.5 text-muted-foreground">{row.detail}</span>}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
