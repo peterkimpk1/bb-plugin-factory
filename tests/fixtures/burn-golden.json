@@ -1,0 +1,136 @@
+{
+  "about": "Burn's own reports for tests/fixtures/burn-sessions.json, written by scripts/burn-golden.mjs. Do not edit by hand.",
+  "burnHostSha256": "4443cb565df9f6bdb01320aaa829f48bda0f2940e14ca134e984d1c2b0171c16",
+  "threads": [
+    {
+      "threadId": "thr_burnaaaa01",
+      "costUsd": 0.5650599999999999,
+      "tokens": {
+        "input": 55,
+        "output": 5400,
+        "cacheRead": 152200,
+        "cacheWrite": 53300,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-01",
+          "costUsd": 0.46726399999999996,
+          "tokens": {
+            "input": 16,
+            "output": 2400,
+            "cacheRead": 48000,
+            "cacheWrite": 51200,
+            "reasoning": 0
+          }
+        },
+        {
+          "day": "2026-12-02",
+          "costUsd": 0.097796,
+          "tokens": {
+            "input": 39,
+            "output": 3000,
+            "cacheRead": 104200,
+            "cacheWrite": 2100,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-opus-5-5",
+          "costUsd": 0.5650599999999999,
+          "tokens": 210955
+        }
+      ]
+    },
+    {
+      "threadId": "thr_burnbbbb02",
+      "costUsd": 0.33513250000000006,
+      "tokens": {
+        "input": 53100,
+        "output": 4600,
+        "cacheRead": 372000,
+        "cacheWrite": 25500,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-02",
+          "costUsd": 0.3049,
+          "tokens": {
+            "input": 2100,
+            "output": 3700,
+            "cacheRead": 310000,
+            "cacheWrite": 25000,
+            "reasoning": 0
+          }
+        },
+        {
+          "day": "2026-12-03",
+          "costUsd": 0.030232500000000002,
+          "tokens": {
+            "input": 51000,
+            "output": 900,
+            "cacheRead": 62000,
+            "cacheWrite": 500,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-opus-5-5[1m]",
+          "costUsd": 0.2804,
+          "tokens": 323100
+        },
+        {
+          "key": "claude-code/claude-haiku-5-5",
+          "costUsd": 0.030232500000000002,
+          "tokens": 114400
+        },
+        {
+          "key": "claude-code/claude-sonnet-5-5",
+          "costUsd": 0.0245,
+          "tokens": 17700
+        }
+      ]
+    },
+    {
+      "threadId": "thr_burncccc03",
+      "costUsd": 0.005350000000000001,
+      "tokens": {
+        "input": 9010,
+        "output": 1250,
+        "cacheRead": 41000,
+        "cacheWrite": 200,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-02",
+          "costUsd": 0.005350000000000001,
+          "tokens": {
+            "input": 9010,
+            "output": 1250,
+            "cacheRead": 41000,
+            "cacheWrite": 200,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-fable-5-1",
+          "costUsd": 0.005350000000000001,
+          "tokens": 1260
+        },
+        {
+          "key": "claude-code/gpt-6.2-sol",
+          "costUsd": 0,
+          "tokens": 50200
+        }
+      ]
+    }
+  ]
+}

@@ -25,3 +25,22 @@ test("a turn stored as Peter's before the rename reads as yours, and message tex
   );
   db.close();
 });
+
+test("token usage: every thread is read again for its latest token usage, and stored events stay", () => {
+  const db = new Database(":memory:");
+  const before = STORE_MIGRATIONS.length - 1;
+  for (const migration of STORE_MIGRATIONS.slice(0, before)) db.exec(migration);
+  db.prepare("INSERT INTO thread_events (thread_id, seq, payload) VALUES (?, ?, ?)").run("thr_a", 4, JSON.stringify({ seq: 4, type: "turn-completed", outcome: "completed", error: null }));
+  db.prepare("INSERT INTO thread_cursors (thread_id, last_seq, read_updated_at) VALUES (?, ?, ?)").run("thr_a", 900, 1234);
+
+  db.exec(STORE_MIGRATIONS[before]);
+
+  assert.deepEqual(db.prepare("SELECT last_seq, read_updated_at FROM thread_cursors").get(), { last_seq: 0, read_updated_at: 0 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM thread_events").get().n, 1);
+  db.close();
+});
+
+test("the index asks BB for token usage events", async () => {
+  const { INDEXED_EVENT_TYPES } = await import("../src/events.ts");
+  assert.ok(INDEXED_EVENT_TYPES.includes("thread/tokenUsage/updated"));
+});
