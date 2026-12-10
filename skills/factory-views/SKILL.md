@@ -86,7 +86,15 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   A person's page leads with what needs you, then Discord requests, pull
   requests (open, merged, closed) and issues. A pull request any thread of a
   run on this BB made links to that run; an open one with none says "Summary
-  missing". Your own work is left out: the logins in **Your GitHub logins**,
+  missing". A pull request no run here made opens its own page in Factory
+  (`contributors/<person>/pr/<owner>/<name>/<number>`), with GitHub one click
+  away: its head SHA, the head commit's hosted checks with their links, the
+  verification receipts published on it, and screenshots from its
+  description and latest comments. The contributor's receipt is information
+  they produced on their own machine; your qualification is a receipt
+  posted by one of your GitHub logins at the exact head. The page says which
+  is which, and whether each is for the current head, an older one, or
+  missing. Your own work is left out: the logins in **Your GitHub logins**,
   else the account `gh` is signed in as (the footer says which). Contributors
   is read on its own loop after each index pass, so a slow GitHub or Discord
   never holds up Runs: GitHub with `gh` on the first connected machine,
@@ -351,6 +359,11 @@ example document under a "Sample data" banner.
   POST). It asks for the first 100 pull requests and 100 issues updated in
   the window, and the first 100 open ones whatever their age, with when each
   pull request merged or closed. A merged run's time on Runs comes from it.
+  After a good read, the 20 most recently updated open pull requests no run
+  here made by someone else get one more constant query each: the head
+  commit's first 50 checks, and the description and last 30 comments, from
+  which only receipt status words and digests and images on GitHub's
+  attachment hosts are kept.
 - **Your GitHub logins** (`ownerGithubLogins`): whose work Contributors
   leaves out. Empty uses the account `gh` is signed in as on the reading
   machine; set it when that machine's `gh` is someone else's, such as a

@@ -21,3 +21,15 @@ test("the existing routes are unchanged", () => {
   assert.deepEqual(parseRoute("runs/thr_abc"), { page: "run", rootId: "thr_abc", threadId: null });
   assert.deepEqual(parseRoute("dashboard/proj_x"), { page: "dashboard", projectId: "proj_x" });
 });
+
+test("a contributor's pull request has its own page under the person, and round-trips", () => {
+  const route = { page: "contributor-pr", personId: "avery-lane", repo: "acme/web", number: 2868 };
+  assert.equal(routePath(route), "contributors/avery-lane/pr/acme/web/2868");
+  assert.deepEqual(parseRoute("contributors/avery-lane/pr/acme/web/2868"), route);
+  assert.deepEqual(parseRoute("contributors/avery-lane/pr/Acme/Web/2868"), route, "repositories are lowercased, as the read stores them");
+  const discord = { page: "contributor-pr", personId: "discord:100000000000004321", repo: "acme/web.site", number: 7 };
+  assert.deepEqual(parseRoute(routePath(discord)), discord);
+  for (const bad of ["contributors/avery-lane/pr/acme/web/0", "contributors/avery-lane/pr/acme/web/x", "contributors/avery-lane/pr/acme/web", "contributors/avery-lane/pr/ac;me/web/1", "contributors/avery-lane/pr/acme/web/99999999999"]) {
+    assert.deepEqual(parseRoute(bad), { page: "contributors", personId: "avery-lane" }, bad);
+  }
+});

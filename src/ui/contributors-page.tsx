@@ -5,6 +5,8 @@
 // their own, badged. A source that did not answer says so: a count it would
 // give reads "Unavailable", never 0. A person's page leads with what needs
 // you, then Discord requests, pull requests (open, merged, closed) and issues.
+// A pull request no run on this BB made opens its page in Factory
+// (contributor-pr-page.tsx), with GitHub one click away beside it.
 import { useMemo, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -15,6 +17,7 @@ import { chipClass } from "./checkin-bar";
 import { ago, dateTime, initials, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { Icon, type IconName } from "./icon";
+import { isPlainClick, pullRequestHref } from "./links";
 import { EmptyState, NoticeBadge, SourceBanner, Spinner, StatusGlyph } from "./parts";
 
 type Filter = "everyone" | "needs-you" | "open-prs" | "not-linked";
@@ -229,7 +232,7 @@ function PersonRow({ person, view, now, onOpen }: { person: Contributor; view: C
   );
 }
 
-function Tile({ name, large = false }: { name: string; large?: boolean }) {
+export function Tile({ name, large = false }: { name: string; large?: boolean }) {
   return (
     <span className={cn("inline-flex shrink-0 items-center justify-center rounded-full border border-border bg-muted font-medium text-muted-foreground", large ? "size-9 text-sm" : "size-6 text-xs")} aria-hidden>
       {initials(name)}
@@ -272,6 +275,7 @@ export function PersonPage({ personId }: { personId: string }) {
   const ready = person.prs.filter(readyForReview);
   const open = (url: string) => host.openUrl(url);
   const openRun = (rootId: string) => host.go({ page: "run", rootId, threadId: null });
+  const openDetail = (pr: GithubPr) => host.go({ page: "contributor-pr", personId: person.id, repo: pr.repo, number: pr.number });
   const identity = [
     person.githubLogin === null ? "No GitHub login" : `@${person.githubLogin} on GitHub`,
     person.discord === null ? (discordOk ? "no Discord mapping" : "Discord unavailable") : person.discord.linked ? "Discord linked in People" : "Discord, not linked",
@@ -310,12 +314,12 @@ export function PersonPage({ personId }: { personId: string }) {
       <List>
         {groupPrs(person.prs.filter((pr) => pr.inWindow)).map((group) => (
           <Group key={group.label} label={group.label} count={group.prs.length} none={`None ${group.label.toLowerCase()}`}>
-            {group.prs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} />)}
+            {group.prs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} onDetail={openDetail} />)}
           </Group>
         ))}
         {olderOpenPrs.length === 0 ? null : (
           <Group label={`Open, last updated before the ${data.github.windowDays} days`} count={olderOpenPrs.length}>
-            {olderOpenPrs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} />)}
+            {olderOpenPrs.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} onDetail={openDetail} />)}
           </Group>
         )}
       </List>
@@ -365,7 +369,7 @@ export function PersonPage({ personId }: { personId: string }) {
       </header>
       {ready.length === 0 ? null : (
         <Section title="Needs you" count={ready.length} note="Only you merge">
-          <List>{ready.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} />)}</List>
+          <List>{ready.map((pr) => <PrRow key={pr.url} pr={pr} now={now} onOpen={open} onRun={openRun} onDetail={openDetail} />)}</List>
         </Section>
       )}
       <Section title="Discord requests" count={discordOk && person.discord !== null ? person.threads.length : null} note="Claudia's reply threads">
@@ -382,7 +386,7 @@ export function PersonPage({ personId }: { personId: string }) {
   );
 }
 
-function Section({ title, count, note, children }: { title: string; count: number | null; note?: string; children: ReactNode }) {
+export function Section({ title, count, note, children }: { title: string; count: number | null; note?: string; children: ReactNode }) {
   return (
     <section className="space-y-1.5">
       <h2 className="flex items-baseline gap-2 text-sm font-medium">
@@ -395,7 +399,7 @@ function Section({ title, count, note, children }: { title: string; count: numbe
   );
 }
 
-function List({ children }: { children: ReactNode }) {
+export function List({ children }: { children: ReactNode }) {
   return <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">{children}</ul>;
 }
 
@@ -410,7 +414,7 @@ function Group({ label, count, none, children }: { label: string; count: number;
   );
 }
 
-function SectionEmpty({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
+export function SectionEmpty({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
   return (
     <div className="flex flex-col items-center gap-1.5 rounded-lg border border-border px-6 py-6 text-center">
       <Icon name={icon} className="size-5 text-muted-foreground" aria-hidden />
@@ -431,6 +435,7 @@ function ItemRow({
   run,
   onOpen,
   onRun,
+  onTitle,
 }: {
   icon: ReactNode;
   title: string;
@@ -441,13 +446,22 @@ function ItemRow({
   run: GithubPr["run"];
   onOpen: (url: string) => void;
   onRun?: (rootId: string) => void;
+  /** Where the title leads inside Factory; the item's URL then shows as its own GitHub link. */
+  onTitle?: () => void;
 }) {
   return (
     <li className="grid grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 px-3 py-2.5">
       <span className="mt-0.5">{icon}</span>
       <span className="min-w-0">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {url === null ? (
+          {onTitle !== undefined ? (
+            <>
+              <button type="button" onClick={onTitle} className="min-w-0 cursor-pointer truncate text-left text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                {title}
+              </button>
+              {url === null ? null : <GithubLink url={url} onOpen={onOpen} />}
+            </>
+          ) : url === null ? (
             <span className="min-w-0 truncate text-sm font-medium">{title}</span>
           ) : (
             <a
@@ -480,17 +494,17 @@ function ItemRow({
   );
 }
 
-const PR_GLYPH: Record<GithubPr["state"], { icon: IconName; className: string; label: string }> = {
+export const PR_GLYPH: Record<GithubPr["state"], { icon: IconName; className: string; label: string }> = {
   open: { icon: "GitPullRequest", className: "text-emerald-600 dark:text-emerald-400", label: "Open" },
   draft: { icon: "GitPullRequestDraft", className: "text-muted-foreground", label: "Draft" },
   merged: { icon: "GitMerge", className: "text-violet-700 dark:text-violet-300", label: "Merged" },
   closed: { icon: "GitPullRequestClosed", className: "text-muted-foreground", label: "Closed" },
 };
-const CHECKS: Record<GithubPr["checks"], string> = { passing: "checks passing", failing: "checks failing", pending: "checks running", none: "no checks" };
-const REVIEW: Record<GithubPr["review"], string | null> = { approved: "approved", changes_requested: "changes requested", review_required: null, none: null };
-const repoName = (repo: string) => repo.split("/")[1] ?? repo;
+export const CHECKS: Record<GithubPr["checks"], string> = { passing: "checks passing", failing: "checks failing", pending: "checks running", none: "no checks" };
+export const REVIEW: Record<GithubPr["review"], string | null> = { approved: "approved", changes_requested: "changes requested", review_required: null, none: null };
+export const repoName = (repo: string) => repo.split("/")[1] ?? repo;
 
-function PrRow({ pr, now, onOpen, onRun }: { pr: GithubPr; now: number; onOpen: (url: string) => void; onRun: (rootId: string) => void }) {
+function PrRow({ pr, now, onOpen, onRun, onDetail }: { pr: GithubPr; now: number; onOpen: (url: string) => void; onRun: (rootId: string) => void; onDetail: (pr: GithubPr) => void }) {
   const glyph = PR_GLYPH[pr.state];
   const ready = readyForReview(pr);
   const line = [
@@ -513,6 +527,8 @@ function PrRow({ pr, now, onOpen, onRun }: { pr: GithubPr; now: number; onOpen: 
       run={pr.run}
       onOpen={onOpen}
       onRun={onRun}
+      // A run on this BB has its own page; GitHub-only work opens its detail here.
+      onTitle={pr.run === null ? () => onDetail(pr) : undefined}
       badge={
         // Only where it bears on a review: an open pull request no run here made.
         pr.summary === "missing" && pr.state === "open" ? (
@@ -523,6 +539,28 @@ function PrRow({ pr, now, onOpen, onRun }: { pr: GithubPr; now: number; onOpen: 
         ) : null
       }
     />
+  );
+}
+
+/** A small "GitHub" link beside a title that leads inside Factory. Only an https github.com URL becomes one. */
+export function GithubLink({ url, onOpen, label = "GitHub" }: { url: string; onOpen: (url: string) => void; label?: string }) {
+  const href = pullRequestHref(url);
+  if (href === null) return null;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(event) => {
+        if (!isPlainClick(event)) return;
+        event.preventDefault();
+        onOpen(href);
+      }}
+      className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <Icon name="ExternalLink" className="size-3" aria-hidden />
+      {label}
+    </a>
   );
 }
 

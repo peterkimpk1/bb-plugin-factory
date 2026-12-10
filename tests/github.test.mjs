@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
-const { GITHUB_FAILURES, GITHUB_QUERY, classifyGhFailure, githubArgs, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, searchStrings } = await import("../src/github.ts");
+const { GITHUB_DETAIL_QUERY, GITHUB_FAILURES, GITHUB_QUERY, classifyGhFailure, githubArgs, githubDetailArgs, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, searchStrings } = await import("../src/github.ts");
 
 const T = Date.parse("2026-12-09T12:00:00.000Z");
 const SINCE = "2026-11-09";
@@ -124,10 +124,31 @@ test("the read cannot write: one constant query document, no mutation, and only 
   }
   assert.deepEqual(fields, ["query", "prs", "issues", "open"]);
   assert.equal(rest[1], `query=${GITHUB_QUERY}`);
-  // The host worker spawns gh with exactly these arguments and nothing else.
+  // The host worker spawns gh in one place, only with these two argument builders.
   const host = readFileSync(new URL("../host.ts", import.meta.url), "utf8");
-  const spawns = host.match(/spawn\("gh",[^)]*\)/g) ?? [];
-  assert.deepEqual(spawns.map((call) => call.replace(/\s+/g, " ")), ['spawn("gh", githubArgs(repo, since)']);
+  assert.equal((host.match(/spawn\("gh"/g) ?? []).length, 1);
+  assert.deepEqual([...host.matchAll(/runGh\((\w+)\(/g)].map((match) => match[1]).sort(), ["githubArgs", "githubDetailArgs"]);
+});
+
+test("the detail read is one more constant query: one pull request by owner, name and number, bounded checks and comments, never a mutation", () => {
+  assert.match(GITHUB_DETAIL_QUERY.trimStart(), /^query\(/);
+  assert.doesNotMatch(GITHUB_DETAIL_QUERY, /\b(mutation|subscription)\b/i);
+  assert.match(GITHUB_DETAIL_QUERY, /contexts\(first: 50\)/);
+  assert.match(GITHUB_DETAIL_QUERY, /comments\(last: 30\)/);
+  assert.match(GITHUB_DETAIL_QUERY, /\.\.\. on CheckRun \{[^}]*detailsUrl/);
+  assert.match(GITHUB_DETAIL_QUERY, /\.\.\. on StatusContext \{[^}]*targetUrl/);
+  assert.deepEqual(githubDetailArgs("acme/web", 2868), ["api", "graphql", "-f", `query=${GITHUB_DETAIL_QUERY}`, "-f", "owner=acme", "-f", "name=web", "-F", "number=2868"]);
+  for (const [repo, number] of [["acme/web; rm -rf /", 1], ["acme", 1], ["acme/web", 0], ["acme/web", 1.5], ["acme/web", -3], ["acme/web", 1e12], ["acme/web", "@/etc/passwd"]]) {
+    assert.throws(() => githubDetailArgs(repo, number), `${repo} ${number}`);
+  }
+  // Comment bodies stay out of the search: 200 results with their comments could pass the output cap.
+  assert.doesNotMatch(GITHUB_QUERY, /comments|body/);
+});
+
+test("each pull request carries its head commit's SHA; a malformed one is null", () => {
+  const parsed = parseGithubSearch("acme/web", SINCE, reply([pr(1, { headRefOid: "a".repeat(40) }), pr(2, { headRefOid: "nope" }), pr(3)], []));
+  assert.deepEqual(parsed.prs.map((entry) => [entry.number, entry.headSha]), [[1, "a".repeat(40)], [2, null], [3, null]]);
+  assert.match(GITHUB_QUERY, /headRefOid/);
 });
 
 test("open pull requests and issues count whatever their age: the open search adds those last updated before the window", () => {
