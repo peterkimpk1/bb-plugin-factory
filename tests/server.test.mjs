@@ -1,5 +1,5 @@
-// The real server.ts on the SDK's fake plugin host: an index pass, the four
-// RPC methods, the incremental event cursor, the metrics command, the
+// The real server.ts on the SDK's fake plugin host: an index pass, the RPC
+// methods, the incremental event cursor, the metrics command, the
 // read-only guarantee (every SDK and plugin call it makes is a read), and the
 // limits that keep it safe on a live server: handlers only read what the
 // service stored, a stop or reload ends the service within a second, and a
@@ -210,6 +210,10 @@ async function start(
         githubCalls.push(call);
         return world.github?.(call) ?? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 40, timedOut: false };
       }
+      if (call.method === "github_pr_detail") {
+        githubCalls.push(call);
+        return world.githubDetail?.(call) ?? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 40, timedOut: false };
+      }
       hostCalls.push(call);
       return { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
     },
@@ -251,7 +255,7 @@ function assertReadOnly(harness, hostCalls, githubCalls = []) {
   }
   assert.equal(harness.pendingInteractions.length, 0, "asked a question");
   for (const call of hostCalls) assert.equal(call.method, "run_command");
-  for (const call of githubCalls) assert.equal(call.method, "github_search");
+  for (const call of githubCalls) assert.ok(["github_search", "github_pr_detail"].includes(call.method), call.method);
 }
 
 test("an index pass groups threads into runs and explains where each stands", async () => {
@@ -1660,4 +1664,81 @@ test("the run summary carries the root thread's branch", async () => {
   const { runs } = await harness.callRpc("runs_list", null);
   assert.equal(runs.find((run) => run.rootId === "thr_root000001").branch, "feat/NM-3430-views");
   assert.equal(runs.find((run) => run.rootId === "thr_failed0001").branch, null);
+});
+
+// ---------- a contributor's GitHub-only pull request (NM-3732) ----------
+
+const HEAD_SHA = "a".repeat(40);
+function detailStdout(number, extra = {}) {
+  const receipt = ["<!-- npi-verification-receipt -->", "## Verification receipt", "", "- Status: **satisfied**", `- Verified HEAD: \`${HEAD_SHA}\``, `- Receipt: \`${"c".repeat(64)}\``].join("\n");
+  return JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          number,
+          url: `https://github.com/example/factory/pull/${number}`,
+          headRefOid: HEAD_SHA,
+          body: "![Screen](https://github.com/user-attachments/assets/screen-1)",
+          commits: { nodes: [{ commit: { oid: HEAD_SHA, statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 1, nodes: [{ __typename: "CheckRun", name: "unit", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/example/factory/actions/runs/1", completedAt: GH_NOW }] } } } }] },
+          comments: { totalCount: 1, nodes: [{ url: `https://github.com/example/factory/pull/${number}#issuecomment-1`, createdAt: GH_NOW, updatedAt: GH_NOW, author: { __typename: "User", login: "jordan-reyes" }, body: receipt }] },
+          ...extra,
+        },
+      },
+    },
+  });
+}
+
+test("the background pass reads detail only for open GitHub-only pull requests by contributors, and the detail handler only reads what it stored", async () => {
+  const world = worldWith({
+    pluginRpc: discordRpc(),
+    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(43, "Owner-Me"), ghPrNode(44, "jordan-reyes", { isDraft: true, headRefOid: HEAD_SHA }), ghPrNode(45, "jordan-reyes", { state: "MERGED" })])),
+    githubDetail: (call) => ghOk(detailStdout(call.input.number)),
+  });
+  const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, world);
+  await refreshOnce(harness);
+  const detailCalls = githubCalls.filter((call) => call.method === "github_pr_detail");
+  assert.deepEqual(detailCalls.map((call) => [call.input.repo, call.input.number]), [["example/factory", 44]], "not #41 (a run here made it), #43 (yours) or #45 (merged)");
+  assert.equal(detailCalls[0].hostId, "host_mbp");
+
+  const before = githubCalls.length;
+  const view = await harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 44 });
+  await harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 45 });
+  await harness.callRpc("contributors_list", null);
+  assert.equal(githubCalls.length, before, "no handler calls GitHub");
+  assert.equal(view.pr.state, "draft");
+  assert.equal(view.pr.headSha, HEAD_SHA);
+  assert.equal(view.person.id, "jordan-reyes");
+  assert.equal(view.detail.headSha, HEAD_SHA);
+  assert.deepEqual(view.detail.checks.map((check) => [check.name, check.outcome, check.url]), [["unit", "passing", "https://github.com/example/factory/actions/runs/1"]]);
+  assert.deepEqual(view.detail.receipts.map((receipt) => [receipt.source, receipt.head, receipt.status]), [["contributor", "current", "satisfied"]]);
+  assert.deepEqual(view.detail.screenshots.map((shot) => shot.url), ["https://github.com/user-attachments/assets/screen-1"]);
+  assert.equal(view.github.state, "ok");
+
+  const merged = await harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 45 });
+  assert.equal(merged.detail, null);
+  assert.match(merged.detailNote, /open pull requests/);
+  const absent = await harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 999 });
+  assert.equal(absent.pr, null);
+  await assert.rejects(harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "../etc", number: 1 }));
+  await assert.rejects(harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 0 }));
+  assertReadOnly(harness, hostCalls, githubCalls);
+  await harness.dispose();
+});
+
+test("a failed detail read leaves GitHub answering and says why with a fixed reason; GitHub's text goes to the log only", async () => {
+  const marker = "MARKER-9d1c";
+  const world = worldWith({
+    pluginRpc: discordRpc(),
+    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(44, "jordan-reyes", { isDraft: true })])),
+    githubDetail: () => ghOk(JSON.stringify({ errors: [{ message: `Could not resolve ${marker}` }] })),
+  });
+  const { harness } = await start({ githubRepos: "example/factory" }, {}, world);
+  await refreshOnce(harness);
+  const list = await harness.callRpc("contributors_list", null);
+  assert.equal(list.github.state, "ok", "one pull request's detail failing is not GitHub failing");
+  const view = await harness.callRpc("contributor_pr", { personId: "jordan-reyes", repo: "example/factory", number: 44 });
+  assert.equal(view.detail, null);
+  assert.equal(view.detailNote, "The GitHub read failed; the plugin log has the detail");
+  assert.ok(!JSON.stringify(view).includes(marker));
+  await harness.dispose();
 });
