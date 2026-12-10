@@ -97,7 +97,9 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   its runs does not, Discord reads as partly unavailable and a run it started
   says "a Discord user" until the Discord plugin can say who. Merge
   coordinator threads are runs, never contributors.
-- **Dashboard**: renders the JSON printed by the project's metrics command.
+- **Dashboard**: renders the JSON printed by the project's metrics command,
+  on two tabs: Productivity, and Spending (cost per merged PR, spend by day,
+  seat, stage, model and epic, and the three scorers).
   It computes no metric itself.
 
 ## Check-ins
@@ -317,6 +319,23 @@ function reads the thread's title words, task labels, Trail step and depth.
       the hosts missing from the total with their notes.
     - A section that no host reports in full reads "Unavailable", with the
       reports' notes.
+    - `spending` and `scorers` are optional sections, shown on the Spending
+      tab. Each comes whole from one report that has it, like BB activity. A
+      report without them reads them unavailable, never as zero spend; when
+      no report has either, the tab says the command reports no spending
+      yet. `node scripts/scorers.mjs` and `node scripts/factory-spending.mjs`
+      in this plugin print them; on the BB server host,
+      `node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db --claude-projects ~/.claude/projects --since 7d --merged-prs <n>`
+      reads the plugin's own store read only. Spending is list-price spend at
+      Burn's prices. Claude Code threads with a transcript are priced per
+      call and reconcile with Burn for the same days; a fork leaves out the
+      calls it copied from its source, as Burn does. Other threads use BB's
+      token totals, counted per provider as Burn counts them: Claude Code per
+      run, Codex as one growing total that a fork carries over. They cannot
+      tier a total of several calls and date each total when BB reported it;
+      for Claude Code they also leave out subagents and miss runs the index
+      never saw. The section's notes say how many threads each source priced.
+      A model with no price keeps its tokens and is named as unpriced.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.

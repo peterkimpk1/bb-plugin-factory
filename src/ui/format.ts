@@ -75,3 +75,29 @@ export function initials(label: string): string {
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
+
+/** Dollars as a stat shows them: cents under $1,000, whole dollars above, "–" for none. */
+export function usd(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "–";
+  const whole = Math.abs(value) >= 1000;
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 });
+}
+
+/** Large counts in short form: 980, 12.4K, 3.2M, 1.1B. */
+export function compactCount(value: number): string {
+  const abs = Math.abs(value);
+  for (const [size, suffix] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
+    if (abs >= size) {
+      const scaled = value / size;
+      return `${Math.abs(scaled) >= 100 ? Math.round(scaled) : Number(scaled.toFixed(1))}${suffix}`;
+    }
+  }
+  return String(Math.round(value));
+}
+
+/** A rate from 0 to 1 as a percentage, such as 70.7%; "–" for none. */
+export function percent(rate: number | null): string {
+  if (rate === null || !Number.isFinite(rate)) return "–";
+  const value = Math.round(rate * 1000) / 10;
+  return `${value >= 10 || Number.isInteger(value) ? Math.round(value) : value.toFixed(1)}%`;
+}

@@ -505,6 +505,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       branch: thread.environmentBranchName,
       hostId: thread.environmentHostId,
       hasPendingInteraction: thread.hasPendingInteraction,
+      sourceThreadId: thread.sourceThreadId ?? null,
     };
   }
   async function listThreads(archived: boolean, signal: AbortSignal): Promise<ThreadFacts[]> {

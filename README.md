@@ -35,7 +35,61 @@ It adds a **Factory** panel with four pages:
   does what the browser does with a link, and in BB's desktop app a right
   click offers Open in browser and Copy link.
 - **Dashboard**: the JSON document a per-project metrics command prints, as
-  charts and tables. The plugin computes no metric.
+  charts and tables. The plugin computes no metric. Productivity shows pull
+  requests, your turns, cycle times and verification. Spending shows cost per
+  merged pull request, spend by day, seat, stage, model and epic, and three
+  scorers, from the optional `spending` and `scorers` sections.
+
+### Spending and scorers scripts
+
+Two scripts print those sections. Each reads one JSON document from
+`--input` or stdin and prints one JSON document; neither runs an agent turn.
+
+```sh
+# The spending section from the plugin's own store, on the BB server host
+node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db \
+  --claude-projects ~/.claude/projects --since 7d --merged-prs 53
+node scripts/factory-spending.mjs --input ledger.json      # from a JSON document
+node scripts/factory-spending.mjs --input ledger.json --by-thread
+node scripts/scorers.mjs --input facts.json                # all three scorers
+node scripts/scorers.mjs --input facts.json --scorer reverted-prs
+node scripts/scorers/first-pass-verification.mjs --input facts.json
+```
+
+`--db` opens the store read only (`<BB data dir>/plugins/factory-views/data.db`;
+the default data dir is `~/.bb`). The metrics command can run this and put
+its output in the document's `spending` key; `--epics` takes a JSON file
+mapping task keys to epics.
+
+Spending uses Burn's list prices, its Anthropic and Codex tables, and has two
+sources:
+
+- A Claude Code thread whose transcript is under `--claude-projects` (found
+  through the session ids BB records in `thread/identity`) is priced per API
+  call, exactly as Burn prices it: long-context tiers, calls split at UTC
+  midnight, one-hour cache writes and subagents. A fork leaves out what it
+  copied from its source, as in Burn: every message id its source's sessions
+  hold, and every line dated before the fork was created. The source comes
+  from BB's `sourceThreadId`, or from the transcript's `forkedFrom` when the
+  source is not in the store. These threads reconcile with Burn for the same
+  days.
+- Every other thread is priced from BB's token totals
+  (`thread/tokenUsage/updated`), counted the way its provider counts them, as
+  Burn's own reader of these events does. Claude Code's total counts the calls
+  since a provider run began, so each run counts on its own. Codex's keeps
+  growing across runs, so only its growth counts, a native child's turns keep
+  their own counter, and a fork starts from its source's total. A total of one
+  Codex call takes the long-context tier. These totals cannot tier a total of
+  several calls and date each total when BB reported it; for Claude Code they
+  also leave out subagents and miss a run whose last total BB replaced before
+  the index read it. The section's notes say how many threads each source
+  priced, and name any fork whose source total is unknown.
+
+A model with no price keeps its tokens and is named as unpriced. `tests/fixtures/burn-golden.json`
+is Burn's own output for the test's transcript lines; refresh it with
+`node scripts/burn-golden.mjs --burn <Burn's host.mjs>`. The input formats are
+`SpendingCommandInput` in `src/spending.ts` and `ScorersInput` in
+`src/scorers.ts`.
 
 The plugin is read-only except for the run page's message box: it sends what
 a person types there, as their message, to the thread on screen. It sends
@@ -96,7 +150,10 @@ only does what is not done yet.
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
 | `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` query and its parsing, and the join of GitHub with the Discord plugin's reply threads |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
-| `src/metrics.ts` | Metrics contract version 1 (lenient zod schema) |
+| `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
+| `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts` | Burn's price table, BB token usage read into counts, and the spending section |
+| `src/scorers.ts` | First-pass verification rate, review rounds to acceptance, reverted pull requests |
+| `scripts/` | The spending and scorer scripts, and the Burn golden-file writer |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |
 | `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`), the settings it writes (`defaults.json`) and the routing file it copies (`registry.json`) |
 | `docs/` | The setup guide for a collaborator's own BB |

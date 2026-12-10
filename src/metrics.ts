@@ -24,8 +24,14 @@ export const METRICS_COMMAND_EXAMPLE = "npm run --silent metrics:factory -- --si
  * the report says so and both `bbActivity` and `pullRequests` are complete.
  * A report that leaves it out derives it from those two.
  */
-export type CoverageSection = "pullRequests" | "bbActivity" | "verification" | "bbActivityAndPullRequests";
+export type CoverageSection = "pullRequests" | "bbActivity" | "verification" | "bbActivityAndPullRequests" | "spending" | "scorers";
 export type Coverage = Record<CoverageSection, "complete" | "unavailable">;
+/**
+ * `spending` and `scorers` are optional sections. Each is complete only when
+ * the document has it and its coverage does not say otherwise; a document
+ * from before them, or one whose section is damaged, reads it unavailable,
+ * never as zero spend. The document-level transform below applies that.
+ */
 const coverageSchema = z.unknown().optional().transform((value): Coverage => {
   const record = typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   const section = (key: CoverageSection) =>
@@ -33,7 +39,14 @@ const coverageSchema = z.unknown().optional().transform((value): Coverage => {
   const pullRequests = section("pullRequests");
   const bbActivity = section("bbActivity");
   const both = section("bbActivityAndPullRequests") === "complete" && pullRequests === "complete" && bbActivity === "complete";
-  return { pullRequests, bbActivity, verification: section("verification"), bbActivityAndPullRequests: both ? "complete" : "unavailable" };
+  return {
+    pullRequests,
+    bbActivity,
+    verification: section("verification"),
+    bbActivityAndPullRequests: both ? "complete" : "unavailable",
+    spending: section("spending"),
+    scorers: section("scorers"),
+  };
 });
 
 const count = z.number().finite().nonnegative().catch(0);
@@ -45,7 +58,75 @@ const stat = z
   })
   .catch({ medianMs: null, p75Ms: null, n: null });
 
-export const metricsSchema = z.object({
+const usd = z.number().finite().nonnegative().catch(0);
+const share = z.number().finite().min(0).max(1).catch(0);
+const rate = z.number().finite().min(0).max(1).nullable().catch(null);
+const breakdownRow = z.object({ label: z.string().catch("Unknown"), costUsd: usd, tokens: count, share });
+const breakdown = z.array(breakdownRow).catch([]);
+const ZERO_TOKENS = { uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, processed: 0 };
+
+/** The optional spending section: what scripts/factory-spending.mjs prints. */
+const spendingSchema = z.object({
+  currency: z.literal("USD").catch("USD"),
+  pricingSource: z.string().catch(""),
+  pricing: z
+    .object({ status: z.enum(["complete", "partial"]).catch("partial"), unpricedTokens: count, unpricedModels: z.array(z.string()).catch([]) })
+    .catch({ status: "partial", unpricedTokens: 0, unpricedModels: [] }),
+  totals: z.object({
+    costUsd: usd,
+    estimatedCostUsd: usd,
+    loggedCostUsd: z.number().finite().nonnegative().nullable().catch(null),
+    cacheSavingsUsd: usd,
+    tokens: z.object({ uncachedInput: count, cachedInput: count, cacheWrite: count, output: count, processed: count }).catch(ZERO_TOKENS),
+  }),
+  mergedPrs: z.number().int().nonnegative().nullable().catch(null),
+  costPerMergedPr: z.number().finite().nonnegative().nullable().catch(null),
+  series: z.object({ days: z.array(z.string()).catch([]), costUsd: z.array(usd).catch([]), tokens: z.array(count).catch([]) }).catch({ days: [], costUsd: [], tokens: [] }),
+  bySeat: breakdown,
+  byStage: breakdown,
+  byModel: z.array(breakdownRow.extend({ pricingStatus: z.enum(["listed", "alias", "logged", "unknown"]).catch("unknown") })).catch([]),
+  byEpic: breakdown,
+  notes: z.array(z.string()).catch([]),
+});
+export type Spending = z.infer<typeof spendingSchema>;
+export type SpendingRow = Spending["bySeat"][number];
+
+/** The optional scorers section: what scripts/scorers.mjs prints. */
+const scorersSchema = z.object({
+  firstPassVerification: z.object({ passedFirstPass: count, total: count, rate }).catch({ passedFirstPass: 0, total: 0, rate: null }),
+  reviewRounds: z
+    .object({
+      median: z.number().finite().nonnegative().nullable().catch(null),
+      p75: z.number().finite().nonnegative().nullable().catch(null),
+      n: z.number().int().nonnegative().nullable().catch(null),
+    })
+    .catch({ median: null, p75: null, n: null }),
+  revertedPullRequests: z
+    .object({
+      reverted: count,
+      merged: count,
+      rate,
+      refs: z.array(z.object({ number: z.number().int().positive(), title: z.string().catch(""), revertedBy: z.string().catch("") })).catch([]),
+    })
+    .catch({ reverted: 0, merged: 0, rate: null, refs: [] }),
+});
+export type Scorers = z.infer<typeof scorersSchema>;
+
+/**
+ * An optional section: absent, null or damaged reads as null, so the rest of
+ * the document still parses. A section must hold at least one of `keys` as an
+ * object, so a stray value is not read as a section of fallbacks.
+ */
+const optionalSection = <T extends z.ZodType>(schema: T, keys: readonly string[]) =>
+  z.preprocess(
+    (value) => {
+      const record = typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+      return record !== null && keys.some((key) => typeof record[key] === "object" && record[key] !== null) ? record : null;
+    },
+    schema.nullable().catch(null),
+  );
+
+const documentSchema = z.object({
   version: z.literal(1),
   generatedAt: z.string(),
   window: z.object({ since: z.string(), until: z.string(), bucket: z.string().catch("day") }),
@@ -84,9 +165,20 @@ export const metricsSchema = z.object({
     )
     .catch([]),
   runsBySeat: z.array(z.object({ seat: z.string(), model: z.string().catch(""), runs: count })).catch([]),
+  spending: optionalSection(spendingSchema, ["totals"]),
+  scorers: optionalSection(scorersSchema, ["firstPassVerification", "reviewRounds", "revertedPullRequests"]),
   coverage: coverageSchema,
   coverageNotes: z.array(z.string()).catch([]).default([]),
 });
+
+export const metricsSchema = documentSchema.transform((doc) => ({
+  ...doc,
+  coverage: {
+    ...doc.coverage,
+    spending: doc.spending === null ? ("unavailable" as const) : doc.coverage.spending,
+    scorers: doc.scorers === null ? ("unavailable" as const) : doc.coverage.scorers,
+  },
+}));
 export type Metrics = z.infer<typeof metricsSchema>;
 export type CycleStat = Metrics["cycleTime"]["kickoffToPr"];
 
@@ -124,6 +216,13 @@ export function parseMetrics(stdout: string): MetricsParse {
   metrics.series.runsStarted = pad(metrics.series.runsStarted, 0);
   metrics.series.humanTurns = pad(metrics.series.humanTurns, { start: 0, steer: 0, recover: 0, review: 0 });
   metrics.series.verification = pad(metrics.series.verification, { passed: 0, failed: 0 });
+  if (metrics.spending !== null) {
+    const series = metrics.spending.series;
+    const days = series.days.length;
+    const fit = (values: number[]) => [...values.slice(0, days), ...Array.from({ length: Math.max(0, days - values.length) }, () => 0)];
+    series.costUsd = fit(series.costUsd);
+    series.tokens = fit(series.tokens);
+  }
   return { ok: true, metrics };
 }
 
@@ -139,12 +238,16 @@ export type HostReport = { hostId: string; hostLabel: string; metrics: Metrics }
  * - `bbActivityAndPullRequests`: turns per merged PR and the kickoff cycle
  *   times, which need both of the above from one report.
  *
+ * - `spending`: cost by day, seat, stage, model and epic, from the token
+ *   ledger only the BB server host reads.
+ * - `scorers`: first-pass verification, review rounds and reverted PRs.
+ *
  * The report on screen is used when it has the section complete. Otherwise
  * the section comes whole from the newest report that has it complete, and is
  * never summed across hosts. A report that marks a section unavailable holds
  * zeros there, which are never drawn.
  */
-export type WholeSection = "pullRequests" | "bbActivity" | "bbActivityAndPullRequests";
+export type WholeSection = "pullRequests" | "bbActivity" | "bbActivityAndPullRequests" | "spending" | "scorers";
 export type SectionSource =
   | { kind: "own" }
   | { kind: "host"; hostLabel: string; metrics: Metrics }
@@ -205,8 +308,19 @@ export function dashboardSources(shown: HostReport, reports: readonly HostReport
     pullRequests: sectionSource("pullRequests", shown, all),
     bbActivity: sectionSource("bbActivity", shown, all),
     bbActivityAndPullRequests: sectionSource("bbActivityAndPullRequests", shown, all),
+    spending: sectionSource("spending", shown, all),
+    scorers: sectionSource("scorers", shown, all),
     verification: verificationSource(all),
   };
+}
+
+/**
+ * Whether any report has the optional section at all, complete or not. With
+ * none, the project's metrics command does not report it yet, which the page
+ * says plainly instead of calling it unavailable.
+ */
+export function sectionReported(section: "spending" | "scorers", reports: readonly HostReport[]): boolean {
+  return reports.some((report) => report.metrics[section] !== null);
 }
 
 function notesOf(reports: readonly HostReport[]): string[] {

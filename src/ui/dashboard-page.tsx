@@ -1,16 +1,18 @@
 // Dashboard: renders the metrics document the project's metrics command
 // prints. It computes no metric of its own.
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "./icon";
 import { cn } from "@/lib/utils";
 import sampleDocument from "../fixtures/metrics-v1.json";
-import { dashboardSources, METRICS_COMMAND_EXAMPLE, parseMetrics, type CycleStat, type DashboardSources, type HostReport, type Metrics, type SectionSource, type VerificationSource } from "../metrics";
+import { dashboardSources, METRICS_COMMAND_EXAMPLE, parseMetrics, type CycleStat, type DashboardSources, type HostReport, type Metrics, type VerificationSource } from "../metrics";
 import type { CommandState, DashboardView } from "../contract";
-import { LineChart, Legend, SeriesTable, StackedBars, type Series } from "./charts";
-import { ago, compactDuration, dateTime, plural, shortDay } from "./format";
+import type { Series } from "./charts";
+import { Card, ChartCard, listOf, reportedBy, sectionMetrics, Stat, windowOf, type View } from "./dashboard-parts";
+import { ago, compactDuration, dateTime, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { EmptyState, Listbox, Spinner, Tabs } from "./parts";
+import { SpendingView } from "./spending-view";
 
 /**
  * Categorical slots 1–4 and two status hues from the validated reference
@@ -20,8 +22,6 @@ import { EmptyState, Listbox, Spinner, Tabs } from "./parts";
  */
 const PALETTE =
   "[--s1:#257de0] [--s2:#f47230] [--s3:#00b894] [--s4:#f2a600] dark:[--s1:#338ced] dark:[--s2:#e76624] dark:[--s3:#00a888] dark:[--s4:#d28e05] [--good:#0aac23] [--critical:#dc3c3d]";
-
-type View = "charts" | "tables";
 
 export function DashboardPage({ projectId }: { projectId: string | null }) {
   const host = useHost();
@@ -88,35 +88,28 @@ export function DashboardPage({ projectId }: { projectId: string | null }) {
           onChange={setTab}
           className="flex-1"
         />
-        {tab === "productivity" ? (
-          <div className="mb-1 inline-flex rounded-md border border-border p-0.5" role="group" aria-label="Show as">
-            {(["charts", "tables"] as const).map((entry) => (
-              <button
-                key={entry}
-                type="button"
-                aria-pressed={view === entry}
-                onClick={() => setView(entry)}
-                className={cn("h-7 cursor-pointer rounded-sm px-2.5 text-xs", view === entry ? "bg-state-active text-foreground" : "text-muted-foreground hover:text-foreground")}
-              >
-                {entry === "charts" ? "Charts" : "Tables"}
-              </button>
-            ))}
-          </div>
-        ) : null}
+        <div className="mb-1 inline-flex rounded-md border border-border p-0.5" role="group" aria-label="Show as">
+          {(["charts", "tables"] as const).map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              aria-pressed={view === entry}
+              onClick={() => setView(entry)}
+              className={cn("h-7 cursor-pointer rounded-sm px-2.5 text-xs", view === entry ? "bg-state-active text-foreground" : "text-muted-foreground hover:text-foreground")}
+            >
+              {entry === "charts" ? "Charts" : "Tables"}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {tab === "spending" ? (
-        <EmptyState icon="Wallet" title="No spending yet">
-          The metrics contract has no spending section. This tab fills in when the metrics command reports one.
-        </EmptyState>
-      ) : (
-        <Productivity data={data} state={state} view={view} />
-      )}
+      <DashboardBody data={data} state={state} view={view} tab={tab} />
     </div>
   );
 }
 
-function Productivity({ data, state, view }: { data: DashboardView; state: CommandState | null; view: View }) {
+/** One tab of the report on screen: the sample document until the project has a metrics command. */
+function DashboardBody({ data, state, view, tab }: { data: DashboardView; state: CommandState | null; view: View; tab: "productivity" | "spending" }) {
   const parsed = useMemo(() => (state?.output == null ? null : parseMetrics(state.output)), [state?.output]);
   // Every machine's last good report: a section one report leaves out comes from another that has it.
   const reports = useMemo(
@@ -141,7 +134,7 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
             </p>
           </div>
         </div>
-        {SAMPLE.ok ? <MetricsView metrics={SAMPLE.metrics} sources={SAMPLE_SOURCES!} view={view} error={null} command={null} /> : null}
+        {SAMPLE.ok ? <TabView tab={tab} metrics={SAMPLE.metrics} sources={SAMPLE_SOURCES!} reports={SAMPLE_REPORTS} view={view} error={null} command={null} /> : null}
       </div>
     );
   }
@@ -153,29 +146,23 @@ function Productivity({ data, state, view }: { data: DashboardView; state: Comma
       </EmptyState>
     );
   }
-  const sources = dashboardSources({ hostId: state?.hostId ?? "", hostLabel: state?.hostLabel ?? "", metrics: parsed.metrics }, reports);
-  return <MetricsView metrics={parsed.metrics} sources={sources} view={view} error={state?.error ?? null} command={data.command} />;
+  const shown: HostReport = { hostId: state?.hostId ?? "", hostLabel: state?.hostLabel ?? "", metrics: parsed.metrics };
+  const sources = dashboardSources(shown, reports);
+  const all = reports.some((report) => report.hostId === shown.hostId) ? reports : [shown, ...reports];
+  return <TabView tab={tab} metrics={parsed.metrics} sources={sources} reports={all} view={view} error={state?.error ?? null} command={data.command} />;
+}
+
+type TabProps = { metrics: Metrics; sources: DashboardSources; reports: readonly HostReport[]; view: View; error: string | null; command: string | null };
+function TabView({ tab, ...props }: TabProps & { tab: "productivity" | "spending" }) {
+  return tab === "spending" ? <SpendingView {...props} /> : <MetricsView {...props} />;
 }
 
 /** The contract's example document, shown (and labelled) until a project has a metrics command. */
 const SAMPLE = parseMetrics(JSON.stringify(sampleDocument));
-const SAMPLE_SOURCES = SAMPLE.ok ? dashboardSources({ hostId: "sample", hostLabel: "Sample", metrics: SAMPLE.metrics }, []) : null;
+const SAMPLE_REPORTS: HostReport[] = SAMPLE.ok ? [{ hostId: "sample", hostLabel: "Sample", metrics: SAMPLE.metrics }] : [];
+const SAMPLE_SOURCES = SAMPLE.ok ? dashboardSources(SAMPLE_REPORTS[0]!, []) : null;
 
 const NO_STAT: CycleStat = { medianMs: null, p75Ms: null, n: null };
-
-/** The section's numbers: this report's own, another host's whole report, or null when no host has them. */
-function sectionMetrics(source: SectionSource, own: Metrics): Metrics | null {
-  return source.kind === "own" ? own : source.kind === "host" ? source.metrics : null;
-}
-function reportedBy(source: SectionSource): string | null {
-  return source.kind === "host" ? `Reported by ${source.hostLabel}` : null;
-}
-function windowOf(days: readonly string[]): string {
-  return days.length === 0 ? "" : `${shortDay(days[0]!)} – ${shortDay(days.at(-1)!)}`;
-}
-function listOf(names: readonly string[]): string {
-  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
 /** Which hosts the verification total covers, and which are missing from it. */
 function verificationNote(source: VerificationSource): string | null {
   if (source.hosts.length === 0) return null;
@@ -183,7 +170,7 @@ function verificationNote(source: VerificationSource): string | null {
   return `${listOf(source.hosts)} only; ${listOf(source.missing.map((entry) => entry.hostLabel))} unavailable`;
 }
 
-function MetricsView({ metrics, sources, view, error, command }: { metrics: Metrics; sources: DashboardSources; view: View; error: string | null; command: string | null }) {
+function MetricsView({ metrics, sources, view, error, command }: TabProps) {
   // Each section comes whole from one report that has it complete, or (verification) from the hosts that do.
   // A section a report marks unavailable holds zeros, which are never drawn.
   const pr = sectionMetrics(sources.pullRequests, metrics);
@@ -351,31 +338,6 @@ function MetricsView({ metrics, sources, view, error, command }: { metrics: Metr
   );
 }
 
-function Card({ title, subtitle = null, children, actions }: { title: string; subtitle?: string | null; children: ReactNode; actions?: ReactNode }) {
-  return (
-    <section className="rounded-lg border border-border bg-card p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-baseline gap-2 text-sm font-medium">
-          {title}
-          {subtitle === null ? null : <span className="text-xs font-normal text-muted-foreground">{subtitle}</span>}
-        </h2>
-        {actions}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Stat({ label, value, note }: { label: string; value: string; note: string }) {
-  return (
-    <section className="rounded-lg border border-border bg-card p-4">
-      <h2 className="text-xs text-muted-foreground">{label}</h2>
-      <div className="mt-1 font-mono text-2xl">{value}</div>
-      <div className="mt-1 truncate text-xs text-muted-foreground">{note}</div>
-    </section>
-  );
-}
-
 function Cycle({ label, stat, note }: { label: string; stat: CycleStat; note: string | null }) {
   const detail = [stat.p75Ms === null ? null : `p75 ${compactDuration(stat.p75Ms)}`, stat.n === null ? null : plural(stat.n, "PR"), note].filter(Boolean).join(" · ");
   return (
@@ -384,44 +346,5 @@ function Cycle({ label, stat, note }: { label: string; stat: CycleStat; note: st
       <div className="mt-1 font-mono text-2xl">{compactDuration(stat.medianMs)}</div>
       <div className="mt-1 text-xs text-muted-foreground">{detail}</div>
     </div>
-  );
-}
-
-function ChartCard({
-  title,
-  series,
-  days,
-  view,
-  kind,
-  source = null,
-  unavailable = false,
-}: {
-  title: string;
-  series: Series[];
-  days: string[];
-  view: View;
-  kind: "line" | "bars";
-  /** "Reported by <host>" when the numbers come from another machine's report. */
-  source?: string | null;
-  unavailable?: boolean;
-}) {
-  const total = series.map((entry) => `${entry.label} ${entry.values.reduce((sum, value) => sum + value, 0)}`).join(", ");
-  if (unavailable) {
-    return (
-      <Card title={title}>
-        <p className="py-10 text-center text-sm text-muted-foreground">Unavailable</p>
-      </Card>
-    );
-  }
-  return (
-    <Card title={title} subtitle={source} actions={view === "charts" ? <Legend series={series} /> : null}>
-      {view === "tables" ? (
-        <SeriesTable days={days} series={series} />
-      ) : kind === "line" ? (
-        <LineChart days={days} series={series} label={`${title}: ${total}`} />
-      ) : (
-        <StackedBars days={days} series={series} label={`${title}: ${total}`} />
-      )}
-    </Card>
   );
 }

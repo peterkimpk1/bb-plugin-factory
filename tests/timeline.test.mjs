@@ -229,21 +229,22 @@ function reportWithout(sections, note) {
 }
 const host = (hostId, hostLabel, metrics) => ({ hostId, hostLabel, metrics });
 
-const ALL_COMPLETE = { pullRequests: "complete", bbActivity: "complete", verification: "complete", bbActivityAndPullRequests: "complete" };
+const ALL_COMPLETE = { pullRequests: "complete", bbActivity: "complete", verification: "complete", bbActivityAndPullRequests: "complete", spending: "complete", scorers: "complete" };
 
 test("a document without coverage is complete, and an unknown coverage value is unavailable", () => {
   assert.deepEqual(parseMetrics(FIXTURE).metrics.coverage, ALL_COMPLETE);
   const odd = JSON.parse(FIXTURE);
   odd.coverage = { bbActivity: "partial" };
-  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable" });
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "complete", bbActivity: "unavailable", verification: "complete", bbActivityAndPullRequests: "unavailable", spending: "complete", scorers: "complete" });
   odd.coverage = "partial";
-  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "unavailable", bbActivity: "unavailable", verification: "unavailable", bbActivityAndPullRequests: "unavailable" });
+  assert.deepEqual(parseMetrics(JSON.stringify(odd)).metrics.coverage, { pullRequests: "unavailable", bbActivity: "unavailable", verification: "unavailable", bbActivityAndPullRequests: "unavailable", spending: "unavailable", scorers: "unavailable" });
 });
 
 test("FV-7's committed sample (npi-manager PR #3835 at 0a46802b3) parses with all four sections complete", () => {
   const parsed = parseMetrics(readFileSync(new URL("./fixtures/factory-metrics-v1.json", import.meta.url), "utf8"));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.metrics.coverage, ALL_COMPLETE);
+  // It predates spending and scorers, so those read as unavailable, not as zero.
+  assert.deepEqual(parsed.metrics.coverage, { ...ALL_COMPLETE, spending: "unavailable", scorers: "unavailable" });
   assert.equal(parsed.metrics.totals.humanTurnsPerMergedPr, 2);
 });
 

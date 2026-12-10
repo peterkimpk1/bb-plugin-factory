@@ -17,3 +17,10 @@ test("clock, dateTime and shortDay read exactly as the Date methods they replace
   }
   assert.equal(shortDay("not a day"), "not a day");
 });
+
+test("spending reads in dollars, short counts and percentages", async () => {
+  const { compactCount, percent, usd } = await import("../src/ui/format.ts");
+  assert.deepEqual([usd(0), usd(0.4213), usd(24.238), usd(1284.6), usd(null)], ["$0.00", "$0.42", "$24.24", "$1,285", "–"]);
+  assert.deepEqual([compactCount(980), compactCount(12_400), compactCount(3_150_014_299), compactCount(412_000_000)], ["980", "12.4K", "3.2B", "412M"]);
+  assert.deepEqual([percent(0.7069), percent(0.0377), percent(0.07), percent(0), percent(1), percent(null)], ["71%", "3.8%", "7%", "0%", "100%", "–"]);
+});

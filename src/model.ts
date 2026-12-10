@@ -2,6 +2,8 @@
 // fills it from BB, the pure modules derive runs from it, and the RPC sends it
 // to the page.
 
+import type { TokenCounts } from "./pricing";
+
 export const COLUMNS = ["lead", "build", "review", "qualify"] as const;
 export type Column = (typeof COLUMNS)[number];
 export const COLUMN_LABELS: Record<Column, string> = {
@@ -27,6 +29,8 @@ export type ThreadFacts = {
   branch: string | null;
   hostId: string | null;
   hasPendingInteraction: boolean;
+  /** The thread this one was forked from; absent in facts stored before forks were read. */
+  sourceThreadId?: string | null;
 };
 
 /** Who asked for a turn. */
@@ -35,11 +39,33 @@ export type Requester = (typeof REQUESTERS)[number];
 
 /** A thread event the index keeps, cut down to the fields it reads. */
 export type SlimEvent =
-  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; permission?: string | null; senderThreadId?: string | null; text: string }
-  | { seq: number; at: number; type: "turn-started" }
+  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; permission?: string | null; senderThreadId?: string | null; seat?: string | null; text: string }
+  /** A turn began. A provider's native child turn names the parent's tool call that started it. */
+  | { seq: number; at: number; type: "turn-started"; turnId?: string; parentToolCallId?: string }
   | { seq: number; at: number; type: "turn-completed"; outcome: TurnOutcome; error: string | null }
   | { seq: number; at: number; type: "interaction"; interactionId: string; status: string; kind: string; prompt: string }
-  | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string };
+  | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string }
+  /**
+   * BB's token totals for a provider session (`sessionId`), with `last`, the
+   * call that brought them there. What a total adds up depends on the
+   * provider (src/spending.ts): Claude Code's counts the calls since the
+   * provider run (`runId`, "da8ddec1ea" of turn "da8ddec1ea-t3") began;
+   * Codex's keeps growing across runs. BB keeps only the latest report per
+   * thread, so the index keeps each one it reads. `cacheTtlMs` is the prompt
+   * cache's lifetime, when the provider says.
+   */
+  | ({
+      seq: number;
+      at: number;
+      type: "token-usage";
+      cacheTtlMs: number | null;
+      turnId?: string | null;
+      runId?: string | null;
+      sessionId?: string | null;
+      last?: TokenCounts | null;
+    } & TokenCounts)
+  /** The provider's session id for the thread, from `thread/identity`: where its transcript is. */
+  | { seq: number; at: number; type: "identity"; sessionId: string };
 
 export type TurnOutcome = "completed" | "failed" | "interrupted";
 
