@@ -258,7 +258,7 @@ Setting up the Factory in your BB.
 ✓ Factory installed.
   Installing Discord Notifications from github.com/peterkimpk1/bb-plugin-discord-notifications (main). This can take a few minutes.
 ✓ Discord Notifications installed.
-✓ Routing file copied to ~/.config/bb-factory/registry.json (routing v1, 5 seats).
+✓ Routing file copied to ~/.config/bb-factory/registry.json (routing v2, 4 seats).
 ✓ Factory settings: 1 setting already as the repository sets it.
 ✓ Discord Notifications settings: set notifyStops = false, registryPath = "/Users/you/.config/bb-factory/registry.json"; 1 setting already as the repository sets it.
 ✓ Claude Code is signed in as you@example.com (Max).
@@ -430,7 +430,7 @@ changes the key when someone stops working with him.
 
 The setup command never asks for this key and cannot read it. Until the key
 is in, your bot still answers, but it routes only a message that names its
-kind of work, such as `#ui-small`, and the setup command reminds you on a
+kind of work, such as `#ui`, and the setup command reminds you on a
 line that starts with `•`.
 
 **You should see:** the **TypeSafe API key for Jev** box shows `[set]`, and
@@ -488,14 +488,14 @@ fix the typo on the login page #dry
 If the Jev key is not in yet (step 17), name the kind of work yourself:
 
 ```text
-fix the typo on the login page #ui-small #dry
+fix the typo on the login page #ui #dry
 ```
 
 **You should see:** within a few seconds, your bot opens a thread under your
 message and replies in it. The reply is a dry run: it names the kind of work
-your message is, such as `ui-small`, and the agent seat that would take it.
-It starts nothing. When Jev is not sure, the bot asks you to pick between its
-two best guesses.
+your message is, such as `ui`, and the agent seat that would take it.
+It starts nothing. When Jev is not sure, the message goes to `general`; the
+bot does not ask you to pick.
 
 Then run the setup command from step 9 once more. It should say your bot has
 read your message, and its last line should now be:
@@ -513,18 +513,32 @@ You are set up.
 
 #### Which sign-in each kind of work needs
 
-The routing file sends each kind of work to a seat, and each seat runs on
-Claude or on Codex. Your bot only replies for now, so every route works
-before you sign in to Codex in Part 8.
+The routing file has four kinds of work. Each goes to one seat, and each
+seat names the model it runs on.
 
-| Kind of work | Seat | Runs on |
-| --- | --- | --- |
-| `ui`, `ui-small` | ui-author | Claude |
-| `long-horizon` | lead | Claude |
-| `triage` | light | Claude |
-| `complex-backend` | hard-backend | Codex |
-| `review`, `chore`, `planning` | chores-reviews | Codex |
-| `ui-revamp-pair` | ui-author and hard-backend | Claude and Codex |
+| Kind of work | What it covers | Seat | Runs on |
+| --- | --- | --- | --- |
+| `ui` | Any screen work, small or large | ui-author | Opus 5.5, high, on Claude |
+| `complex-backend` | Migrations with RLS or privileged functions, ledger and costing math, sync, METRC, concurrency, and performance | hard-backend | Gemini 4 Neon on Antigravity; without it, Opus 5.5, high, on Claude |
+| `long-horizon` | An epic, or a delivery over several pull requests | lead | Gemini 4 Neon on Antigravity; without it, Fable 5.2, high, on Claude |
+| `general` | Everything else: bugs, chores, tests, reviews, planning, docs and questions | general | Opus 5.5, high, on Claude |
+
+Peter runs `complex-backend` and `long-horizon` on Gemini 4 Neon through
+Antigravity. You most likely have no Antigravity in your BB, so those two
+seats run on their fallback instead: Opus 5.5 for `complex-backend` and
+Fable 5.2 for `long-horizon`, both on Claude. Leave the Neon seats as they
+are; the fallback takes over by itself.
+
+When a seat cannot run and neither can its fallback, if it has one, for
+example because Claude is at its usage limit, a run started from Discord
+uses a last resort: the first model BB lists on a provider you are signed in
+to, Claude first, then Codex (once you sign in to it in Part 8), then
+Antigravity. The bot's **Started**
+reply names the seat it meant and the model that ran. Any reasoning level BB
+lists for a model is allowed, low included.
+
+Your bot only replies for now, so every kind of work routes with Claude
+alone, before Part 8.
 
 > **[Coming next: routing that updates itself.]** Today your copy of the
 > routing file changes only when you run the setup command again. Your bot
@@ -677,8 +691,10 @@ there; GitHub does not let anyone but him merge.
 - **"The setup's routing file … is missing or damaged".** Run the command
   again. If it says the same, send Peter the lines it printed.
 - **"Kept your edited routing file".** You or someone on your Mac changed
-  `~/.config/bb-factory/registry.json`, so the command left it alone. To use
-  the repository's copy again, delete that file and run the command again.
+  `~/.config/bb-factory/registry.json`, so the command left it alone. Saving
+  on the **Seats** tab of **Discord intake** counts as a change. To use the
+  repository's copy again, delete that file and run the command again. See
+  "If you set up before the four kinds of work" below.
 - **A line that starts with `•`.** A note, not a step: for example, that the
   Jev key is not in yet (step 17). The setup goes on without it.
 - **"Your bot … cannot read its routing file".** Do what **Next:** says:
@@ -743,6 +759,30 @@ yet:
   you edited yours. Then it keeps yours and says so in one line; it never
   overwrites your copy without telling you.
 - It never touches your tokens or the Jev key. It cannot read them.
+
+### If you set up before the four kinds of work
+
+Before 2026-12-10 the routing file had five seats and nine kinds of work,
+such as `ui-small`, `triage` and `chore`. The new one has the four kinds in
+"Which sign-in each kind of work needs" (Part 7). To take it:
+
+1. Run the setup command from step 9. It updates Discord Notifications when
+   GitHub has a newer version, then your routing file.
+2. If it says `Routing file updated to the repository's (routing v2, 4
+   seats).`, you are done.
+3. If it says `Kept your edited routing file`, your copy was changed, for
+   example on the **Seats** tab. Move your copy aside, so you still have it:
+
+   ```sh
+   mv ~/.config/bb-factory/registry.json ~/.config/bb-factory/registry.json.mine
+   ```
+
+   Then run the setup command again. It should say `Routing file copied to
+   ~/.config/bb-factory/registry.json (routing v2, 4 seats).` To keep a
+   change you had made, make it again on the **Seats** tab.
+
+From then on, tag a message with one of the four kinds, such as `#general`,
+instead of an old one such as `#chore`.
 
 ---
 
@@ -817,8 +857,11 @@ them; the guide names no plan or price.
 
 ### The routing file
 
-`setup/registry.json` is the routing registry you approved on NM-3409, byte
-for byte the copy on the mini (sha256 `b7769ce3433b66ce…`). The setup copies
+`setup/registry.json` is the four-bucket routing registry you decided on
+NM-3756 (2026-12-10), byte for byte the copy on the mini (sha256
+`22f041a7876480b8…`). Its Neon seats are as you set them; a collaborator
+without Antigravity runs them on their fallbacks, Opus 5.5 and Fable 5.2, or
+on the last resort. The setup copies
 it to `~/.config/bb-factory/registry.json` and sets Discord Notifications'
 `registryPath` to it. A `.sha256` file beside the copy records what the
 setup wrote last, so a later run updates a copy nobody changed and keeps one
