@@ -4,7 +4,7 @@
 // host entry (the installed plugin's host.mjs) on a temporary Claude projects
 // directory, so the reconciliation test compares Factory's spending with
 // Burn's real numbers, not with a copy of its formula. Run it again when Burn
-// changes its prices:
+// changes its prices or the fixture changes:
 //
 //   node scripts/burn-golden.mjs --burn ~/.bb/plugin-host-artifacts/burn/<hash>/host.mjs
 import { createHash } from "node:crypto";
@@ -31,7 +31,20 @@ try {
   const { createHostEntry } = await import(pathToFileURL(values.burn).href);
   const entry = createHostEntry({ dir: join(root, "pi"), claudeDir: join(root, "projects") });
   const { reports } = await entry.handlers.reports(
-    { harness: "claude", timeZone: "UTC", threads: sessions.threads.map((thread) => ({ threadId: thread.threadId, sessionIds: [thread.sessionId] })) },
+    {
+      harness: "claude",
+      timeZone: "UTC",
+      // A fork is asked for the way Burn's server asks (extensions/bb/sources.ts):
+      // its source thread's session ids, and its own creation time as `since`.
+      threads: sessions.threads.map((thread) => {
+        const source = sessions.threads.find((entry) => entry.threadId === thread.sourceThreadId);
+        return {
+          threadId: thread.threadId,
+          sessionIds: [thread.sessionId],
+          ...(source === undefined ? {} : { since: Date.parse(thread.createdAt), parentSessionIds: [source.sessionId] }),
+        };
+      }),
+    },
     { signal: new AbortController().signal },
   );
   const golden = {

@@ -13,6 +13,7 @@ import { raw, resetSeq, thread } from "./fixtures.mjs";
 const { BURN_PRICES, priceOf, recordCost } = await import("../src/pricing.ts");
 const { ledgerRecords, spendingReport, threadSpend, tokenCounts, attributeThreads } = await import("../src/spending.ts");
 const { slimEvent, deriveActivity } = await import("../src/events.ts");
+const { threadTranscriptRecords } = await import("../src/transcripts.ts");
 const { parseMetrics } = await import("../src/metrics.ts");
 
 const SESSIONS = JSON.parse(readFileSync(new URL("./fixtures/burn-sessions.json", import.meta.url), "utf8"));
@@ -20,24 +21,19 @@ const GOLDEN = JSON.parse(readFileSync(new URL("./fixtures/burn-golden.json", im
 const DAY = 86_400_000;
 const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: ${actual} is not ${expected}`);
 
-/** One record per transcript call, read the way Burn reads a Claude Code line. */
+/** A fixture thread's transcript, as the one session file Claude Code writes. */
+const sessionOf = (entry) => ({
+  sessionId: entry.sessionId,
+  files: [{ content: entry.lines.map((line) => JSON.stringify({ sessionId: entry.sessionId, ...line })).join("\n"), subagent: false }],
+});
+/** What Burn's server asks about a fork: its source thread's sessions, and its creation time. */
+function forkOf(entry) {
+  const source = SESSIONS.threads.find((other) => other.threadId === entry.sourceThreadId);
+  return source === undefined ? null : { parents: [sessionOf(source)], since: Date.parse(entry.createdAt) };
+}
+/** One record per transcript call, read the way Burn reads a Claude Code thread. */
 function transcriptRecords() {
-  return SESSIONS.threads.flatMap((entry) =>
-    entry.lines.map((line) => {
-      const usage = line.message.usage;
-      return {
-        threadId: entry.threadId,
-        at: Date.parse(line.timestamp),
-        model: line.message.model,
-        uncachedInput: usage.input_tokens,
-        cachedInput: usage.cache_read_input_tokens,
-        cacheWrite: usage.cache_creation_input_tokens,
-        cacheWrite1h: usage.cache_creation?.ephemeral_1h_input_tokens ?? 0,
-        output: usage.output_tokens,
-        perCall: true,
-      };
-    }),
-  );
+  return SESSIONS.threads.flatMap((entry) => threadTranscriptRecords(entry.threadId, [sessionOf(entry)], forkOf(entry)));
 }
 
 const SINCE = Date.parse("2026-12-01T00:00:00.000Z");
@@ -168,14 +164,14 @@ const usageEvent = (seq, at, total, promptCacheTtlMs) => ({
   seq,
   type: "thread/tokenUsage/updated",
   createdAt: at,
-  data: { tokenUsage: { total, last: total, modelContextWindow: 1000000, ...(promptCacheTtlMs === undefined ? {} : { promptCacheTtlMs }) } },
+  data: { tokenUsage: { total, modelContextWindow: 1000000, ...(promptCacheTtlMs === undefined ? {} : { promptCacheTtlMs }) } },
 });
 
 test("the indexer keeps BB's cumulative token usage as a slim event, and turns are read as before", () => {
   resetSeq();
   const at = Date.parse("2026-12-02T10:00:00.000Z");
   const slim = slimEvent(usageEvent(7, at, CLAUDE_TOTAL, 3_600_000), { hasParent: false });
-  assert.deepEqual(slim, { seq: 7, at, type: "token-usage", uncachedInput: 188, cachedInput: 21674659, cacheWrite: 683080, output: 95534, cacheTtlMs: 3_600_000, turnId: null, runId: null });
+  assert.deepEqual(slim, { seq: 7, at, type: "token-usage", uncachedInput: 188, cachedInput: 21674659, cacheWrite: 683080, output: 95534, cacheTtlMs: 3_600_000, turnId: null, runId: null, sessionId: null, last: null });
   assert.equal(slimEvent(usageEvent(8, at, { nonsense: true }), { hasParent: false }), null);
   // A request records the seat BB names for it, when it names one.
   const request = slimEvent(raw.request(at, { execution: { model: "claude-opus-5-5", seat: "ui-author" } }), { hasParent: false });
@@ -367,7 +363,7 @@ test("totals from different provider runs are never subtracted, even when the se
     requestSlim(30, at + 60_000, "claude-opus-5-5"),
     slimEvent(scoped(40, at + 120_000, claudeTotal(1_282_038, 6_576), "runbbbbbbb-t1"), { hasParent: false }),
   ];
-  const records = ledgerRecords("thr_runs", events);
+  const records = ledgerRecords("thr_runs", events, { providerId: "claude-code" });
   assert.deepEqual(records.map((record) => [record.cachedInput, record.output]), [[1_000_000, 5_000], [1_282_038, 6_576]]);
 });
 
@@ -382,7 +378,7 @@ test("within one provider run, later turns and repeated updates add only what is
     requestSlim(20, at + 3000, "claude-sonnet-5-5"),
     slimEvent(scoped(30, at + 4000, claudeTotal(1_000_000, 4_500), "runaaaaaaa-t2"), { hasParent: false }),
   ];
-  const records = ledgerRecords("thr_one_run", events);
+  const records = ledgerRecords("thr_one_run", events, { providerId: "claude-code" });
   assert.deepEqual(
     records.map((record) => [record.model, record.cachedInput, record.output]),
     [
@@ -397,7 +393,7 @@ test("the ledger's limits are stated: no long-context tier, a turn dated when BB
   // A Haiku 5.5 turn of 150k input that crosses UTC midnight: Burn would price each call, at the tier when one passes 100k.
   const end = Date.parse("2026-12-03T00:04:00.000Z");
   const events = [requestSlim(1, end - 600_000, "claude-haiku-5-5"), slimEvent(scoped(5, end, claudeTotal(140_000, 1_000, 0, 10_000), "runhaikuuu-t1"), { hasParent: false })];
-  const records = ledgerRecords("thr_haiku", events);
+  const records = ledgerRecords("thr_haiku", events, { providerId: "claude-code" });
   assert.equal(records.length, 1);
   assert.notEqual(records[0].perCall, true, "a ledger record adds up several calls");
   const cost = recordCost(records[0]);
@@ -412,8 +408,7 @@ const { spendingFromInput } = await import("../src/spending.ts");
 
 test("Claude Code transcripts read per call exactly as Burn reads them, and reconcile with Burn", () => {
   for (const entry of SESSIONS.threads) {
-    const content = entry.lines.map((line) => JSON.stringify({ sessionId: entry.sessionId, ...line })).join("\n");
-    const records = claudeTranscriptRecords(entry.threadId, entry.sessionId, [{ content, subagent: false }]);
+    const records = threadTranscriptRecords(entry.threadId, [sessionOf(entry)], forkOf(entry));
     assert.ok(records.every((record) => record.perCall === true));
     const [ours] = threadSpend(records);
     const burn = GOLDEN.threads.find((thread) => thread.threadId === entry.threadId);
@@ -443,25 +438,42 @@ import { join } from "node:path";
 
 const { STORE_MIGRATIONS, createStore } = await import("../src/store.ts");
 
-/** A Factory store on disk with Burn's three threads, their session ids and BB's run totals. */
-function ledgerDatabase(dir) {
+/**
+ * A Factory store on disk with Burn's threads, their session ids, fork sources
+ * and BB's run totals. A fork's run total counts only its own calls, as BB's
+ * does (thr_qrhwh6ufhv's run daf0bff737 total is exactly its 6 calls after the
+ * fork, none of the 392 it copied). `omit` leaves threads out of the store.
+ */
+function ledgerDatabase(dir, { omit = [], only = null } = {}) {
   const path = join(dir, "data.db");
   const db = new Database(path);
   for (const migration of STORE_MIGRATIONS) db.exec(migration);
   const store = createStore(db);
-  store.upsertThreads(SESSIONS.threads.map((entry, index) => ({ ...thread(entry.threadId), title: index === 0 ? "Lead NM-3434" : `Build part ${index}`, parentId: index === 0 ? null : SESSIONS.threads[0].threadId, providerId: "claude-code" })));
-  for (const entry of SESSIONS.threads) {
-    const first = Date.parse(entry.lines[0].timestamp);
-    const last = Date.parse(entry.lines.at(-1).timestamp);
+  const entries = SESSIONS.threads.filter((entry) => !omit.includes(entry.threadId) && (only === null || only.includes(entry.threadId)));
+  store.upsertThreads(
+    entries.map((entry) => ({
+      ...thread(entry.threadId),
+      title: entry.threadId === SESSIONS.threads[0].threadId ? "Lead NM-3434" : `Build ${entry.threadId}`,
+      parentId: entry.threadId === SESSIONS.threads[0].threadId ? null : SESSIONS.threads[0].threadId,
+      providerId: "claude-code",
+      sourceThreadId: entry.sourceThreadId ?? null,
+      ...(entry.createdAt === undefined ? {} : { createdAt: Date.parse(entry.createdAt) }),
+    })),
+  );
+  for (const entry of entries) {
+    const since = entry.createdAt === undefined ? -Infinity : Date.parse(entry.createdAt);
+    const own = entry.lines.filter((line) => line.forkedFrom === undefined && Date.parse(line.timestamp) >= since);
+    const first = Date.parse(own[0].timestamp);
+    const last = Date.parse(own.at(-1).timestamp);
     const sum = { input: 0, read: 0, write: 0, output: 0 };
-    for (const line of entry.lines) {
+    for (const line of own) {
       sum.input += line.message.usage.input_tokens;
       sum.read += line.message.usage.cache_read_input_tokens;
       sum.write += line.message.usage.cache_creation_input_tokens;
       sum.output += line.message.usage.output_tokens;
     }
     const raw = [
-      { seq: 1, type: "client/turn/requested", createdAt: first - 1000, data: { initiator: "user", input: [{ type: "text", text: "go" }], execution: { model: entry.lines[0].message.model } } },
+      { seq: 1, type: "client/turn/requested", createdAt: first - 1000, data: { initiator: "user", input: [{ type: "text", text: "go" }], execution: { model: own[0].message.model } } },
       { seq: 2, type: "thread/identity", createdAt: first - 900, scope: { kind: "thread" }, data: { providerThreadId: entry.sessionId } },
       scoped(3, last, claudeTotal(sum.read, sum.output, sum.write, sum.input), "run" + entry.sessionId.slice(-6) + "-t1", 3_600_000),
     ];
@@ -509,7 +521,7 @@ test("--db with --claude-projects prices the store's threads per call from their
     const burnByDay = new Map();
     for (const entry of GOLDEN.threads) for (const day of entry.utcDays) burnByDay.set(day.day, (burnByDay.get(day.day) ?? 0) + day.costUsd);
     spending.series.days.forEach((day, index) => near(spending.series.costUsd[index], Number((burnByDay.get(day) ?? 0).toFixed(6)), `store ${day}`));
-    assert.ok(spending.notes.some((note) => /3 threads priced per call from Claude Code transcripts/.test(note)), spending.notes.join(" | "));
+    assert.ok(spending.notes.some((note) => /6 threads priced per call from Claude Code transcripts/.test(note)), spending.notes.join(" | "));
     assert.deepEqual(spending.byStage.map((row) => [row.label, row.costUsd > 0]), [["Lead", true], ["Build", true], ["Review", false], ["Qualify and merge", false]]);
 
     // Without transcripts, the same store prices BB's run totals and says what that leaves out.
@@ -521,4 +533,223 @@ test("--db with --claude-projects prices the store's threads per call from their
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------- review read 2 of PR #23: what a total counts, per provider; forks ----------
+//
+// Claude Code's total counts the main agent's calls since its provider run
+// began (checked on thr_bghhsn944c). Codex's keeps growing across runs: Codex
+// seeds every resume and every fork from the rollout's last token count
+// (codex-rs core/src/session/mod.rs). These are thr_5uirmn2699's real run-end
+// totals from its rollout 01a233bc..., whose last one BB still holds.
+
+const { inputRecords, spendingFromInput: fromInput } = await import("../src/spending.ts");
+const { forkedFromSessions } = await import("../src/transcripts.ts");
+
+const CODEX_SESSION = "01a233bc-5d37-7432-89ec-946af962f63b";
+const codexTotal = (input, cached, output, reasoning = 0) => ({
+  totalTokens: input + output,
+  inputTokens: input,
+  cachedInputTokens: cached,
+  cacheReadInputTokens: cached,
+  cacheWriteInputTokens: 0,
+  outputTokens: output,
+  reasoningOutputTokens: reasoning,
+});
+const CODEX_RUNS = {
+  r1: { at: "2026-12-01T22:37:34.576Z", turnId: "dac5daf961-t1", total: codexTotal(3_264_202, 3_078_016, 12_416, 3_536), last: codexTotal(182_549, 181_760, 2_156, 70) },
+  r2: { at: "2026-12-02T00:11:04.874Z", turnId: "dafe1c17ae-t1", total: codexTotal(7_663_780, 7_187_584, 25_024, 8_302), last: codexTotal(287_016, 284_416, 2_053, 14) },
+  r3: { at: "2026-12-02T02:46:31.824Z", turnId: "da61bf7d48-t2", total: codexTotal(16_525_352, 15_628_800, 42_363, 17_922), last: codexTotal(425_976, 424_448, 489, 0) },
+};
+const tokenEvent = (seq, at, { total, last, turnId, session = CODEX_SESSION }) => ({
+  seq,
+  type: "thread/tokenUsage/updated",
+  createdAt: typeof at === "string" ? Date.parse(at) : at,
+  scope: turnId === undefined ? { kind: "thread" } : { kind: "turn", turnId },
+  data: { providerThreadId: session, tokenUsage: { total, ...(last === undefined ? {} : { last }), modelContextWindow: 475_000 } },
+});
+const turnStarted = (seq, at, turnId, parentToolCallId) => ({
+  seq,
+  type: "turn/started",
+  createdAt: Date.parse(at),
+  scope: { kind: "turn", turnId },
+  data: { providerThreadId: CODEX_SESSION, ...(parentToolCallId === undefined ? {} : { parentToolCallId }) },
+});
+const codexRequest = (seq, at, model = "gpt-6.2-sol") => ({ seq, type: "client/turn/requested", createdAt: Date.parse(at) - 60_000, data: { initiator: "user", input: [{ type: "text", text: "go" }], execution: { model } } });
+const processed = (records) => records.reduce((sum, record) => sum + record.uncachedInput + record.cachedInput + record.cacheWrite + record.output, 0);
+const inputOf = (records) => records.reduce((sum, record) => sum + record.uncachedInput + record.cachedInput + record.cacheWrite, 0);
+const WIDE = { since: "2026-11-01T00:00:00Z", until: "2026-12-31T00:00:00Z" };
+
+test("the index keeps each token total's session, last call, and a native child turn's parent call", () => {
+  const at = Date.parse(CODEX_RUNS.r3.at);
+  const slim = slimEvent(tokenEvent(9, at, CODEX_RUNS.r3), { hasParent: false });
+  assert.equal(slim.sessionId, CODEX_SESSION);
+  assert.deepEqual(slim.last, { uncachedInput: 1_528, cachedInput: 424_448, cacheWrite: 0, output: 489 });
+  assert.deepEqual(slimEvent(turnStarted(3, CODEX_RUNS.r1.at, "dac5daf961-t1"), { hasParent: false }), { seq: 3, at: Date.parse(CODEX_RUNS.r1.at), type: "turn-started" });
+  assert.deepEqual(slimEvent(turnStarted(4, CODEX_RUNS.r1.at, "child0001-t1", "call_77"), { hasParent: false }), {
+    seq: 4,
+    at: Date.parse(CODEX_RUNS.r1.at),
+    type: "turn-started",
+    turnId: "child0001-t1",
+    parentToolCallId: "call_77",
+  });
+});
+
+test("Codex totals keep growing across provider runs, so the ledger counts 16.52M input, not 27.45M", () => {
+  const events = [codexRequest(1, CODEX_RUNS.r1.at), tokenEvent(10, CODEX_RUNS.r1.at, CODEX_RUNS.r1), tokenEvent(20, CODEX_RUNS.r2.at, CODEX_RUNS.r2), tokenEvent(30, CODEX_RUNS.r3.at, CODEX_RUNS.r3)];
+  const slim = events.map((event) => slimEvent(event, { hasParent: false })).filter(Boolean);
+  const records = ledgerRecords("thr_5uirmn2699", slim, { providerId: "codex" });
+  assert.equal(inputOf(records), 16_525_352);
+  assert.equal(processed(records), 16_567_715);
+  // Through the script's input, with the provider named on the thread.
+  const report = fromInput({ window: WIDE, mergedPrs: 1, threads: [{ id: "thr_5uirmn2699", parentId: null, title: "Build", providerId: "codex" }], events: { thr_5uirmn2699: events } });
+  assert.equal(report.totals.tokens.processed, 16_567_715);
+  assert.equal(report.totals.tokens.uncachedInput + report.totals.tokens.cachedInput, 16_525_352);
+  // A thread whose provider is not known never counts a growing total twice either.
+  const unnamed = fromInput({ window: WIDE, threads: [{ id: "thr_5uirmn2699", parentId: null, title: "Build" }], events: { thr_5uirmn2699: events } });
+  assert.equal(unnamed.totals.tokens.processed, 16_567_715);
+});
+
+test("a Codex native child's counter, under the parent's session id, is kept apart from the parent's", () => {
+  const child = { at: "2026-12-01T23:00:00.000Z", turnId: "child0001-t1", total: codexTotal(60_000, 50_000, 800), last: codexTotal(60_000, 50_000, 800) };
+  const events = [
+    codexRequest(1, CODEX_RUNS.r1.at),
+    turnStarted(2, "2026-12-01T22:31:52.668Z", "dac5daf961-t1"),
+    tokenEvent(10, CODEX_RUNS.r1.at, CODEX_RUNS.r1),
+    turnStarted(11, "2026-12-01T22:59:00.000Z", "child0001-t1", "call_77"),
+    tokenEvent(12, child.at, child),
+    tokenEvent(20, CODEX_RUNS.r2.at, CODEX_RUNS.r2),
+  ];
+  const slim = events.map((event) => slimEvent(event, { hasParent: false })).filter(Boolean);
+  assert.equal(processed(ledgerRecords("thr_cx", slim, { providerId: "codex" })), 7_688_804 + 60_800);
+});
+
+test("Codex tokens take Burn's Codex list prices, and a single call above 272k takes the long-context tier", () => {
+  assert.deepEqual(BURN_PRICES["gpt-6.1-sol"], { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] });
+  const first = codexTotal(300_000, 280_000, 1_000);
+  const events = [
+    codexRequest(1, "2026-12-02T10:00:00.000Z", "gpt-6.1-sol"),
+    tokenEvent(2, "2026-12-02T10:00:00.000Z", { turnId: "runcodex01-t1", total: first, last: first }),
+    // Several calls later: their sum is not one call, so it takes the base rates.
+    tokenEvent(3, "2026-12-02T10:30:00.000Z", { turnId: "runcodex01-t2", total: codexTotal(900_000, 850_000, 3_000), last: codexTotal(310_000, 300_000, 900) }),
+  ];
+  const slim = events.map((event) => slimEvent(event, { hasParent: false })).filter(Boolean);
+  const records = ledgerRecords("thr_cxprice", slim, { providerId: "codex" });
+  assert.deepEqual(records.map((record) => record.perCall === true), [true, false]);
+  near(recordCost(records[0]).costUsd, (20_000 * 4 + 280_000 * 0.2 + 1_000 * 15) / 1e6, "single call at the tier");
+  near(recordCost(records[1]).costUsd, (30_000 * 2 + 570_000 * 0.1 + 2_000 * 10) / 1e6, "several calls at base rates");
+});
+
+test("a fork's copied calls are not counted again, on either thread or day, and forks reconcile with Burn", () => {
+  const ids = (threadId) => {
+    const entry = SESSIONS.threads.find((item) => item.threadId === threadId);
+    return threadTranscriptRecords(threadId, [sessionOf(entry)], forkOf(entry)).map((record) => [new Date(record.at).toISOString().slice(11, 16), record.model]);
+  };
+  assert.deepEqual(ids("thr_burnpar04"), [["09:00", "claude-opus-5-5"], ["23:50", "claude-opus-5-5"], ["00:10", "claude-opus-5-5"], ["00:25", "claude-opus-5-5"]]);
+  // The copies go, the one finishing after the fork included, and so does a line dated before the fork.
+  assert.deepEqual(ids("thr_burnfrk05"), [["01:00", "claude-sonnet-5-5"], ["02:00", "claude-haiku-5-5"]]);
+  // A fork of a fork: its source's transcript holds the grandparent's copies too.
+  assert.deepEqual(ids("thr_burnfrk06"), [["04:00", "claude-opus-5-5"]]);
+  const spend = threadSpend(transcriptRecords());
+  for (const threadId of ["thr_burnpar04", "thr_burnfrk05", "thr_burnfrk06"]) {
+    const burn = GOLDEN.threads.find((entry) => entry.threadId === threadId);
+    const ours = spend.find((entry) => entry.threadId === threadId);
+    near(ours.costUsd, burn.costUsd, `${threadId} total`);
+    assert.deepEqual(ours.days.map((day) => [day.day, Number(day.costUsd.toFixed(9))]), burn.utcDays.map((day) => [day.day, Number(day.costUsd.toFixed(9))]));
+  }
+  // The transcript names the session each copied line came from.
+  assert.deepEqual(forkedFromSessions([sessionOf(SESSIONS.threads.find((entry) => entry.threadId === "thr_burnfrk06"))]), ["sess-frk005"]);
+});
+
+test("--db finds a fork's source through BB's sourceThreadId, or the transcript's forkedFrom when the source is not in the store", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const projects = claudeProjects(dir);
+    const burn = (threadId) => GOLDEN.threads.find((entry) => entry.threadId === threadId).costUsd;
+    const byThread = (db) => {
+      const result = spawnSync(process.execPath, [SCRIPT, "--db", db, "--claude-projects", projects, "--by-thread"], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return new Map(JSON.parse(result.stdout).threads.map((entry) => [entry.threadId, entry.costUsd]));
+    };
+    // The source thread is not in the store, so only the transcript names it.
+    mkdirSync(join(dir, "a"));
+    const noParent = byThread(ledgerDatabase(join(dir, "a"), { omit: ["thr_burnpar04"] }));
+    near(noParent.get("thr_burnfrk05"), burn("thr_burnfrk05"), "fork without its source in the store");
+    mkdirSync(join(dir, "b"));
+    const noMiddle = byThread(ledgerDatabase(join(dir, "b"), { omit: ["thr_burnpar04", "thr_burnfrk05"] }));
+    near(noMiddle.get("thr_burnfrk06"), burn("thr_burnfrk06"), "fork of a fork without its sources in the store");
+    // A window that starts after the source's last call still counts each fork's own calls once.
+    mkdirSync(join(dir, "c"));
+    const family = ledgerDatabase(join(dir, "c"), { only: ["thr_burnpar04", "thr_burnfrk05", "thr_burnfrk06"] });
+    const late = spawnSync(process.execPath, [SCRIPT, "--db", family, "--claude-projects", projects, "--since", "2026-12-03T00:30:00Z", "--until", "2026-12-04T00:00:00Z"], { encoding: "utf8" });
+    assert.equal(late.status, 0, late.stderr);
+    near(JSON.parse(late.stdout).totals.costUsd, Number((burn("thr_burnfrk05") + burn("thr_burnfrk06")).toFixed(6)), "forks in a window without their source");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--db reads each thread's provider from the store: a Codex thread's growing totals count once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const path = join(dir, "data.db");
+    const db = new Database(path);
+    for (const migration of STORE_MIGRATIONS) db.exec(migration);
+    const store = createStore(db);
+    store.upsertThreads([{ ...thread("thr_5uirmn2699"), providerId: "codex", title: "Build NM-1" }]);
+    const raw = [codexRequest(1, CODEX_RUNS.r1.at), tokenEvent(10, CODEX_RUNS.r1.at, CODEX_RUNS.r1), tokenEvent(20, CODEX_RUNS.r2.at, CODEX_RUNS.r2), tokenEvent(30, CODEX_RUNS.r3.at, CODEX_RUNS.r3)];
+    store.appendEvents("thr_5uirmn2699", raw.map((event) => slimEvent(event, { hasParent: false })).filter(Boolean), { lastSeq: 30, readUpdatedAt: Date.parse(CODEX_RUNS.r3.at) });
+    db.close();
+    const reader = new Database(path, { readonly: true });
+    assert.equal(readLedger(reader).threads[0].providerId, "codex");
+    reader.close();
+    const result = spawnSync(process.execPath, [SCRIPT, "--db", path, "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-04T00:00:00Z"], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).totals.tokens.processed, 16_567_715);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on BB's totals, a Claude Code fork counts only its own calls: its runs never held the copied ones", () => {
+  // thr_qrhwh6ufhv, forked from thr_arfjaqadce: BB's total for its run daf0bff737 is exactly its 6 calls after the fork.
+  const forkedAt = 1_796_253_802_748;
+  const threads = [
+    { id: "thr_arfjaqadce", parentId: null, title: "Lead", providerId: "claude-code", createdAt: forkedAt - 86_400_000 },
+    { id: "thr_qrhwh6ufhv", parentId: null, title: "Lead", providerId: "claude-code", createdAt: forkedAt, sourceThreadId: "thr_arfjaqadce" },
+  ];
+  const events = {
+    thr_arfjaqadce: [codexRequest(1, new Date(forkedAt - 3_600_000).toISOString(), "claude-opus-5-5"), { ...scoped(2, forkedAt - 3_000_000, claudeTotal(95_000_000, 300_000, 900_000, 400), "da1b2c3d4e-t9"), data: { providerThreadId: "e5a620cd-1ac9-4623-89f9-385b26927a13", tokenUsage: { total: claudeTotal(95_000_000, 300_000, 900_000, 400) } } }],
+    thr_qrhwh6ufhv: [codexRequest(1, new Date(forkedAt + 60_000).toISOString(), "claude-opus-5-5"), { ...scoped(2, 1_796_254_710_233, claudeTotal(2_071_862, 8_670, 30_365, 12), "daf0bff737-t4"), data: { providerThreadId: "6cc36e4d-cec6-4789-925a-705eb91703c0", tokenUsage: { total: claudeTotal(2_071_862, 8_670, 30_365, 12) } } }],
+  };
+  const records = inputRecords({ window: WIDE, threads, events });
+  assert.equal(processed(records.filter((record) => record.threadId === "thr_qrhwh6ufhv")), 2_110_909);
+});
+
+test("on BB's totals, a Codex fork starts from its source's total, so only what it adds counts, through forks of forks and windows", () => {
+  const call = (input, cached, output) => codexTotal(input, cached, output);
+  const plus = (a, b) => codexTotal(a.inputTokens + b.inputTokens, a.cachedInputTokens + b.cachedInputTokens, a.outputTokens + b.outputTokens);
+  const forkCall = call(300_000, 290_000, 1_500);
+  const forkTotal = plus(CODEX_RUNS.r2.total, forkCall);
+  const grandCall = call(100_000, 90_000, 700);
+  const threads = [
+    { id: "thr_cxsource", parentId: null, title: "Build", providerId: "codex", createdAt: Date.parse("2026-12-01T22:00:00Z") },
+    { id: "thr_cxfork01", parentId: null, title: "Build", providerId: "codex", createdAt: Date.parse("2026-12-02T01:00:00Z"), sourceThreadId: "thr_cxsource" },
+    { id: "thr_cxfork02", parentId: null, title: "Build", providerId: "codex", createdAt: Date.parse("2026-12-02T02:00:00Z"), sourceThreadId: "thr_cxfork01" },
+  ];
+  const events = {
+    thr_cxsource: [codexRequest(1, CODEX_RUNS.r1.at), tokenEvent(10, CODEX_RUNS.r1.at, CODEX_RUNS.r1), tokenEvent(20, CODEX_RUNS.r2.at, CODEX_RUNS.r2)],
+    thr_cxfork01: [codexRequest(1, "2026-12-02T01:30:00Z"), tokenEvent(5, "2026-12-02T01:30:00Z", { turnId: "dbf0000001-t1", total: forkTotal, last: forkCall, session: "sess-codex-fork-1" })],
+    thr_cxfork02: [codexRequest(1, "2026-12-02T02:30:00Z"), tokenEvent(5, "2026-12-02T02:30:00Z", { turnId: "dbf0000002-t1", total: plus(forkTotal, grandCall), last: grandCall, session: "sess-codex-fork-2" })],
+  };
+  const records = inputRecords({ window: WIDE, threads, events });
+  const of = (threadId) => processed(records.filter((record) => record.threadId === threadId));
+  assert.deepEqual([of("thr_cxsource"), of("thr_cxfork01"), of("thr_cxfork02")], [7_688_804, 301_500, 100_700]);
+  // A window that starts after the source's last total.
+  const late = fromInput({ window: { since: "2026-12-02T01:00:00Z", until: "2026-12-03T00:00:00Z" }, threads, events });
+  assert.equal(late.totals.tokens.processed, 301_500 + 100_700);
+  // Without the source's totals, the fork's first total counts whole, and the notes say so.
+  const alone = fromInput({ window: WIDE, threads: [threads[1]], events: { thr_cxfork01: events.thr_cxfork01 } });
+  assert.equal(alone.totals.tokens.processed, forkTotal.totalTokens);
+  assert.ok(alone.notes.some((note) => /fork/.test(note) && /source/.test(note)), alone.notes.join(" | "));
 });

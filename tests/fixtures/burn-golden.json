@@ -131,6 +131,115 @@
           "tokens": 50200
         }
       ]
+    },
+    {
+      "threadId": "thr_burnpar04",
+      "costUsd": 0.10661599999999999,
+      "tokens": {
+        "input": 29,
+        "output": 2300,
+        "cacheRead": 115000,
+        "cacheWrite": 7500,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-02",
+          "costUsd": 0.068072,
+          "tokens": {
+            "input": 18,
+            "output": 1400,
+            "cacheRead": 50000,
+            "cacheWrite": 6000,
+            "reasoning": 0
+          }
+        },
+        {
+          "day": "2026-12-03",
+          "costUsd": 0.038544,
+          "tokens": {
+            "input": 11,
+            "output": 900,
+            "cacheRead": 65000,
+            "cacheWrite": 1500,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-opus-5-5",
+          "costUsd": 0.10661599999999999,
+          "tokens": 124829
+        }
+      ]
+    },
+    {
+      "threadId": "thr_burnfrk05",
+      "costUsd": 0.030789999999999998,
+      "tokens": {
+        "input": 5020,
+        "output": 1600,
+        "cacheRead": 160000,
+        "cacheWrite": 3000,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-03",
+          "costUsd": 0.030789999999999998,
+          "tokens": {
+            "input": 5020,
+            "output": 1600,
+            "cacheRead": 160000,
+            "cacheWrite": 3000,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-sonnet-5-5",
+          "costUsd": 0.02054,
+          "tokens": 43920
+        },
+        {
+          "key": "claude-code/claude-haiku-5-5",
+          "costUsd": 0.01025,
+          "tokens": 125700
+        }
+      ]
+    },
+    {
+      "threadId": "thr_burnfrk06",
+      "costUsd": 0.046516,
+      "tokens": {
+        "input": 4,
+        "output": 1200,
+        "cacheRead": 50000,
+        "cacheWrite": 2500,
+        "reasoning": 0
+      },
+      "utcDays": [
+        {
+          "day": "2026-12-03",
+          "costUsd": 0.046516,
+          "tokens": {
+            "input": 4,
+            "output": 1200,
+            "cacheRead": 50000,
+            "cacheWrite": 2500,
+            "reasoning": 0
+          }
+        }
+      ],
+      "byModel": [
+        {
+          "key": "claude-code/claude-opus-5-5",
+          "costUsd": 0.046516,
+          "tokens": 53704
+        }
+      ]
     }
   ]
 }
