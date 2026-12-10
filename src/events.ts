@@ -92,8 +92,12 @@ export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | nul
         text: safeText(record((data.input as unknown[] | undefined)?.[0]).text, MESSAGE_MAX),
       };
     }
-    case "turn/started":
-      return { seq, at, type: "turn-started" };
+    case "turn/started": {
+      const scope = record(raw.scope);
+      const turnId = scope.kind === "turn" ? stringOrNull(scope.turnId) : null;
+      const parentToolCallId = stringOrNull(data.parentToolCallId);
+      return turnId === null || parentToolCallId === null ? { seq, at, type: "turn-started" } : { seq, at, type: "turn-started", turnId, parentToolCallId };
+    }
     case "turn/completed": {
       const status = data.status;
       const outcome: TurnOutcome = status === "failed" || status === "interrupted" ? status : "completed";
@@ -137,6 +141,8 @@ export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | nul
         cacheTtlMs: typeof ttl === "number" && Number.isFinite(ttl) && ttl > 0 ? ttl : null,
         turnId,
         runId: turnId === null ? null : turnId.replace(/-t\d+$/, ""),
+        sessionId: stringOrNull(data.providerThreadId),
+        last: tokenCounts(usage.last),
       };
     }
     case "thread/identity": {

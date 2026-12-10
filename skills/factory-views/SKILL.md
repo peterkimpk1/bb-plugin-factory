@@ -328,11 +328,14 @@ function reads the thread's title words, task labels, Trail step and depth.
       `node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db --claude-projects ~/.claude/projects --since 7d --merged-prs <n>`
       reads the plugin's own store read only. Spending is list-price spend at
       Burn's prices. Claude Code threads with a transcript are priced per
-      call and reconcile with Burn for the same days. Other threads use BB's
-      token totals, which leave out subagents and long-context tiers, date a
-      turn when BB reported it, and miss runs the index never saw; the
-      section's notes say how many threads each source priced. A model with
-      no price keeps its tokens and is named as unpriced.
+      call and reconcile with Burn for the same days; a fork leaves out the
+      calls it copied from its source, as Burn does. Other threads use BB's
+      token totals, counted per provider as Burn counts them: Claude Code per
+      run, Codex as one growing total that a fork carries over. They cannot
+      tier a total of several calls and date each total when BB reported it;
+      for Claude Code they also leave out subagents and miss runs the index
+      never saw. The section's notes say how many threads each source priced.
+      A model with no price keeps its tokens and is named as unpriced.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.

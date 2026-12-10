@@ -92,7 +92,7 @@
       {"label": "NM-3301", "costUsd": 115.61, "tokens": 283501286, "share": 0.09},
       {"label": "Unattributed", "costUsd": 179.85, "tokens": 441002005, "share": 0.14}
     ],
-    "notes": ["141 threads priced per call from Claude Code transcripts, as Burn prices them.", "38 threads priced from BB's token totals. Spend from BB's token totals counts the main agent only, not subagents; it cannot apply a long-context price tier, dates each turn when BB reported it, and misses any provider run whose last total BB replaced before the index read it. Spend from Claude Code transcripts has none of these limits."]
+    "notes": ["141 threads priced per call from Claude Code transcripts, as Burn prices them.", "38 threads priced from BB's token totals. Spend from BB's token totals cannot apply a long-context price tier to a total of several calls, and dates each total when BB reported it. For Claude Code it also leaves out subagents and misses any provider run whose last total BB replaced before the index read it. Spend from Claude Code transcripts has none of these limits."]
   },
   "scorers": {
     "firstPassVerification": {"passedFirstPass": 41, "total": 58, "rate": 0.7069},

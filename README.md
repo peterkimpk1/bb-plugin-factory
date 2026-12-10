@@ -61,21 +61,29 @@ the default data dir is `~/.bb`). The metrics command can run this and put
 its output in the document's `spending` key; `--epics` takes a JSON file
 mapping task keys to epics.
 
-Spending uses Burn's list prices and has two sources:
+Spending uses Burn's list prices, its Anthropic and Codex tables, and has two
+sources:
 
 - A Claude Code thread whose transcript is under `--claude-projects` (found
-  through the session id BB records in `thread/identity`) is priced per API
+  through the session ids BB records in `thread/identity`) is priced per API
   call, exactly as Burn prices it: long-context tiers, calls split at UTC
-  midnight, one-hour cache writes and subagents. These threads reconcile with
-  Burn for the same days.
+  midnight, one-hour cache writes and subagents. A fork leaves out what it
+  copied from its source, as in Burn: every message id its source's sessions
+  hold, and every line dated before the fork was created. The source comes
+  from BB's `sourceThreadId`, or from the transcript's `forkedFrom` when the
+  source is not in the store. These threads reconcile with Burn for the same
+  days.
 - Every other thread is priced from BB's token totals
-  (`thread/tokenUsage/updated`). Each total adds up the main agent's calls
-  since its provider run began, so spending takes the change within a run and
-  never subtracts across runs. These totals do not reconcile exactly with
-  Burn: they leave out subagents, add up several calls so no long-context
-  tier applies, date a turn when BB reported it, and miss a run whose last
-  total BB replaced before the index read it. The section's notes say how
-  many threads each source priced.
+  (`thread/tokenUsage/updated`), counted the way its provider counts them, as
+  Burn's own reader of these events does. Claude Code's total counts the calls
+  since a provider run began, so each run counts on its own. Codex's keeps
+  growing across runs, so only its growth counts, a native child's turns keep
+  their own counter, and a fork starts from its source's total. A total of one
+  Codex call takes the long-context tier. These totals cannot tier a total of
+  several calls and date each total when BB reported it; for Claude Code they
+  also leave out subagents and miss a run whose last total BB replaced before
+  the index read it. The section's notes say how many threads each source
+  priced, and name any fork whose source total is unknown.
 
 A model with no price keeps its tokens and is named as unpriced. `tests/fixtures/burn-golden.json`
 is Burn's own output for the test's transcript lines; refresh it with

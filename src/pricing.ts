@@ -1,7 +1,9 @@
 // What one record of token usage costs, priced the way the Burn plugin prices
 // it, so the Spending tab and Burn agree for the same threads and days.
 //
-// The table is Burn's list prices in USD per million tokens. A model is
+// The table is Burn's list prices in USD per million tokens: its Anthropic
+// table, which it prices Claude Code transcripts with, and its Codex table,
+// which it prices Codex threads' BB token totals with. A model is
 // looked up as written, then without a trailing "[..]" such as "[1m]". A
 // record of one API call takes a model's long-context tier when its input
 // passes the tier's threshold. One-hour cache writes cost 60% more than the
@@ -15,8 +17,8 @@ export type PriceTable = Readonly<Record<string, Price>>;
 
 export const PRICING_SOURCE = "Burn list prices, USD per million tokens";
 
-/** Burn's built-in table (host artifact 4443cb56), copied as is. */
-export const BURN_PRICES: PriceTable = {
+/** Burn's Anthropic table (host artifact 4443cb56), copied as is. */
+const ANTHROPIC_PRICES: PriceTable = {
   "claude-fable-5": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
   "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
   "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
@@ -35,6 +37,23 @@ export const BURN_PRICES: PriceTable = {
   "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
 };
+
+const GPT_TIER = 272_000;
+/** Burn's Codex table (OPENAI_CODEX_PRICES in Burn 0.9.3, commit b6c40aa0, the installed version), copied as is. */
+const CODEX_PRICES: PriceTable = {
+  "gpt-5.3-codex-spark": { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0 },
+  "gpt-5.5": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0, tiers: [{ inputTokensAbove: GPT_TIER, input: 10, output: 45, cacheRead: 1, cacheWrite: 0 }] },
+  "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25, tiers: [{ inputTokensAbove: GPT_TIER, input: 0.4, output: 1.8, cacheRead: 0.04, cacheWrite: 0.5 }] },
+  "gpt-5.6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, tiers: [{ inputTokensAbove: GPT_TIER, input: 8, output: 30, cacheRead: 0.8, cacheWrite: 10 }] },
+  "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5, tiers: [{ inputTokensAbove: GPT_TIER, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 5 }] },
+  "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, tiers: [{ inputTokensAbove: GPT_TIER, input: 20, output: 75, cacheRead: 2, cacheWrite: 25 }] },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, tiers: [{ inputTokensAbove: GPT_TIER, input: 0.2, output: 0.75, cacheRead: 0.02, cacheWrite: 0.25 }] },
+  "gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5, tiers: [{ inputTokensAbove: GPT_TIER, input: 4, output: 15, cacheRead: 0.4, cacheWrite: 5 }] },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: GPT_TIER, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
+};
+
+/** Burn's two tables; no model is in both. */
+export const BURN_PRICES: PriceTable = { ...ANTHROPIC_PRICES, ...CODEX_PRICES };
 
 /**
  * How a record's cost was found: the model's listed price, its price after

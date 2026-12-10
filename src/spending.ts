@@ -5,26 +5,24 @@
 // Two sources, best first:
 // - A Claude Code thread's transcript (src/transcripts.ts), read per API call
 //   the way Burn reads it, so its spend reconciles with Burn exactly.
-// - BB's token totals in the ledger (`token-usage` slim events). Each adds up
-//   the main agent's calls since its provider run began, so the change from
-//   one total to the next within a run is one record; a new run starts from
-//   zero and is never subtracted from the last. A record is dated when BB
-//   reported it and priced by the model the thread last asked for. These
-//   records leave out subagents, cannot take a long-context tier (they add up
-//   several calls), put a turn that crosses midnight on the day it ended, and
-//   miss any run whose last total BB replaced before the index read it. The
-//   section's notes say so whenever they are used.
+// - BB's token totals in the ledger (`token-usage` slim events), read per
+//   provider by src/totals.ts: Claude Code's count each provider run, Codex's
+//   keep growing across runs and carry over into a fork. A record is dated
+//   when BB reported it and priced by the model the thread last asked for.
+//   LEDGER_NOTE says what these records leave out, and the section's notes
+//   carry it whenever they are used.
 // Days are UTC days, as Burn's are.
 import { columnFor } from "./columns";
 import { slimEvent, type RawEvent } from "./events";
 import { COLUMN_LABELS, COLUMNS, type SlimEvent } from "./model";
 import { BURN_PRICES, PRICING_SOURCE, processedTokens, recordCost, type PriceTable, type PricingStatus, type TokenCounts, type TokenRecord } from "./pricing";
 import { groupRuns } from "./runs";
+import { forkCarriesTotal, ledgerRecords, mainTotals } from "./totals";
 
 export { tokenCounts } from "./tokens";
+export { ledgerRecords } from "./totals";
 
 const DAY = 86_400_000;
-const ONE_HOUR = 3_600_000;
 export const UNKNOWN_SEAT = "Unknown";
 export const UNATTRIBUTED = "Unattributed";
 /** The stage of spend on a thread the ledger has no facts for. */
@@ -37,45 +35,9 @@ export function utcDay(at: number): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-/** What the ledger records leave out, for the section's notes. */
+/** What spend from BB's token totals leaves out, for the section's notes. */
 export const LEDGER_NOTE =
-  "Spend from BB's token totals counts the main agent only, not subagents; it cannot apply a long-context price tier, dates each turn when BB reported it, and misses any provider run whose last total BB replaced before the index read it. Spend from Claude Code transcripts has none of these limits.";
-
-/**
- * One thread's token records from its slim events, oldest first. Totals are
- * cumulative within a provider run, so each record is the change since the
- * run's last total; the first total of a run counts whole. A report read twice
- * (the same sequence) counts once.
- */
-export function ledgerRecords(threadId: string, events: readonly SlimEvent[]): TokenRecord[] {
-  const records: TokenRecord[] = [];
-  let model: string | null = null;
-  const lastByRun = new Map<string, TokenCounts>();
-  const seen = new Set<number>();
-  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
-    if (event.type === "request") {
-      model = event.model ?? model;
-      continue;
-    }
-    if (event.type !== "token-usage" || seen.has(event.seq)) continue;
-    seen.add(event.seq);
-    const run = event.runId ?? "";
-    const last = lastByRun.get(run) ?? ZERO;
-    // Lower than the run's last total: the provider started counting again.
-    const restarted = KEYS.some((key) => event[key] < last[key]);
-    const delta = Object.fromEntries(KEYS.map((key) => [key, restarted ? event[key] : event[key] - last[key]])) as TokenCounts;
-    lastByRun.set(run, { uncachedInput: event.uncachedInput, cachedInput: event.cachedInput, cacheWrite: event.cacheWrite, output: event.output });
-    if (processedTokens(delta) === 0) continue;
-    records.push({
-      threadId,
-      at: event.at,
-      model: model ?? "unknown",
-      ...delta,
-      ...(event.cacheTtlMs !== null && event.cacheTtlMs >= ONE_HOUR && delta.cacheWrite > 0 ? { cacheWrite1h: delta.cacheWrite } : {}),
-    });
-  }
-  return records;
-}
+  "Spend from BB's token totals cannot apply a long-context price tier to a total of several calls, and dates each total when BB reported it. For Claude Code it also leaves out subagents and misses any provider run whose last total BB replaced before the index read it. Spend from Claude Code transcripts has none of these limits.";
 
 /** A thread as the ledger knows it, with whatever attribution its task gave. */
 export type LedgerThread = {
@@ -83,6 +45,10 @@ export type LedgerThread = {
   parentId: string | null;
   title: string;
   createdAt?: number;
+  /** BB's provider, which says what its token totals add up (src/totals.ts). */
+  providerId?: string | null;
+  /** The thread it was forked from. */
+  sourceThreadId?: string | null;
   /** The routing seat BB recorded for the thread's first request. */
   seat?: string | null;
   /** The epic its task belongs to, such as NM-3429. */
@@ -294,7 +260,10 @@ export function threadSpend(records: readonly TokenRecord[], prices: PriceTable 
  * or as raw BB events per thread (`bb thread log --json`). `transcripts` holds
  * per-call records read from a thread's Claude Code transcripts; a thread
  * there is priced from them alone, and its ledger events are not used. Thread
- * facts give seat, stage and epic. `prices` adds to or replaces Burn's table,
+ * facts give seat, stage and epic, and each thread's `providerId` and
+ * `sourceThreadId` say how its token totals count (src/totals.ts); a thread
+ * that names no provider is read as one running total per session, which
+ * never counts a total twice. `prices` adds to or replaces Burn's table,
  * as Burn's own `prices` input does. `--db` builds this from the plugin's
  * store.
  */
@@ -339,19 +308,47 @@ function readRecords(list: SpendingCommandInput["records"], where: string): Toke
   }));
 }
 
+type InputSources = {
+  records: TokenRecord[];
+  transcriptThreads: string[];
+  ledgerThreads: string[];
+  /** Forks priced from BB's totals whose source has no total from before the fork. */
+  unseededForks: string[];
+};
+
+/**
+ * Where a fork's running total started: its source's last main total at or
+ * before the fork, or null when the ledger has none. Undefined when the thread
+ * is not a fork that carries its source's total over.
+ */
+function forkSeed(entry: LedgerThread | undefined, threads: ReadonlyMap<string, LedgerThread>, events: ReadonlyMap<string, SlimEvent[]>, forkedAt: number): TokenCounts | null | undefined {
+  if (entry?.sourceThreadId == null || !forkCarriesTotal(entry.providerId)) return undefined;
+  const source = threads.get(entry.sourceThreadId);
+  const before = mainTotals(events.get(entry.sourceThreadId) ?? [], source?.providerId ?? entry.providerId).filter((item) => item.at <= forkedAt);
+  return before.at(-1)?.total ?? null;
+}
+
 /** Every token record the input holds, and where each thread's came from. */
-export function inputSources(input: SpendingCommandInput): { records: TokenRecord[]; transcriptThreads: string[]; ledgerThreads: string[] } {
+export function inputSources(input: SpendingCommandInput): InputSources {
   const records = readRecords(input.records, "records");
   const transcriptThreads = Object.keys(input.transcripts ?? {}).sort();
   for (const threadId of transcriptThreads) records.push(...readRecords(input.transcripts![threadId]!.map((record) => ({ ...record, threadId })), `transcripts.${threadId}`));
+  const threads = new Map((input.threads ?? []).map((entry) => [entry.id, entry]));
+  const events = slimEvents(input);
   const ledgerThreads: string[] = [];
-  for (const [threadId, slim] of slimEvents(input)) {
+  const unseededForks: string[] = [];
+  for (const [threadId, slim] of events) {
     if (transcriptThreads.includes(threadId)) continue;
-    const ledger = ledgerRecords(threadId, slim);
-    if (ledger.length > 0) ledgerThreads.push(threadId);
+    const entry = threads.get(threadId);
+    const firstTotal = Math.min(Infinity, ...slim.flatMap((event) => (event.type === "token-usage" ? [event.at] : [])));
+    const seed = forkSeed(entry, threads, events, entry?.createdAt ?? firstTotal);
+    const ledger = ledgerRecords(threadId, slim, { providerId: entry?.providerId, seed });
+    if (ledger.length === 0) continue;
+    ledgerThreads.push(threadId);
+    if (seed === null) unseededForks.push(threadId);
     records.push(...ledger);
   }
-  return { records, transcriptThreads, ledgerThreads: ledgerThreads.sort() };
+  return { records, transcriptThreads, ledgerThreads: ledgerThreads.sort(), unseededForks: unseededForks.sort() };
 }
 
 /** Every token record the input holds: its records, its transcripts, then each other thread's events. */
@@ -400,6 +397,9 @@ export function spendingFromInput(input: SpendingCommandInput): Spending {
   const notes = [...(input.notes ?? [])];
   if (sources.transcriptThreads.length > 0) notes.push(`${plural(sources.transcriptThreads.length, "thread")} priced per call from Claude Code transcripts, as Burn prices them.`);
   if (sources.ledgerThreads.length > 0) notes.push(`${plural(sources.ledgerThreads.length, "thread")} priced from BB's token totals. ${LEDGER_NOTE}`);
+  const unseeded = sources.unseededForks.length;
+  if (unseeded === 1) notes.push("1 forked thread priced from BB's token totals has no total from its source before the fork, so its first total may count the source's tokens again.");
+  if (unseeded > 1) notes.push(`${unseeded} forked threads priced from BB's token totals have no total from their sources before the fork, so their first totals may count their sources' tokens again.`);
   return spendingReport({
     since,
     until,

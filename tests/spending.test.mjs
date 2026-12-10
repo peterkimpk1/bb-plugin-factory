@@ -20,6 +20,8 @@ const SESSIONS = JSON.parse(readFileSync(new URL("./fixtures/burn-sessions.json"
 const GOLDEN = JSON.parse(readFileSync(new URL("./fixtures/burn-golden.json", import.meta.url), "utf8"));
 const DAY = 86_400_000;
 const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: ${actual} is not ${expected}`);
+/** Money the section rounds to six decimals, against an unrounded sum: within half of the last digit. */
+const nearMoney = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 5e-7 + 1e-12, `${what}: ${actual} is not ${expected} to six decimals`);
 
 /** A fixture thread's transcript, as the one session file Claude Code writes. */
 const sessionOf = (entry) => ({
@@ -49,7 +51,7 @@ test("the golden file is Burn's own output for the committed transcript lines", 
 test("spend reconciles with Burn per thread, per thread and UTC day, and in total", () => {
   const records = transcriptRecords();
   const spend = threadSpend(records);
-  assert.deepEqual(spend.map((entry) => entry.threadId), GOLDEN.threads.map((entry) => entry.threadId));
+  assert.deepEqual(spend.map((entry) => entry.threadId), GOLDEN.threads.map((entry) => entry.threadId).sort());
   for (const burn of GOLDEN.threads) {
     const ours = spend.find((entry) => entry.threadId === burn.threadId);
     near(ours.costUsd, burn.costUsd, `${burn.threadId} total`);
@@ -66,14 +68,14 @@ test("spend reconciles with Burn per thread, per thread and UTC day, and in tota
 
   const report = spendingReport({ since: SINCE, until: UNTIL, records, attribution: new Map(), mergedPrs: 3, coverage: "complete" });
   const burnTotal = GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0);
-  near(report.totals.costUsd, Number(burnTotal.toFixed(6)), "total");
+  nearMoney(report.totals.costUsd, burnTotal, "total");
   const burnByDay = new Map();
   for (const entry of GOLDEN.threads) for (const day of entry.utcDays) burnByDay.set(day.day, (burnByDay.get(day.day) ?? 0) + day.costUsd);
   assert.deepEqual(report.series.days, ["2026-12-01", "2026-12-02", "2026-12-03"]);
-  report.series.days.forEach((day, index) => near(report.series.costUsd[index], Number((burnByDay.get(day) ?? 0).toFixed(6)), `all threads ${day}`));
+  report.series.days.forEach((day, index) => nearMoney(report.series.costUsd[index], burnByDay.get(day) ?? 0, `all threads ${day}`));
   const burnTokens = GOLDEN.threads.reduce((sum, entry) => sum + entry.tokens.input + entry.tokens.output + entry.tokens.cacheRead + entry.tokens.cacheWrite, 0);
   assert.equal(report.totals.tokens.processed, burnTokens);
-  near(report.costPerMergedPr, Number((burnTotal / 3).toFixed(6)), "cost per merged PR");
+  nearMoney(report.costPerMergedPr, burnTotal / 3, "cost per merged PR");
 });
 
 test("per model, spend matches Burn's rows, with the [1m] alias priced as its base model", () => {
@@ -89,7 +91,7 @@ test("per model, spend matches Burn's rows, with the [1m] alias priced as its ba
   for (const [model, cost] of burnByModel) {
     const row = report.byModel.find((entry) => entry.label === model);
     assert.ok(row !== undefined, `no row for ${model}`);
-    near(row.costUsd, Number(cost.toFixed(6)), model);
+    nearMoney(row.costUsd, cost, model);
   }
   assert.equal(report.byModel.find((row) => row.label === "claude-opus-5-5[1m]").pricingStatus, "alias");
   assert.equal(report.byModel.find((row) => row.label === "claude-opus-5-5").pricingStatus, "listed");
@@ -144,7 +146,7 @@ test("the window keeps only its own days, bucketed in UTC like Burn", () => {
   const report = spendingReport({ since: SINCE + DAY, until: SINCE + 2 * DAY, records, attribution: new Map(), mergedPrs: 1, coverage: "complete" });
   assert.deepEqual(report.series.days, ["2026-12-02"]);
   const burn = GOLDEN.threads.flatMap((entry) => entry.utcDays).filter((day) => day.day === "2026-12-02").reduce((sum, day) => sum + day.costUsd, 0);
-  near(report.totals.costUsd, Number(burn.toFixed(6)), "one day");
+  nearMoney(report.totals.costUsd, burn, "one day");
 });
 
 // ---------- the ledger ----------
@@ -278,7 +280,7 @@ test("scripts/factory-spending.mjs prints the spending section for a ledger, the
   const second = runScript([], input);
   assert.equal(first.stdout, second.stdout);
   const burnTotal = GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0);
-  near(first.json.totals.costUsd, Number(burnTotal.toFixed(6)), "script total");
+  nearMoney(first.json.totals.costUsd, burnTotal, "script total");
   // Threads the ledger has no facts for still count, under Unattributed, which always comes last.
   assert.deepEqual(first.json.byEpic.map((row) => row.label), ["NM-1", "Unattributed"]);
   // The section drops straight into a metrics document.
@@ -517,10 +519,10 @@ test("--db with --claude-projects prices the store's threads per call from their
     assert.equal(result.status, 0, result.stderr);
     const spending = JSON.parse(result.stdout);
     const burnTotal = GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0);
-    near(spending.totals.costUsd, Number(burnTotal.toFixed(6)), "store + transcripts total");
+    nearMoney(spending.totals.costUsd, burnTotal, "store + transcripts total");
     const burnByDay = new Map();
     for (const entry of GOLDEN.threads) for (const day of entry.utcDays) burnByDay.set(day.day, (burnByDay.get(day.day) ?? 0) + day.costUsd);
-    spending.series.days.forEach((day, index) => near(spending.series.costUsd[index], Number((burnByDay.get(day) ?? 0).toFixed(6)), `store ${day}`));
+    spending.series.days.forEach((day, index) => nearMoney(spending.series.costUsd[index], burnByDay.get(day) ?? 0, `store ${day}`));
     assert.ok(spending.notes.some((note) => /6 threads priced per call from Claude Code transcripts/.test(note)), spending.notes.join(" | "));
     assert.deepEqual(spending.byStage.map((row) => [row.label, row.costUsd > 0]), [["Lead", true], ["Build", true], ["Review", false], ["Qualify and merge", false]]);
 
@@ -683,7 +685,7 @@ test("--db finds a fork's source through BB's sourceThreadId, or the transcript'
     const family = ledgerDatabase(join(dir, "c"), { only: ["thr_burnpar04", "thr_burnfrk05", "thr_burnfrk06"] });
     const late = spawnSync(process.execPath, [SCRIPT, "--db", family, "--claude-projects", projects, "--since", "2026-12-03T00:30:00Z", "--until", "2026-12-04T00:00:00Z"], { encoding: "utf8" });
     assert.equal(late.status, 0, late.stderr);
-    near(JSON.parse(late.stdout).totals.costUsd, Number((burn("thr_burnfrk05") + burn("thr_burnfrk06")).toFixed(6)), "forks in a window without their source");
+    nearMoney(JSON.parse(late.stdout).totals.costUsd, burn("thr_burnfrk05") + burn("thr_burnfrk06"), "forks in a window without their source");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

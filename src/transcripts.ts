@@ -9,9 +9,21 @@
 // comes first and a subagent's copy of a message the main session has is not
 // counted again. Lines that are not JSON (a file still being written) are
 // skipped. Pure: scripts/lib/sources.mjs reads the files.
+//
+// A fork's transcript starts with copies of its source's lines: the new
+// session id, but the source's message ids and times (thr_qrhwh6ufhv's
+// session holds 392 of its source's calls). As in Burn's server and host
+// (extensions/bb/sources.ts, host/claude-sessions.ts), a fork drops every
+// message id its source's sessions hold, main and subagent files alike, and
+// every line dated before the fork was created. One hop is enough: the
+// source's own transcript holds the copies it took from its source.
 import type { TokenRecord } from "./pricing";
 
 export type TranscriptFile = { content: string; subagent: boolean };
+/** One provider session's transcript files: its main file and its subagents'. */
+export type TranscriptSession = { sessionId: string; files: readonly TranscriptFile[] };
+/** A fork's source sessions and when the fork was created. */
+export type ForkSource = { parents: readonly TranscriptSession[]; since: number };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -43,12 +55,21 @@ function fileEntries(content: string, sessionId: string): Map<string, Entry> {
   return entries;
 }
 
-/** One record per API call in a session's transcript files, oldest first. */
-export function claudeTranscriptRecords(threadId: string, sessionId: string, files: readonly TranscriptFile[]): TokenRecord[] {
+/**
+ * One record per API call in a session's transcript files, oldest first,
+ * leaving out the message ids in `inherited` and lines dated before `since`.
+ */
+export function claudeTranscriptRecords(
+  threadId: string,
+  sessionId: string,
+  files: readonly TranscriptFile[],
+  keep: { inherited?: ReadonlySet<string>; since?: number } = {},
+): TokenRecord[] {
+  const kept = (id: string, entry: Entry) => !(keep.inherited?.has(id) ?? false) && (keep.since === undefined || entry.at >= keep.since);
   const calls = new Map<string, Entry>();
   for (const file of [...files].sort((left, right) => Number(left.subagent) - Number(right.subagent))) {
     for (const [id, entry] of fileEntries(file.content, sessionId)) {
-      if (!file.subagent || !calls.has(id)) calls.set(id, entry);
+      if (kept(id, entry) && (!file.subagent || !calls.has(id))) calls.set(id, entry);
     }
   }
   return [...calls.values()]
@@ -68,4 +89,46 @@ export function claudeTranscriptRecords(threadId: string, sessionId: string, fil
         perCall: true,
       };
     });
+}
+
+/** Every message id a fork's source sessions hold: what the fork copied. */
+export function inheritedMessageIds(parents: readonly TranscriptSession[]): Set<string> {
+  const ids = new Set<string>();
+  for (const parent of parents) for (const file of parent.files) for (const id of fileEntries(file.content, parent.sessionId).keys()) ids.add(id);
+  return ids;
+}
+
+/**
+ * A thread's records from its sessions, each counted on its own as Burn does,
+ * leaving out what a fork copied from its source.
+ */
+export function threadTranscriptRecords(threadId: string, sessions: readonly TranscriptSession[], fork: ForkSource | null): TokenRecord[] {
+  const keep = fork === null ? {} : { inherited: inheritedMessageIds(fork.parents), since: fork.since };
+  return sessions.flatMap((session) => claudeTranscriptRecords(threadId, session.sessionId, session.files, keep)).sort((left, right) => left.at - right.at);
+}
+
+/**
+ * The sessions a transcript's copied lines came from (Claude Code's
+ * `forkedFrom.sessionId`), first seen first: a fork's source when BB's
+ * thread facts do not name it.
+ */
+export function forkedFromSessions(sessions: readonly TranscriptSession[]): string[] {
+  const found = new Set<string>();
+  for (const session of sessions) {
+    for (const file of session.files) {
+      if (file.subagent) continue;
+      for (const line of file.content.split("\n")) {
+        if (!line.includes('"forkedFrom"')) continue;
+        let value: Record<string, unknown> | null;
+        try {
+          value = record(JSON.parse(line));
+        } catch {
+          continue;
+        }
+        const source = record(value?.forkedFrom)?.sessionId;
+        if (typeof source === "string" && source !== session.sessionId) found.add(source);
+      }
+    }
+  }
+  return [...found];
 }
