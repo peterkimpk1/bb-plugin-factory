@@ -4,6 +4,7 @@
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { COLUMNS, RUN_OUTCOMES, RUN_STATUSES, WAIT_REASONS } from "./model";
+import { REPO_PATTERN } from "./github";
 
 // The app bundle cannot import the SDK root, and defineRpcContract is an
 // identity function; keep its typing through a type-only import.
@@ -346,6 +347,8 @@ export const githubPrSchema = z.object({
   review: z.enum(["approved", "changes_requested", "review_required", "none"]),
   /** The head commit's combined checks. */
   checks: z.enum(["passing", "failing", "pending", "none"]),
+  /** The head commit's full SHA; null when GitHub gave none that reads as one. */
+  headSha: z.string().nullable(),
   /** GitHub login, lowercased. */
   author: z.string(),
   createdAt: z.number(),
@@ -429,6 +432,96 @@ export const contributorsViewSchema = z.object({
 });
 export type ContributorsView = z.infer<typeof contributorsViewSchema>;
 
+// ---------- a contributor's pull request in detail (NM-3732) ----------
+
+/** One hosted check on the head commit: a check run or a commit status. */
+export const prCheckSchema = z.object({
+  name: z.string(),
+  kind: z.enum(["check_run", "status"]),
+  outcome: z.enum(["failing", "pending", "passing", "neutral", "skipped"]),
+  /** GitHub's own word for it, lowercased and spaced: "success", "in progress", "timed out". */
+  state: z.string(),
+  /** Its details page: an https URL, or null when GitHub gave none that is safe. */
+  url: z.string().nullable(),
+  at: z.number().nullable(),
+});
+export type PrCheck = z.infer<typeof prCheckSchema>;
+
+/** A published verification receipt comment, as read: hex digests and a status word, never the comment's text. */
+export const prReceiptReadSchema = z.object({
+  /** The comment's link on github.com; null when it is not one. */
+  url: z.string().nullable(),
+  /** Who posted it: their GitHub login, lowercased. */
+  author: z.string(),
+  authorIsBot: z.boolean(),
+  /** When the comment was last edited (a republished receipt edits its comment). */
+  at: z.number(),
+  /** False when the comment carries the receipt marker but not a well-formed status, head and digest. */
+  readable: z.boolean(),
+  status: z.string().nullable(),
+  headSha: z.string().nullable(),
+  receiptSha256: z.string().nullable(),
+  publicReceiptSha256: z.string().nullable(),
+});
+export type PrReceiptRead = z.infer<typeof prReceiptReadSchema>;
+
+export const prReceiptSchema = prReceiptReadSchema.extend({
+  /**
+   * Who posted it, as Factory can tell: the pull request's author (their own
+   * receipt, information only), one of your GitHub logins (your
+   * qualification), or someone else.
+   */
+  source: z.enum(["contributor", "owner", "other"]),
+  /** For the pull request's current head, an older one, or unknown when unreadable or the head is unknown. */
+  head: z.enum(["current", "stale", "unknown"]),
+});
+export type PrReceipt = z.infer<typeof prReceiptSchema>;
+
+/** An image attached in the description or a comment, on GitHub's attachment hosts only. */
+export const prScreenshotSchema = z.object({
+  url: z.string(),
+  /** Its alt text: clipped and redacted; empty when it had none. */
+  alt: z.string(),
+  from: z.enum(["description", "comment"]),
+  /** Who posted the comment; null for the description. */
+  author: z.string().nullable(),
+  /** The comment's link; null for the description. */
+  sourceUrl: z.string().nullable(),
+  at: z.number().nullable(),
+});
+export type PrScreenshot = z.infer<typeof prScreenshotSchema>;
+
+const prDetailReadShape = {
+  /** The head commit the checks are for. */
+  headSha: z.string().nullable(),
+  checks: z.array(prCheckSchema),
+  /** How many checks GitHub has for the head; more than `checks` when it had more than Factory reads. */
+  checksTotal: z.number(),
+  screenshots: z.array(prScreenshotSchema),
+  /** The latest comments read, of all the pull request has. */
+  commentsRead: z.number(),
+  commentsTotal: z.number(),
+};
+export const prDetailReadSchema = z.object({ ...prDetailReadShape, receipts: z.array(prReceiptReadSchema) });
+export type PrDetailRead = z.infer<typeof prDetailReadSchema>;
+
+export const prDetailSchema = z.object({ ...prDetailReadShape, receipts: z.array(prReceiptSchema), readAt: z.number() });
+export type PrDetail = z.infer<typeof prDetailSchema>;
+
+export const contributorPrViewSchema = z.object({
+  now: z.number(),
+  github: contributorSourceSchema,
+  person: z.object({ id: z.string(), name: z.string(), githubLogin: z.string().nullable() }).nullable(),
+  /** Null when the person has no such pull request on Contributors now. */
+  pr: githubPrSchema.nullable(),
+  /** What the background pass last read about it; null when it read nothing. */
+  detail: prDetailSchema.nullable(),
+  /** Why there is no detail, or why it may be behind; null when it is current. */
+  detailNote: z.string().nullable(),
+  owner: z.object({ logins: z.array(z.string()), from: z.enum(["setting", "gh", "unknown"]) }),
+});
+export type ContributorPrView = z.infer<typeof contributorPrViewSchema>;
+
 export const rpcContract = defineRpcContract({
   runs_list: {
     input: z.null(),
@@ -449,6 +542,15 @@ export const rpcContract = defineRpcContract({
   contributors_list: {
     input: z.null(),
     output: contributorsViewSchema,
+  },
+  /** One contributor's pull request, from what the background GitHub read stored. */
+  contributor_pr: {
+    input: z.object({
+      personId: z.string().min(1).max(200),
+      repo: z.string().regex(REPO_PATTERN),
+      number: z.number().int().positive().max(999_999_999),
+    }),
+    output: contributorPrViewSchema,
   },
   dashboard_get: {
     input: z.object({ projectId: z.string().nullable() }),

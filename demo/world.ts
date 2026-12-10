@@ -9,9 +9,10 @@
 import metricsFixture from "../src/fixtures/metrics-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
-import type { CheckIns, ContributorsView, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { buildContributors, type DiscordThreadIn, type GithubFacts } from "../src/contributors";
-import { GITHUB_FAILURES } from "../src/github";
+import { GITHUB_FAILURES, parseGithubDetail } from "../src/github";
+import { RECEIPT_MARKER, buildContributorPr, type PrDetailEntry } from "../src/pr-detail";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
 import { EVENT_WINDOW, conversationPage, type StoredReply } from "../src/messages";
 import type { SlimEvent, ThreadActivity, ThreadFacts, VerificationRow } from "../src/model";
@@ -434,6 +435,8 @@ export const FEATURED_RUN = A;
 // GitHub's search results and the Discord plugin's reply threads as the
 // background reads store them, joined by the plugin's own buildContributors.
 
+/** A made-up 40-character head SHA per pull request number. */
+const headOf = (number: number) => (number.toString(16) + "c0ffee9a1b2d3e4f").repeat(5).slice(0, 40);
 const pr = (repo: string, number: number, title: string, author: string, state: GithubFacts["prs"][number]["state"], updated: number, extra: Partial<GithubFacts["prs"][number]> = {}) => ({
   repo,
   number,
@@ -442,6 +445,7 @@ const pr = (repo: string, number: number, title: string, author: string, state: 
   state,
   review: "review_required" as const,
   checks: "passing" as const,
+  headSha: headOf(number),
   author,
   createdAt: ago(updated + 60 * 20),
   updatedAt: ago(updated),
@@ -511,6 +515,80 @@ const discordThreads: DiscordThreadIn[] = [
   discordThread("910000000000000004", "100000000000004321", null, null, "is there a way to export the vendor list as excel", "replied", 60 * 9),
   discordThread("910000000000000005", "100000000000005555", "Riley Chen", null, "the login page says 'Sign on' but the button says 'Log in'", "refused", 60 * 50),
 ];
+// One open pull request's detail, as GitHub's GraphQL reply would carry it,
+// through the plugin's own parseGithubDetail. #2868 is Avery's GitHub-only
+// draft with their receipt for the current head, an older one, failing and
+// running checks, and two screenshots. #2874 has only an older receipt of
+// theirs, and your qualification at its current head.
+const receiptComment = (status: string, head: string, digest: string) =>
+  [RECEIPT_MARKER, "## Verification receipt", "", `- Status: **${status}**`, `- Verified HEAD: \`${head}\``, `- Receipt: \`${digest.repeat(64).slice(0, 64)}\``, `- Public receipt: \`${digest.split("").reverse().join("").repeat(64).slice(0, 64)}\``].join("\n");
+const OLD_2868 = "5e1d0c9b8a7f6e5d4c3b2a19087f6e5d4c3b2a10";
+const OLD_2874 = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b";
+function detailReply(repo: string, number: number, extra: { body?: string; checks?: unknown[]; comments?: unknown[] }) {
+  const url = `https://github.com/${repo}/pull/${number}`;
+  return JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          number,
+          url,
+          headRefOid: headOf(number),
+          body: extra.body ?? "",
+          commits: { nodes: [{ commit: { oid: headOf(number), statusCheckRollup: { state: "PENDING", contexts: { totalCount: extra.checks?.length ?? 0, nodes: extra.checks ?? [] } } } }] },
+          comments: { totalCount: extra.comments?.length ?? 0, nodes: extra.comments ?? [] },
+        },
+      },
+    },
+  });
+}
+const job = (repo: string, name: string, status: string, conclusion: string | null, minutes: number) => ({ __typename: "CheckRun", name, status, conclusion, detailsUrl: `https://github.com/${repo}/actions/runs/7${minutes}0/job/${name.length}${minutes}`, completedAt: conclusion === null ? null : new Date(ago(minutes)).toISOString() });
+const note = (repo: string, number: number, login: string, body: string, minutes: number) => ({ url: `https://github.com/${repo}/pull/${number}#issuecomment-20${number}${minutes}`, createdAt: new Date(ago(minutes)).toISOString(), updatedAt: new Date(ago(minutes)).toISOString(), author: { __typename: "User", login }, body });
+const detailReplies: [string, number, Parameters<typeof detailReply>[2]][] = [
+  [
+    NPI,
+    2868,
+    {
+      body: "Rounds invoice totals to the cent at the line and the total.\n\n![Invoice totals before and after rounding](https://github.com/user-attachments/assets/4b7e2c10-demo-0000-0000-000000002868)",
+      checks: [
+        job(NPI, "typecheck", "COMPLETED", "SUCCESS", 170),
+        job(NPI, "unit", "COMPLETED", "SUCCESS", 168),
+        job(NPI, "db-tests", "COMPLETED", "FAILURE", 165),
+        job(NPI, "e2e", "IN_PROGRESS", null, 160),
+        job(NPI, "lint", "COMPLETED", "SUCCESS", 171),
+        job(NPI, "storybook", "COMPLETED", "SKIPPED", 171),
+        { __typename: "StatusContext", context: "preview/vercel", state: "SUCCESS", targetUrl: "https://vercel.example.com/example/npi-manager/deploy/2868", createdAt: new Date(ago(166)).toISOString() },
+      ],
+      comments: [
+        note(NPI, 2868, "avery-lane", receiptComment("incomplete", OLD_2868, "7e3a"), 60 * 20),
+        note(NPI, 2868, "jordan-reyes", "Does this also round the CSV export?", 60 * 6),
+        note(NPI, 2868, "avery-lane", `${receiptComment("satisfied", headOf(2868), "a91f")}\n\nThe invoice page after the change:\n\n<img width="720" alt="Invoice page with rounded totals" src="https://github.com/user-attachments/assets/4b7e2c10-demo-0000-0000-000000002869" />`, 60 * 3 + 5),
+      ],
+    },
+  ],
+  [
+    NPI,
+    2874,
+    {
+      checks: [job(NPI, "typecheck", "COMPLETED", "SUCCESS", 40), job(NPI, "unit", "COMPLETED", "SUCCESS", 39), job(NPI, "e2e", "COMPLETED", "SUCCESS", 37)],
+      comments: [note(NPI, 2874, "avery-lane", receiptComment("satisfied", OLD_2874, "b04c"), 60 * 5), note(NPI, 2874, "peter-demo", receiptComment("satisfied", headOf(2874), "c55d"), 30)],
+    },
+  ],
+  [NPI, 2870, { checks: [job(NPI, "typecheck", "COMPLETED", "SUCCESS", 300), job(NPI, "unit", "COMPLETED", "FAILURE", 298)] }],
+  [FACTORY, 31, { checks: [job(FACTORY, "test", "COMPLETED", "SUCCESS", 470)] }],
+];
+const prDetails = new Map<string, PrDetailEntry>(
+  detailReplies.map(([repo, number, extra]) => {
+    const parsed = parseGithubDetail(detailReply(repo, number, extra));
+    if (!parsed.ok) throw new Error(`demo detail for ${repo}#${number} did not parse`);
+    return [`https://github.com/${repo}/pull/${number}`, { readAt: ago(4), detail: parsed.read, failure: null }];
+  }),
+);
+
+/** One contributor's pull request page, from the demo's Contributors and the detail above. */
+export function demoContributorPr(input: { personId: string; repo: string; number: number }, state: "ok" | "github-down" | "discord-down" = "ok"): ContributorPrView {
+  return buildContributorPr({ now: NOW, contributors: demoContributors(state), details: prDetails, ...input });
+}
+
 export function demoContributors(state: "ok" | "github-down" | "discord-down" = "ok"): ContributorsView {
   return buildContributors({
     now: NOW,

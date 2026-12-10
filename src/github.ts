@@ -4,12 +4,22 @@
 // 100 pull requests and 100 issues updated since the window's first day, and
 // up to 100 that are open whatever their age (an open count is state, not
 // activity), each with its author, state and, for a pull request, draft,
-// review decision, the head commit's checks and when it merged or closed.
-// Read-only: one constant GraphQL query, never a mutation. GitHub's GraphQL
-// endpoint takes only POST, so `gh api graphql -f` posts it. A failed read is
-// one of four fixed reasons; what gh or GitHub said goes to the log only.
+// review decision, head commit SHA and checks, and when it merged or closed.
+// A second read takes one open pull request a contributor made without a run
+// on this BB (NM-3732): its head commit's hosted checks with their links, and
+// its description and latest comments for verification receipts and
+// screenshots. Comment bodies stay out of the search: 200 results with their
+// comments could pass the worker's output cap, while one pull request's 30
+// comments cannot. Read-only: two constant GraphQL queries, never a mutation.
+// GitHub's GraphQL endpoint takes only POST, so `gh api graphql -f` posts
+// them. A failed read is one of four fixed reasons; what gh or GitHub said
+// goes to the log only.
 import { z } from "zod";
-import type { GithubIssue, GithubPr } from "./contract";
+import type { GithubIssue, GithubPr, PrCheck, PrDetailRead, PrReceiptRead, PrScreenshot } from "./contract";
+import { GITHUB_FAILURES, type GithubFailure } from "./github-failures";
+import { DETAIL_CHECKS, DETAIL_COMMENTS, RECEIPTS_MAX, SCREENSHOTS_MAX, SHA_PATTERN, checkOutcome, compareChecks, linkHref, parseReceiptComment, screenshotsIn, tidyText } from "./pr-detail";
+
+export { GITHUB_FAILURES, type GithubFailure };
 
 /** "owner/name", as GitHub allows them. */
 export const REPO_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
@@ -17,7 +27,7 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** Nodes per search; GitHub's own cap for one page. */
 export const GITHUB_PAGE = 100;
 
-const PR_FIELDS = "number title url state isDraft reviewDecision createdAt updatedAt mergedAt closedAt author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+const PR_FIELDS = "number title url state isDraft reviewDecision createdAt updatedAt mergedAt closedAt headRefOid author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 const ISSUE_FIELDS = "number title url state createdAt updatedAt author { login }";
 export const GITHUB_QUERY = `query($prs: String!, $issues: String!, $open: String!) {
   viewer { login }
@@ -42,15 +52,6 @@ export function searchStrings(repo: string, since: string): { prs: string; issue
     open: `repo:${repo} is:open sort:updated-desc`,
   };
 }
-
-/** Why a GitHub read failed, as Contributors may say it. Never gh's or GitHub's own words. */
-export type GithubFailure = "not_signed_in" | "rate_limited" | "timed_out" | "failed";
-export const GITHUB_FAILURES: Record<GithubFailure, string> = {
-  not_signed_in: "gh is not signed in to GitHub on the machine that reads it",
-  rate_limited: "GitHub's rate limit is used up; Factory reads again in 10 minutes",
-  timed_out: "gh did not answer in time",
-  failed: "The GitHub read failed; the plugin log has the detail",
-};
 
 /** A gh run that did not succeed, by what it printed. Only the kind leaves this function. */
 export function classifyGhFailure(result: { code: number | null; stderr: string; timedOut: boolean }): GithubFailure {
@@ -86,6 +87,7 @@ const prNode = z.object({
   updatedAt: z.string(),
   mergedAt: z.string().nullable().catch(null),
   closedAt: z.string().nullable().catch(null),
+  headRefOid: z.string().regex(SHA_PATTERN).nullable().catch(null),
   author,
   commits: z
     .object({ nodes: z.array(z.object({ commit: z.object({ statusCheckRollup: z.object({ state: z.string() }).nullable().catch(null) }) })).catch([]) })
@@ -117,15 +119,9 @@ function checksOf(state: string | null): GithubPr["checks"] {
   return "pending";
 }
 
-/**
- * One repository's reply for the window starting on `since` (YYYY-MM-DD,
- * UTC). Anything but the expected shape is a failed read. What an item is,
- * and whether it is inside the window, come from the item itself (its
- * `__typename`, its `updatedAt`), never from which search returned it: a
- * window search capped at 100 leaves recent open work to the open search.
- */
-export function parseGithubSearch(repo: string, since: string, stdout: string): GithubRead {
-  const windowStartMs = Date.parse(`${since}T00:00:00.000Z`);
+type Failed = { ok: false; failure: GithubFailure; detail: string };
+/** gh's stdout as JSON, or a failed read: not JSON, or GitHub's `errors` (whose text is for the log only). */
+function replyJson(stdout: string): { ok: true; value: unknown } | Failed {
   let json: unknown;
   try {
     json = JSON.parse(stdout);
@@ -137,7 +133,21 @@ export function parseGithubSearch(repo: string, since: string, stdout: string): 
     const limited = errors.data.errors.some((error) => error.type === "RATE_LIMITED" || /rate limit/i.test(error.message));
     return { ok: false, failure: limited ? "rate_limited" : "failed", detail: errors.data.errors.map((error) => error.message).join("; ").slice(0, 500) };
   }
-  const reply = replySchema.safeParse(json);
+  return { ok: true, value: json };
+}
+
+/**
+ * One repository's reply for the window starting on `since` (YYYY-MM-DD,
+ * UTC). Anything but the expected shape is a failed read. What an item is,
+ * and whether it is inside the window, come from the item itself (its
+ * `__typename`, its `updatedAt`), never from which search returned it: a
+ * window search capped at 100 leaves recent open work to the open search.
+ */
+export function parseGithubSearch(repo: string, since: string, stdout: string): GithubRead {
+  const windowStartMs = Date.parse(`${since}T00:00:00.000Z`);
+  const json = replyJson(stdout);
+  if (!json.ok) return json;
+  const reply = replySchema.safeParse(json.value);
   if (!reply.success) return { ok: false, failure: "failed", detail: "GitHub's reply was not the expected shape" };
   const { viewer, prs, issues, open } = reply.data.data;
   const parsedPrs = new Map<string, GithubPrRead>();
@@ -155,6 +165,7 @@ export function parseGithubSearch(repo: string, since: string, stdout: string): 
       state: data.state === "MERGED" ? "merged" : data.state === "CLOSED" ? "closed" : data.isDraft ? "draft" : "open",
       review: REVIEW[data.reviewDecision ?? ""] ?? "none",
       checks: checksOf(data.commits?.nodes.at(-1)?.commit.statusCheckRollup?.state ?? null),
+      headSha: data.headRefOid,
       author: data.author!.login.toLowerCase(),
       createdAt: Date.parse(data.createdAt),
       updatedAt: Date.parse(data.updatedAt),
@@ -229,4 +240,134 @@ export function reposFromUrls(urls: Iterable<string>): string[] {
     if (REPO_PATTERN.test(repo) && !repos.includes(repo)) repos.push(repo);
   }
   return repos;
+}
+
+// ---------- one pull request in detail (NM-3732) ----------
+
+export const GITHUB_DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number url headRefOid body
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${DETAIL_CHECKS}) { totalCount nodes { __typename ... on CheckRun { name status conclusion detailsUrl completedAt } ... on StatusContext { context state targetUrl createdAt } } } } } } }
+      comments(last: ${DETAIL_COMMENTS}) { totalCount nodes { url createdAt updatedAt author { __typename login } body } }
+    }
+  }
+}`;
+
+/** The `gh` arguments for one pull request's detail. Refuses anything but a repository name and a pull request number. */
+export function githubDetailArgs(repo: string, number: number): string[] {
+  if (!REPO_PATTERN.test(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
+  if (!Number.isSafeInteger(number) || number < 1 || number > 999_999_999) throw new Error(`Not a pull request number: ${number}`);
+  const [owner, name] = repo.split("/") as [string, string];
+  // -F types the number for GraphQL's Int!; a validated integer cannot name a file.
+  return ["api", "graphql", "-f", `query=${GITHUB_DETAIL_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`];
+}
+
+const time = (value: string | null | undefined): number | null => {
+  const ms = Date.parse(value ?? "");
+  return Number.isFinite(ms) ? ms : null;
+};
+const words = (value: string) => value.toLowerCase().replace(/_/g, " ");
+const checkRunNode = z.object({
+  __typename: z.literal("CheckRun"),
+  name: z.string().min(1),
+  status: z.string(),
+  conclusion: z.string().nullable().catch(null),
+  detailsUrl: z.string().nullable().catch(null),
+  completedAt: z.string().nullable().catch(null),
+});
+const statusNode = z.object({
+  __typename: z.literal("StatusContext"),
+  context: z.string().min(1),
+  state: z.string(),
+  targetUrl: z.string().nullable().catch(null),
+  createdAt: z.string().nullable().catch(null),
+});
+function checkOf(node: unknown): PrCheck | null {
+  const run = checkRunNode.safeParse(node);
+  if (run.success) {
+    const { name, status, conclusion, detailsUrl, completedAt } = run.data;
+    const done = status === "COMPLETED";
+    return { name: tidyText(name, 120), kind: "check_run", outcome: checkOutcome(done ? (conclusion ?? "") : "PENDING"), state: words(done && conclusion !== null ? conclusion : status), url: linkHref(detailsUrl), at: time(completedAt) };
+  }
+  const status = statusNode.safeParse(node);
+  if (status.success) {
+    const { context, state, targetUrl, createdAt } = status.data;
+    return { name: tidyText(context, 120), kind: "status", outcome: checkOutcome(state), state: words(state), url: linkHref(targetUrl), at: time(createdAt) };
+  }
+  return null;
+}
+const commentNode = z.object({
+  url: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string().nullable().catch(null),
+  author: z.object({ __typename: z.string().catch("User"), login: z.string().regex(LOGIN_PATTERN) }),
+  body: z.string(),
+});
+const detailSchema = z.object({
+  data: z.object({
+    repository: z.object({
+      pullRequest: z.object({
+        headRefOid: z.string().regex(SHA_PATTERN).nullable().catch(null),
+        body: z.string().nullable().catch(null),
+        commits: z
+          .object({
+            nodes: z.array(
+              z.object({
+                commit: z.object({
+                  statusCheckRollup: z.object({ contexts: z.object({ totalCount: z.number().catch(0), nodes: z.array(z.unknown()).catch([]) }).nullable().catch(null) }).nullable().catch(null),
+                }),
+              }),
+            ),
+          })
+          .nullable()
+          .catch(null),
+        comments: z.object({ totalCount: z.number().catch(0), nodes: z.array(z.unknown()).catch([]) }).nullable().catch(null),
+      }),
+    }),
+  }),
+});
+
+/**
+ * One pull request's detail reply. The comment text itself is never kept:
+ * only a receipt's status word and hex digests, and images on GitHub's
+ * attachment hosts with clipped, redacted alt text. A check or comment that
+ * does not parse is dropped; anything but the expected shape is a failed read.
+ */
+export function parseGithubDetail(stdout: string): { ok: true; read: PrDetailRead } | Failed {
+  const json = replyJson(stdout);
+  if (!json.ok) return json;
+  const reply = detailSchema.safeParse(json.value);
+  if (!reply.success) return { ok: false, failure: "failed", detail: "GitHub's reply was not the expected shape, or named no pull request" };
+  const pr = reply.data.data.repository.pullRequest;
+  const contexts = pr.commits?.nodes.at(-1)?.commit.statusCheckRollup?.contexts ?? null;
+  const checks = (contexts?.nodes ?? []).slice(0, DETAIL_CHECKS).map(checkOf).filter((check): check is PrCheck => check !== null).sort(compareChecks);
+  const comments = (pr.comments?.nodes ?? []).slice(-DETAIL_COMMENTS).flatMap((node) => {
+    const comment = commentNode.safeParse(node);
+    if (!comment.success) return [];
+    const at = time(comment.data.updatedAt) ?? time(comment.data.createdAt);
+    return at === null ? [] : [{ ...comment.data, at, author: comment.data.author.login.toLowerCase(), isBot: comment.data.author.__typename === "Bot", url: linkHref(comment.data.url) }];
+  });
+  const newestFirst = [...comments].sort((left, right) => right.at - left.at);
+  const receipts: PrReceiptRead[] = newestFirst.flatMap((comment) => {
+    const receipt = parseReceiptComment(comment.body);
+    return receipt === null ? [] : [{ url: comment.url, author: comment.author, authorIsBot: comment.isBot, at: comment.at, ...receipt }];
+  });
+  const oldestFirst = [...comments].sort((left, right) => left.at - right.at);
+  const screenshots: PrScreenshot[] = [
+    ...screenshotsIn(pr.body ?? "").map((shot) => ({ ...shot, from: "description" as const, author: null, sourceUrl: null, at: null })),
+    ...oldestFirst.flatMap((comment) => screenshotsIn(comment.body).map((shot) => ({ ...shot, from: "comment" as const, author: comment.author, sourceUrl: comment.url, at: comment.at }))),
+  ];
+  return {
+    ok: true,
+    read: {
+      headSha: pr.headRefOid,
+      checks,
+      checksTotal: Math.max(contexts?.totalCount ?? 0, checks.length),
+      receipts: receipts.slice(0, RECEIPTS_MAX),
+      screenshots: screenshots.slice(0, SCREENSHOTS_MAX),
+      commentsRead: comments.length,
+      commentsTotal: Math.max(pr.comments?.totalCount ?? 0, comments.length),
+    },
+  };
 }

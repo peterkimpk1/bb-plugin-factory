@@ -12,7 +12,8 @@
 // metrics document. Contributors comes from two more background reads: the
 // Discord plugin's reply threads and run requesters (the FV-23 shared
 // contract), and GitHub's pull requests and issues through the host's `gh`
-// (src/github.ts). The plugin spawns no thread, sends no message, posts no
+// (src/github.ts), with the head checks, receipts and screenshots of the open
+// pull requests contributors made without a run here (src/pr-detail.ts). The plugin spawns no thread, sends no message, posts no
 // review and merges nothing: every SDK and RPC call here reads.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -30,7 +31,8 @@ import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
 import { DISCORD_PLUGIN_ID, buildIndex, lastIndexedAt, listRuns, pageScope, prRuns, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
 import { buildContributors, discordFallbackName, type DiscordFacts, type DiscordThreadIn, type GithubFacts } from "./src/contributors";
-import { GITHUB_FAILURES, classifyGhFailure, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, windowStart, type GithubFailure } from "./src/github";
+import { GITHUB_FAILURES, classifyGhFailure, parseGithubDetail, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, windowStart, type GithubFailure } from "./src/github";
+import { DETAIL_PRS_MAX, buildContributorPr, detailCandidates, type PrDetailEntry } from "./src/pr-detail";
 import { GITHUB_TIMEOUT_MS } from "./src/host-contract";
 import type { DecisionTask, TrailStep } from "./src/waits";
 
@@ -394,6 +396,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     requestersKnown: false,
     /** When the contributors loop last finished a round; null before the first. */
     contributorsReadAt: null as number | null,
+    /** Pull request URL → its detail read (NM-3732); only pull requests the last search returned. */
+    prDetails: new Map<string, PrDetailEntry>(),
   };
 
   // Open pages refetch on this signal. It is sent at most once every
@@ -1317,6 +1321,61 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       if (parsed.truncated) read.truncated.push(repo);
     }
     facts.github = { ...base, ...read, state: "ok", readAt: Date.now(), reason: null };
+    await readPrDetails(outer, hostId);
+  }
+
+  /**
+   * Detail for the open pull requests contributors made without a run on
+   * this BB (NM-3732): head checks, receipts and screenshots, one gh read
+   * each, after a good search. A failed read keeps the last good one and
+   * says which of the four reasons it failed for; a rate limit or a signed
+   * out gh ends the round. Handlers only read what this stores.
+   */
+  async function readPrDetails(outer: AbortSignal, hostId: string): Promise<void> {
+    const known = new Set(facts.github.prs.map((pr) => pr.url));
+    for (const url of facts.prDetails.keys()) if (!known.has(url)) facts.prDetails.delete(url);
+    const owners = (await ownerNow()).logins;
+    const candidates = detailCandidates(facts.github.prs, { owners, runOfPr: built === null ? new Map() : prRuns(built.index), limit: DETAIL_PRS_MAX });
+    const signal = deadline(outer, GITHUB_DEADLINE_MS);
+    for (const pr of candidates) {
+      const failed = (failure: GithubFailure, detail: string): GithubFailure => {
+        logOnce("GitHub detail read for Contributors failed", `${pr.repo}#${pr.number}: ${failure}: ${detail}`);
+        const previous = facts.prDetails.get(pr.url);
+        facts.prDetails.set(pr.url, { readAt: previous?.readAt ?? null, detail: previous?.detail ?? null, failure });
+        return failure;
+      };
+      let failure: GithubFailure | null = null;
+      try {
+        await pace(signal);
+        const result = await untilAborted(host.call("github_pr_detail", { repo: pr.repo, number: pr.number }, { hostId, signal, timeoutMs: GITHUB_TIMEOUT_MS + 15_000 }), signal);
+        if (result.timedOut || result.code !== 0) {
+          failure = failed(classifyGhFailure(result), `exit ${result.code}: ${result.stderr.trim().slice(-500)}`);
+        } else {
+          const parsed = parseGithubDetail(result.stdout);
+          if (parsed.ok) facts.prDetails.set(pr.url, { readAt: Date.now(), detail: parsed.read, failure: null });
+          else failure = failed(parsed.failure, parsed.detail);
+        }
+      } catch (error) {
+        if (outer.aborted) throw error;
+        failure = failed(signal.aborted ? "timed_out" : "failed", String(error));
+      }
+      if (failure === "rate_limited" || failure === "not_signed_in" || signal.aborted) break;
+    }
+  }
+
+  /** Contributors as the background reads left them: a join of stored facts, never a read. */
+  async function contributorsNow() {
+    return buildContributors({
+      now: Date.now(),
+      github: facts.github,
+      discord: facts.discord,
+      runs: built?.runs ?? [],
+      runOfPr: built === null ? new Map() : prRuns(built.index),
+      rootOf: built?.index.membership.rootOf ?? new Map(),
+      openPrLimit: (await settings.get()).openPrLimit,
+      owner: await ownerNow(),
+      readAt: facts.contributorsReadAt,
+    });
   }
 
   /** Whose work Contributors leaves out: the owner setting, else gh's signed-in account. */
@@ -1827,20 +1886,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         return { ...detail, conversation: members.includes(selected) ? conversationOf(index, selected, before ?? null) : null };
       }),
     // Joins what the background reads stored; it reads nothing itself.
-    contributors_list: () =>
-      timed("contributors_list", "", async () =>
-        buildContributors({
-          now: Date.now(),
-          github: facts.github,
-          discord: facts.discord,
-          runs: built?.runs ?? [],
-          runOfPr: built === null ? new Map() : prRuns(built.index),
-          rootOf: built?.index.membership.rootOf ?? new Map(),
-          openPrLimit: (await settings.get()).openPrLimit,
-          owner: await ownerNow(),
-          readAt: facts.contributorsReadAt,
-        }),
-      ),
+    contributors_list: () => timed("contributors_list", "", contributorsNow),
+    // One pull request from the same join and the stored detail; no GitHub call.
+    contributor_pr: ({ personId, repo, number }) =>
+      timed("contributor_pr", "", async () => buildContributorPr({ now: Date.now(), contributors: await contributorsNow(), details: facts.prDetails, personId, repo, number })),
     dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => dashboard(projectId)),
     // Starts the metrics command and returns at once; the page refetches when it lands.
     dashboard_refresh: ({ projectId }) =>

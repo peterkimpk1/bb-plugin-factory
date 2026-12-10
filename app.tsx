@@ -34,6 +34,7 @@ function FactoryPanel({ subPath }: { subPath: string }) {
       runsList: () => rpcRef.current.call("runs_list", null),
       runDetail: (rootId, view) => rpcRef.current.call("run_detail", { rootId, until: view.until, threadId: view.threadId, before: view.before }),
       contributorsList: () => rpcRef.current.call("contributors_list", null),
+      contributorPr: (input) => rpcRef.current.call("contributor_pr", input),
       dashboardGet: (projectId) => rpcRef.current.call("dashboard_get", { projectId }),
       dashboardRefresh: (projectId) => rpcRef.current.call("dashboard_refresh", { projectId }),
       useChanged,

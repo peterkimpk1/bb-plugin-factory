@@ -19,6 +19,9 @@ It adds a **Factory** panel with four pages:
 - **Contributors**: each collaborator's Discord requests, issues and pull
   requests over the last 30 days, what waits on your review first. GitHub is
   read in the background with `gh`; Discord comes from the Discord plugin.
+  A pull request no run on this BB made opens its own page: head SHA, hosted
+  checks with links, the contributor's published receipt kept apart from
+  your qualification, and attached screenshots.
 - **Run page**: the run's facts (why, started by, pull request and checks,
   branch, task, machine, agents, part of), then a timeline beside the selected agent's conversation: each
   message sent to it and each turn's closing reply, as plain text from the
@@ -148,7 +151,8 @@ only does what is not done yet.
 | `src/waits.ts`, `src/timeline.ts` | Wait signals, idle gaps, timeline layout |
 | `src/view.ts` | Builds run summaries, standing coordinators' work items and the bounded run page from a snapshot |
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
-| `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` query and its parsing, and the join of GitHub with the Discord plugin's reply threads |
+| `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` queries and their parsing, and the join of GitHub with the Discord plugin's reply threads |
+| `src/pr-detail.ts` | A contributor's GitHub-only pull request: receipts, screenshots and checks from the detail read, and its page's view |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
 | `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts` | Burn's price table, BB token usage read into counts, and the spending section |

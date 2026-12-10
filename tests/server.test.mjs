@@ -1668,18 +1668,18 @@ test("the run summary carries the root thread's branch", async () => {
 
 // ---------- a contributor's GitHub-only pull request (NM-3732) ----------
 
-const HEAD_SHA = "a".repeat(40);
+const DETAIL_HEAD = "a".repeat(40);
 function detailStdout(number, extra = {}) {
-  const receipt = ["<!-- npi-verification-receipt -->", "## Verification receipt", "", "- Status: **satisfied**", `- Verified HEAD: \`${HEAD_SHA}\``, `- Receipt: \`${"c".repeat(64)}\``].join("\n");
+  const receipt = ["<!-- npi-verification-receipt -->", "## Verification receipt", "", "- Status: **satisfied**", `- Verified HEAD: \`${DETAIL_HEAD}\``, `- Receipt: \`${"c".repeat(64)}\``].join("\n");
   return JSON.stringify({
     data: {
       repository: {
         pullRequest: {
           number,
           url: `https://github.com/example/factory/pull/${number}`,
-          headRefOid: HEAD_SHA,
+          headRefOid: DETAIL_HEAD,
           body: "![Screen](https://github.com/user-attachments/assets/screen-1)",
-          commits: { nodes: [{ commit: { oid: HEAD_SHA, statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 1, nodes: [{ __typename: "CheckRun", name: "unit", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/example/factory/actions/runs/1", completedAt: GH_NOW }] } } } }] },
+          commits: { nodes: [{ commit: { oid: DETAIL_HEAD, statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 1, nodes: [{ __typename: "CheckRun", name: "unit", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/example/factory/actions/runs/1", completedAt: GH_NOW }] } } } }] },
           comments: { totalCount: 1, nodes: [{ url: `https://github.com/example/factory/pull/${number}#issuecomment-1`, createdAt: GH_NOW, updatedAt: GH_NOW, author: { __typename: "User", login: "jordan-reyes" }, body: receipt }] },
           ...extra,
         },
@@ -1691,7 +1691,7 @@ function detailStdout(number, extra = {}) {
 test("the background pass reads detail only for open GitHub-only pull requests by contributors, and the detail handler only reads what it stored", async () => {
   const world = worldWith({
     pluginRpc: discordRpc(),
-    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(43, "Owner-Me"), ghPrNode(44, "jordan-reyes", { isDraft: true, headRefOid: HEAD_SHA }), ghPrNode(45, "jordan-reyes", { state: "MERGED" })])),
+    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(43, "Owner-Me"), ghPrNode(44, "jordan-reyes", { isDraft: true, headRefOid: DETAIL_HEAD }), ghPrNode(45, "jordan-reyes", { state: "MERGED" })])),
     githubDetail: (call) => ghOk(detailStdout(call.input.number)),
   });
   const { harness, hostCalls, githubCalls } = await start({ githubRepos: "example/factory" }, {}, world);
@@ -1706,9 +1706,9 @@ test("the background pass reads detail only for open GitHub-only pull requests b
   await harness.callRpc("contributors_list", null);
   assert.equal(githubCalls.length, before, "no handler calls GitHub");
   assert.equal(view.pr.state, "draft");
-  assert.equal(view.pr.headSha, HEAD_SHA);
+  assert.equal(view.pr.headSha, DETAIL_HEAD);
   assert.equal(view.person.id, "jordan-reyes");
-  assert.equal(view.detail.headSha, HEAD_SHA);
+  assert.equal(view.detail.headSha, DETAIL_HEAD);
   assert.deepEqual(view.detail.checks.map((check) => [check.name, check.outcome, check.url]), [["unit", "passing", "https://github.com/example/factory/actions/runs/1"]]);
   assert.deepEqual(view.detail.receipts.map((receipt) => [receipt.source, receipt.head, receipt.status]), [["contributor", "current", "satisfied"]]);
   assert.deepEqual(view.detail.screenshots.map((shot) => shot.url), ["https://github.com/user-attachments/assets/screen-1"]);
