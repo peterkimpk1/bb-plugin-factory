@@ -857,12 +857,12 @@ them; the guide names no plan or price.
 
 ### The routing file
 
-`setup/registry.json` is the four-bucket routing registry you decided on
-NM-3756 (2026-12-10), byte for byte the copy on the mini (sha256
-`22f041a7876480b8…`). Its Neon seats are as you set them; a collaborator
+`setup/registry.json` has the same seats, work types and fallbacks as the
+four-bucket registry you approved on NM-3756 (2026-12-10); only its `source`
+line differs from the copy on the mini. Its own sha256 is
+`22f041a7876480b8…`. Its Neon seats are as you set them; a collaborator
 without Antigravity runs them on their fallbacks, Opus 5.5 and Fable 5.2, or
-on the last resort. The setup copies
-it to `~/.config/bb-factory/registry.json` and sets Discord Notifications'
+on the last resort. The setup copies it to `~/.config/bb-factory/registry.json` and sets Discord Notifications'
 `registryPath` to it. A `.sha256` file beside the copy records what the
 setup wrote last, so a later run updates a copy nobody changed and keeps one
 the person edited. To change everyone's routing, change this file. The bot
