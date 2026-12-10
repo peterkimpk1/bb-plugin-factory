@@ -12,6 +12,7 @@
 // turn was cut off.
 import type { Requester, SlimEvent, ThreadActivity, Turn, TurnOutcome } from "./model";
 import { redact } from "./redact";
+import { tokenCounts } from "./tokens";
 
 /** The raw event types the indexer asks BB for. */
 export const INDEXED_EVENT_TYPES = [
@@ -20,6 +21,7 @@ export const INDEXED_EVENT_TYPES = [
   "turn/completed",
   "system/interaction/lifecycle",
   "provider/error",
+  "thread/tokenUsage/updated",
 ] as const;
 
 /** BB Tasks delivers a task-comment notification as a user message with this prefix. */
@@ -85,6 +87,7 @@ export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | nul
         reasoning: stringOrNull(execution.reasoningLevel),
         permission: stringOrNull(execution.permissionMode),
         senderThreadId: stringOrNull(data.senderThreadId),
+        ...(stringOrNull(execution.seat) === null ? {} : { seat: stringOrNull(execution.seat) }),
         text: safeText(record((data.input as unknown[] | undefined)?.[0]).text, MESSAGE_MAX),
       };
     }
@@ -117,6 +120,13 @@ export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | nul
       const detail = safeText(data.detail, 300);
       const until = AVAILABLE_AT_RE.exec(detail)?.[1];
       return { seq, at, type: "usage-limit", until: until === undefined ? null : Date.parse(until), detail };
+    }
+    case "thread/tokenUsage/updated": {
+      const usage = record(data.tokenUsage);
+      const counts = tokenCounts(usage.total);
+      if (counts === null) return null;
+      const ttl = usage.promptCacheTtlMs;
+      return { seq, at, type: "token-usage", ...counts, cacheTtlMs: typeof ttl === "number" && Number.isFinite(ttl) && ttl > 0 ? ttl : null };
     }
     default:
       return null;

@@ -50,6 +50,10 @@ export const STORE_MIGRATIONS = [
    CREATE TABLE environment_commits (
      environment_id TEXT NOT NULL, sha TEXT NOT NULL, seen_at INTEGER NOT NULL,
      PRIMARY KEY (environment_id, sha));`,
+  // Token usage: the index now keeps BB's token totals for spending. BB keeps
+  // only each thread's latest totals, so every thread is read again once to
+  // pick them up; the events already stored stay.
+  `UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
 ];
 
 export type CommandKind = "metrics" | "verification";

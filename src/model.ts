@@ -2,6 +2,8 @@
 // fills it from BB, the pure modules derive runs from it, and the RPC sends it
 // to the page.
 
+import type { TokenCounts } from "./pricing";
+
 export const COLUMNS = ["lead", "build", "review", "qualify"] as const;
 export type Column = (typeof COLUMNS)[number];
 export const COLUMN_LABELS: Record<Column, string> = {
@@ -35,11 +37,18 @@ export type Requester = (typeof REQUESTERS)[number];
 
 /** A thread event the index keeps, cut down to the fields it reads. */
 export type SlimEvent =
-  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; permission?: string | null; senderThreadId?: string | null; text: string }
+  | { seq: number; at: number; type: "request"; requester: Requester; model: string | null; reasoning: string | null; permission?: string | null; senderThreadId?: string | null; seat?: string | null; text: string }
   | { seq: number; at: number; type: "turn-started" }
   | { seq: number; at: number; type: "turn-completed"; outcome: TurnOutcome; error: string | null }
   | { seq: number; at: number; type: "interaction"; interactionId: string; status: string; kind: string; prompt: string }
-  | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string };
+  | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string }
+  /**
+   * The thread's running token totals, as BB last reported them. BB keeps
+   * only the latest report per thread, so the index keeps each one it reads
+   * and spending takes the change between them. `cacheTtlMs` is the prompt
+   * cache's lifetime, when the provider says.
+   */
+  | ({ seq: number; at: number; type: "token-usage"; cacheTtlMs: number | null } & TokenCounts);
 
 export type TurnOutcome = "completed" | "failed" | "interrupted";
 
