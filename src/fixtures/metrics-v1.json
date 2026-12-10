@@ -50,5 +50,59 @@
     { "seat": "Build", "model": "claude-opus-5-5", "runs": 41 },
     { "seat": "Review", "model": "gpt-6.2-sol", "runs": 37 },
     { "seat": "Qualify and merge", "model": "claude-sonnet-5-5", "runs": 31 }
-  ]
+  ],
+  "spending": {
+    "currency": "USD",
+    "pricingSource": "Burn list prices, USD per million tokens",
+    "pricing": {"status": "partial", "unpricedTokens": 92500000, "unpricedModels": ["gpt-6.2-sol"]},
+    "totals": {
+      "costUsd": 1284.6, "estimatedCostUsd": 1284.6, "loggedCostUsd": null, "cacheSavingsUsd": 3982.26,
+      "tokens": {"uncachedInput": 12600057, "cachedInput": 2929513298, "cacheWrite": 163800743, "output": 44100201, "processed": 3150014299}
+    },
+    "mergedPrs": 53,
+    "costPerMergedPr": 24.237736,
+    "series": {
+      "days": ["2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"],
+      "costUsd": [232.18, 176.4, 64.95, 101.72, 197.36, 289.64, 222.35],
+      "tokens": [570988400, 431939919, 157596838, 248317357, 484648476, 711982795, 544540514]
+    },
+    "bySeat": [
+      {"label": "general", "costUsd": 526.69, "tokens": 1291505862, "share": 0.41},
+      {"label": "ui-author", "costUsd": 346.84, "tokens": 850503860, "share": 0.27},
+      {"label": "hard-backend", "costUsd": 179.84, "tokens": 441002001, "share": 0.14},
+      {"label": "lead", "costUsd": 141.31, "tokens": 346501572, "share": 0.11},
+      {"label": "Unknown", "costUsd": 89.92, "tokens": 220501004, "share": 0.07}
+    ],
+    "byStage": [
+      {"label": "Lead", "costUsd": 231.23, "tokens": 567002573, "share": 0.18},
+      {"label": "Build", "costUsd": 667.99, "tokens": 1638007435, "share": 0.52},
+      {"label": "Review", "costUsd": 218.38, "tokens": 535502430, "share": 0.17},
+      {"label": "Qualify and merge", "costUsd": 167.0, "tokens": 409501861, "share": 0.13}
+    ],
+    "byModel": [
+      {"label": "claude-opus-5-5", "costUsd": 899.22, "tokens": 2140260009, "share": 0.7, "pricingStatus": "listed"},
+      {"label": "claude-fable-5-1", "costUsd": 205.54, "tokens": 489202287, "share": 0.16, "pricingStatus": "listed"},
+      {"label": "claude-sonnet-5-5", "costUsd": 179.84, "tokens": 428052003, "share": 0.14, "pricingStatus": "listed"},
+      {"label": "gpt-6.2-sol", "costUsd": 0, "tokens": 92500000, "share": 0, "pricingStatus": "unknown"}
+    ],
+    "byEpic": [
+      {"label": "NM-3429", "costUsd": 488.15, "tokens": 1197005433, "share": 0.38},
+      {"label": "NM-3380", "costUsd": 282.61, "tokens": 693003145, "share": 0.22},
+      {"label": "NM-3412", "costUsd": 218.38, "tokens": 535502430, "share": 0.17},
+      {"label": "NM-3301", "costUsd": 115.61, "tokens": 283501286, "share": 0.09},
+      {"label": "Unattributed", "costUsd": 179.85, "tokens": 441002005, "share": 0.14}
+    ],
+    "notes": ["Spend before the ledger first read a thread counts on the day it was first read."]
+  },
+  "scorers": {
+    "firstPassVerification": {"passedFirstPass": 41, "total": 58, "rate": 0.7069},
+    "reviewRounds": {"median": 2, "p75": 3, "n": 49},
+    "revertedPullRequests": {
+      "reverted": 2, "merged": 53, "rate": 0.0377,
+      "refs": [
+        {"number": 3817, "title": "Cache the run index per project", "revertedBy": "#3822"},
+        {"number": 3840, "title": "Move check-ins under the run page", "revertedBy": "a1b2c3d"}
+      ]
+    }
+  }
 }
