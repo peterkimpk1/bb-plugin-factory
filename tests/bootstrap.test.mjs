@@ -227,7 +227,7 @@ test("a first run on a new BB installs both plugins from GitHub, writes the repo
   assert.match(first.output, /✓ Factory installed\./);
   assert.match(first.output, /✓ Discord Notifications installed\./);
   assert.match(first.output, /✓ Claude Code is signed in as alice@example\.com \(Max\)\./);
-  assert.match(first.output, /✓ Routing file copied to ~\/\.config\/bb-factory\/registry\.json \(routing v1, 5 seats\)\./);
+  assert.match(first.output, /✓ Routing file copied to ~\/\.config\/bb-factory\/registry\.json \(routing v2, 4 seats\)\./);
   assert.match(first.output, /\nThis Mac is on the setup, Parts 1 to 7 of the Factory setup guide\. Part 8, runs on npi-manager, comes after it\.$/);
   assert.equal(first.next, "Next: Create your own Discord bot and give BB its token");
   assert.match(first.output, /Paste the token only into BB: Settings → Discord Notifications → Discord bot token\./);
@@ -245,7 +245,7 @@ test("a second run installs nothing, writes nothing, and names the same next ste
   assert.match(second.output, /✓ Factory was already installed\./);
   assert.match(second.output, /✓ Discord Notifications was already installed\./);
   assert.match(second.output, /✓ Discord Notifications settings: 3 settings already as the repository sets them\./);
-  assert.match(second.output, /✓ Routing file is up to date \(routing v1, 5 seats\)\./);
+  assert.match(second.output, /✓ Routing file is up to date \(routing v2, 4 seats\)\./);
   assert.equal(second.next, first.next);
 });
 
@@ -452,7 +452,7 @@ test("the Discord bot's state picks the step after the token: the channel, then 
   assert.equal(noChannel.next, "Next: Add your Discord channel in BB");
   assert.match(noChannel.output, /✗ Your bot alice-factory is connected but reads no channel yet\./);
 
-  const ready = runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
+  const ready = runSetup(newWorld({ registry: "v2 with 4 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } }));
   assert.equal(ready.next, "Next: Send your bot a first message");
   assert.match(ready.output, /✓ Your bot alice-factory is connected and reads 1 channel\./);
   assert.match(ready.output, /send: fix the typo on the login page #dry\n/);
@@ -471,16 +471,18 @@ test("the Discord bot's state picks the step after the token: the channel, then 
 test("the routing file: a later run updates a copy nobody changed, keeps one the person edited, and says which", () => {
   const world = newWorld();
   runSetup(world);
-  const newer = ROUTING.replace('"version": 1', '"version": 2');
+  const newer = ROUTING.replace('"version": 2', '"version": 3');
+  assert.notEqual(newer, ROUTING);
 
   const updated = runSetup(world, DEFAULTS, newer);
-  assert.match(updated.output, /✓ Routing file updated to the repository's \(routing v2, 5 seats\)\./);
+  assert.match(updated.output, /✓ Routing file updated to the repository's \(routing v3, 4 seats\)\./);
   assert.equal(world.files.get(ROUTING_PATH), newer);
 
-  const edited = newer.replace('"effortFloor": "high"', '"effortFloor": "xhigh"');
+  const edited = newer.replace('"effort": "high"', '"effort": "xhigh"');
+  assert.notEqual(edited, newer);
   world.files.set(ROUTING_PATH, edited);
-  const kept = runSetup(world, DEFAULTS, newer.replace('"version": 2', '"version": 3'));
-  assert.match(kept.output, /✓ Kept your edited routing file at ~\/\.config\/bb-factory\/registry\.json; the repository's \(routing v3, 5 seats\) is different\. To use the repository's, delete yours and run the setup again\./);
+  const kept = runSetup(world, DEFAULTS, newer.replace('"version": 3', '"version": 4'));
+  assert.match(kept.output, /✓ Kept your edited routing file at ~\/\.config\/bb-factory\/registry\.json; the repository's \(routing v4, 4 seats\) is different\. To use the repository's, delete yours and run the setup again\./);
   assert.equal(world.files.get(ROUTING_PATH), edited, "never overwritten silently");
   assert.deepEqual(writes(kept.calls), []);
 });
@@ -490,7 +492,7 @@ test("a copy that already matches is left alone, and a routing path the person c
   world.files.set(ROUTING_PATH, ROUTING);
   world.values["discord-notifications"].registryPath = "/Users/alice/routing/mine.json";
   const result = runSetup(world);
-  assert.match(result.output, /✓ Routing file is up to date \(routing v1, 5 seats\)\./);
+  assert.match(result.output, /✓ Routing file is up to date \(routing v2, 4 seats\)\./);
   assert.match(result.output, /kept your registryPath \(yours: "\/Users\/alice\/routing\/mine\.json"; the repository's: "\/Users\/alice\/\.config\/bb-factory\/registry\.json"\)/);
   assert.equal(world.values["discord-notifications"].registryPath, "/Users/alice/routing/mine.json");
 });
@@ -506,15 +508,15 @@ test("without the routing file the setup says so, sets no routing path, and stil
 });
 
 test("a missing Jev key is a note with where to paste Peter's key, never a step that holds the person up", () => {
-  const world = newWorld({ jevConfigured: false, registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } });
+  const world = newWorld({ jevConfigured: false, registry: "v2 with 4 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } });
   const result = runSetup(world);
-  assert.match(result.output, /\n• The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small\. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev\.\n/);
+  assert.match(result.output, /\n• The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui\. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev\.\n/);
   assert.equal(result.next, "Next: Send your bot a first message");
-  assert.match(result.output, /send: fix the typo on the login page #ui-small #dry\n/, "without Jev the first message names its kind of work");
-  assert.doesNotMatch(runSetup(newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })).output, /Jev key/);
+  assert.match(result.output, /send: fix the typo on the login page #ui #dry\n/, "without Jev the first message names its kind of work");
+  assert.doesNotMatch(runSetup(newWorld({ registry: "v2 with 4 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })).output, /Jev key/);
 });
 
-const answered = (changes = {}) => newWorld({ registry: "v1 with 5 seats", messages: 2, bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 }, ...changes });
+const answered = (changes = {}) => newWorld({ registry: "v2 with 4 seats", messages: 2, bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 }, ...changes });
 const NPI = { name: "npi-manager", gitRemoteUrl: "https://github.com/peterkimpk1/NPI-manager.git" };
 
 test("once the bot has answered, the setup is done and the next steps are Part 8's: access, the project, Codex, the machine check", () => {
@@ -563,7 +565,7 @@ test("a Codex CLI that prints no version is named in one line, never its raw out
 });
 
 test("Part 8 waits for the setup: nothing about npi-manager is asked while a setup step is open", () => {
-  for (const world of [answered({ claude: { status: "unauthenticated" } }), newWorld({ registry: "v1 with 5 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })]) {
+  for (const world of [answered({ claude: { status: "unauthenticated" } }), newWorld({ registry: "v2 with 4 seats", bot: { state: "ready", reason: null, user: "alice-factory", channels: 1 } })]) {
     const result = runSetup(world);
     assert.ok(!result.calls.some((call) => call.join(" ").includes("NPI-manager") || call[0] === "codex" || call.join(" ") === "bb project list --json"), result.output);
     assert.match(result.output, /This Mac is on the setup, Parts 1 to 7/);
@@ -592,6 +594,27 @@ test("the defaults' routing file and project are checked when read", () => {
   assert.throws(() => parseDefaults({ ...DEFAULTS_JSON, project: { ...DEFAULTS_JSON.project, codex: "latest" } }), /project\.codex must be the Codex CLI version/);
   const registry = JSON.parse(ROUTING);
   assert.ok(Object.keys(registry.seats).length > 0 && registry.work !== undefined, "the routing file is a routing registry");
+});
+
+test("the routing file is the four-bucket registry (NM-3756): four work types, Neon seats with Claude fallbacks, no effort floor", () => {
+  const registry = JSON.parse(ROUTING);
+  assert.equal(registry.version, 2);
+  assert.match(registry.source, /NM-3756/);
+  assert.equal(registry.effortFloor, undefined, "every effort level is allowed");
+  assert.deepEqual(registry.work, { ui: ["ui-author"], "complex-backend": ["hard-backend"], "long-horizon": ["lead"], general: ["general"] });
+  assert.equal(registry.questionWork, "general");
+  const seat = (name) => {
+    const { provider, model, effort, effortMode, fallbacks } = registry.seats[name];
+    return { provider, model, effort, effortMode, fallbacks: fallbacks?.map((f) => `${f.provider} ${f.model} ${f.effort}`) };
+  };
+  assert.deepEqual(Object.keys(registry.seats), ["ui-author", "hard-backend", "lead", "general"]);
+  const opus = { provider: "claude-code", model: "claude-opus-5-5", effort: "high", effortMode: undefined, fallbacks: undefined };
+  assert.deepEqual(seat("ui-author"), opus);
+  assert.deepEqual(seat("general"), opus);
+  const neon = { provider: "acp-antigravity", model: "gemini-4-neon-high", effort: "medium", effortMode: "model-default" };
+  assert.deepEqual(seat("hard-backend"), { ...neon, fallbacks: ["claude-code claude-opus-5-5 high"] });
+  assert.deepEqual(seat("lead"), { ...neon, fallbacks: ["claude-code claude-fable-5-2 high"] });
+  for (const [name, { pool }] of Object.entries(registry.seats)) assert.ok(registry.pools[pool], `seat ${name} draws from a named pool`);
 });
 
 test("it never passes a secret setting to BB and never prints a credential", () => {

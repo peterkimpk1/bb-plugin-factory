@@ -595,7 +595,7 @@ function checkClaude(run) {
 
 /** The first message. Without the Jev key the bot routes only a message that names its kind of work. */
 const firstMessage = (jev) => [
-  `In your Discord channel, send: fix the typo on the login page ${jev ? "" : "#ui-small "}#dry`,
+  `In your Discord channel, send: fix the typo on the login page ${jev ? "" : "#ui "}#dry`,
   "Your bot replies in a thread under your message. The reply is a dry run: it starts nothing.",
 ];
 
@@ -639,7 +639,7 @@ function checkDiscord(run) {
   }
 }
 
-const JEV_NOTE = "The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui-small. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev.";
+const JEV_NOTE = "The Jev key is not set, so your bot routes only a message that names its kind of work, such as #ui. Peter sends you the key himself; paste it only into BB: Settings → Discord Notifications → TypeSafe API key for Jev.";
 
 /** owner/name of a GitHub remote URL, in lower case, or null. */
 export function githubRepository(url) {
