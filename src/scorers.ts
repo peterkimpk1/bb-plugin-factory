@@ -1,0 +1,160 @@
+// The metrics document's scorers section: three numbers about how well runs
+// land, each a pure function over facts a script reads. scripts/scorers.mjs
+// prints them; the dashboard only renders what it printed.
+//
+// A unit is whatever the facts group by: a pull request ("pr:3851") or a run
+// root ("thr_..."). Times are ISO strings or epoch milliseconds.
+
+type When = string | number;
+const ms = (value: When | null | undefined): number => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : Number.NaN);
+const ratio = (part: number, whole: number): number | null => (whole > 0 ? Number((part / whole).toFixed(4)) : null);
+
+/** Median and nearest-rank p75, as FV-7's cycle times compute them. */
+export function distribution(samples: readonly number[]): { median: number | null; p75: number | null; n: number } {
+  const sorted = samples.filter(Number.isFinite).sort((left, right) => left - right);
+  const n = sorted.length;
+  if (n === 0) return { median: null, p75: null, n: 0 };
+  return { median: (sorted[Math.floor((n - 1) / 2)]! + sorted[Math.floor(n / 2)]!) / 2, p75: sorted[Math.ceil(0.75 * n) - 1] ?? null, n };
+}
+
+function byUnit<T extends { unit: string }>(rows: readonly T[]): Map<string, T[]> {
+  const units = new Map<string, T[]>();
+  for (const row of rows) units.set(row.unit, [...(units.get(row.unit) ?? []), row]);
+  return units;
+}
+
+// ---------- first-pass verification ----------
+
+/** One verification command, as the verification receipts record it. */
+export type VerificationAttempt = { unit: string; requirement: string; status: string; startedAt: When; superseded?: boolean };
+export type FirstPassVerification = { passedFirstPass: number; total: number; rate: number | null };
+
+/**
+ * Of the units with at least one finished verification, the share whose every
+ * requirement passed before it ever failed. Superseded and unfinished runs do
+ * not count; a failure after a requirement's first pass is not a miss.
+ */
+export function firstPassVerification(attempts: readonly VerificationAttempt[]): FirstPassVerification {
+  const finished = attempts.filter((row) => row.superseded !== true && (row.status === "passed" || row.status === "failed"));
+  let passedFirstPass = 0;
+  let total = 0;
+  for (const rows of byUnit(finished).values()) {
+    total += 1;
+    const first = new Map<string, string>();
+    for (const row of [...rows].sort((left, right) => ms(left.startedAt) - ms(right.startedAt))) {
+      if (!first.has(row.requirement)) first.set(row.requirement, row.status);
+    }
+    if ([...first.values()].every((status) => status === "passed")) passedFirstPass += 1;
+  }
+  return { passedFirstPass, total, rate: ratio(passedFirstPass, total) };
+}
+
+// ---------- review rounds ----------
+
+/** One review verdict on a unit. */
+export type ReviewVerdict = { unit: string; at: When; verdict: string };
+export type ReviewRounds = { median: number | null; p75: number | null; n: number };
+
+const ACCEPTED = new Set(["accepted", "approved", "accept", "approve", "pass", "passed"]);
+
+/**
+ * Rounds of review until the first accepting verdict, over the units that
+ * were accepted (and, given `units`, only those). Verdicts after acceptance
+ * add no round.
+ */
+export function reviewRounds(reviews: readonly ReviewVerdict[], units?: readonly string[]): ReviewRounds {
+  const only = units === undefined ? null : new Set(units);
+  const samples: number[] = [];
+  for (const [unit, rows] of byUnit(reviews)) {
+    if (only !== null && !only.has(unit)) continue;
+    const ordered = [...rows].sort((left, right) => ms(left.at) - ms(right.at));
+    const accepted = ordered.findIndex((row) => ACCEPTED.has(row.verdict.trim().toLowerCase()));
+    if (accepted !== -1) samples.push(accepted + 1);
+  }
+  return distribution(samples);
+}
+
+// ---------- reverted pull requests ----------
+
+export type PullRequestFacts = { number: number; title: string; mergedAt: string | null; mergeCommitSha?: string | null; body?: string | null };
+export type CommitFacts = { sha: string; message: string; at?: string | null };
+export type RevertedRef = { number: number; title: string; revertedBy: string };
+export type RevertedPullRequests = { reverted: number; merged: number; rate: number | null; refs: RevertedRef[] };
+
+const REVERT_TITLE = /^Revert "(.+)"$/;
+const REVERTS_NUMBER = /\bReverts?\s+(?:[\w.-]+\/[\w.-]+)?#(\d+)\b/gi;
+const REVERTS_COMMIT = /\bThis reverts commit ([0-9a-f]{7,40})\b/gi;
+
+/** What a revert names: pull request numbers, commit hashes and the reverted title. */
+function revertTargets(title: string, text: string): { numbers: Set<number>; shas: string[]; title: string | null } {
+  return {
+    numbers: new Set([...text.matchAll(REVERTS_NUMBER)].map((match) => Number(match[1]))),
+    shas: [...text.matchAll(REVERTS_COMMIT)].map((match) => match[1]!.toLowerCase()),
+    title: REVERT_TITLE.exec(title.trim())?.[1] ?? null,
+  };
+}
+
+/**
+ * Pull requests merged in the window that a merged pull request or a commit
+ * later reverted. A revert names its target the way GitHub writes one:
+ * "Reverts owner/repo#123" or "Reverts #123", "This reverts commit <sha>" for
+ * the merge commit, or the title `Revert "<title>"`.
+ */
+export function revertedPullRequests(input: { pullRequests: readonly PullRequestFacts[]; commits?: readonly CommitFacts[]; since: When; until: When }): RevertedPullRequests {
+  const since = ms(input.since);
+  const until = ms(input.until);
+  const merged = input.pullRequests.filter((pr) => Number.isFinite(ms(pr.mergedAt)));
+  const inWindow = merged.filter((pr) => ms(pr.mergedAt) >= since && ms(pr.mergedAt) < until);
+  const reverters = [
+    ...merged.map((pr) => ({ ref: `#${pr.number}`, self: pr.number, at: ms(pr.mergedAt), ...revertTargets(pr.title, `${pr.title}\n${pr.body ?? ""}`) })),
+    ...(input.commits ?? []).map((commit) => {
+      const [subject = ""] = commit.message.split("\n");
+      return { ref: commit.sha.slice(0, 7), self: null, at: ms(commit.at), ...revertTargets(subject, commit.message) };
+    }),
+  ];
+  const refs: RevertedRef[] = [];
+  for (const pr of [...inWindow].sort((left, right) => left.number - right.number)) {
+    const sha = pr.mergeCommitSha?.toLowerCase() ?? null;
+    const by = reverters.find(
+      (revert) =>
+        revert.self !== pr.number &&
+        !(revert.at < ms(pr.mergedAt)) &&
+        (revert.numbers.has(pr.number) || (sha !== null && revert.shas.some((target) => sha.startsWith(target))) || revert.title === pr.title),
+    );
+    if (by !== undefined) refs.push({ number: pr.number, title: pr.title, revertedBy: by.ref });
+  }
+  return { reverted: refs.length, merged: inWindow.length, rate: ratio(refs.length, inWindow.length), refs };
+}
+
+// ---------- the section ----------
+
+/** The metrics document's `scorers` section. */
+export type Scorers = { firstPassVerification: FirstPassVerification; reviewRounds: ReviewRounds; revertedPullRequests: RevertedPullRequests };
+
+/** What scripts/scorers.mjs reads. Each list may be left out; its scorer is then empty. */
+export type ScorersInput = {
+  window: { since: When; until: When };
+  verification?: VerificationAttempt[];
+  reviews?: ReviewVerdict[];
+  /** When given, review rounds count only these units, such as the merged pull requests. */
+  mergedUnits?: string[];
+  pullRequests?: PullRequestFacts[];
+  commits?: CommitFacts[];
+};
+
+export const SCORERS = {
+  "first-pass-verification": "firstPassVerification",
+  "review-rounds": "reviewRounds",
+  "reverted-prs": "revertedPullRequests",
+} as const satisfies Record<string, keyof Scorers>;
+export type ScorerName = keyof typeof SCORERS;
+
+export function scorersReport(input: ScorersInput): Scorers {
+  if (input === null || typeof input !== "object" || typeof input.window !== "object" || input.window === null) throw new Error("The input has no window.");
+  if (!Number.isFinite(ms(input.window.since)) || !Number.isFinite(ms(input.window.until))) throw new Error("The window's since and until must be times.");
+  return {
+    firstPassVerification: firstPassVerification(input.verification ?? []),
+    reviewRounds: reviewRounds(input.reviews ?? [], input.mergedUnits),
+    revertedPullRequests: revertedPullRequests({ pullRequests: input.pullRequests ?? [], commits: input.commits ?? [], since: input.window.since, until: input.window.until }),
+  };
+}
