@@ -97,8 +97,10 @@ function revertTargets(title: string, text: string): { numbers: Set<number>; sha
 /**
  * Pull requests merged in the window that a merged pull request or a commit
  * later reverted. A revert names its target the way GitHub writes one:
- * "Reverts owner/repo#123" or "Reverts #123", "This reverts commit <sha>" for
- * the merge commit, or the title `Revert "<title>"`.
+ * "Reverts owner/repo#123" or "Reverts #123", or "This reverts commit <sha>"
+ * for the merge commit. Only a revert that names neither falls back to its
+ * title, `Revert "<title>"`, and then reverts just the latest pull request
+ * with that title merged before it.
  */
 export function revertedPullRequests(input: { pullRequests: readonly PullRequestFacts[]; commits?: readonly CommitFacts[]; since: When; until: When }): RevertedPullRequests {
   const since = ms(input.since);
@@ -106,23 +108,37 @@ export function revertedPullRequests(input: { pullRequests: readonly PullRequest
   const merged = input.pullRequests.filter((pr) => Number.isFinite(ms(pr.mergedAt)));
   const inWindow = merged.filter((pr) => ms(pr.mergedAt) >= since && ms(pr.mergedAt) < until);
   const reverters = [
-    ...merged.map((pr) => ({ ref: `#${pr.number}`, self: pr.number, at: ms(pr.mergedAt), ...revertTargets(pr.title, `${pr.title}\n${pr.body ?? ""}`) })),
+    ...merged.map((pr) => ({ ref: `#${pr.number}`, self: pr.number as number | null, at: ms(pr.mergedAt), ...revertTargets(pr.title, `${pr.title}\n${pr.body ?? ""}`) })),
     ...(input.commits ?? []).map((commit) => {
       const [subject = ""] = commit.message.split("\n");
-      return { ref: commit.sha.slice(0, 7), self: null, at: ms(commit.at), ...revertTargets(subject, commit.message) };
+      return { ref: commit.sha.slice(0, 7), self: null as number | null, at: ms(commit.at), ...revertTargets(subject, commit.message) };
     }),
-  ];
-  const refs: RevertedRef[] = [];
-  for (const pr of [...inWindow].sort((left, right) => left.number - right.number)) {
-    const sha = pr.mergeCommitSha?.toLowerCase() ?? null;
-    const by = reverters.find(
-      (revert) =>
-        revert.self !== pr.number &&
-        !(revert.at < ms(pr.mergedAt)) &&
-        (revert.numbers.has(pr.number) || (sha !== null && revert.shas.some((target) => sha.startsWith(target))) || revert.title === pr.title),
+  ].sort((left, right) => (Number.isFinite(left.at) ? left.at : Infinity) - (Number.isFinite(right.at) ? right.at : Infinity));
+
+  /** What each revert reverted: the pull requests it names, else the one its title points at. */
+  const revertedBy = new Map<number, string>();
+  const mark = (number: number, ref: string) => {
+    if (!revertedBy.has(number)) revertedBy.set(number, ref);
+  };
+  for (const revert of reverters) {
+    const named = merged.filter(
+      (pr) =>
+        pr.number !== revert.self &&
+        (revert.numbers.has(pr.number) || (pr.mergeCommitSha != null && revert.shas.some((target) => pr.mergeCommitSha!.toLowerCase().startsWith(target)))),
     );
-    if (by !== undefined) refs.push({ number: pr.number, title: pr.title, revertedBy: by.ref });
+    if (revert.numbers.size > 0 || revert.shas.length > 0) {
+      for (const pr of named) mark(pr.number, revert.ref);
+      continue;
+    }
+    if (revert.title === null) continue;
+    const latest = merged
+      .filter((pr) => pr.number !== revert.self && pr.title === revert.title && !(ms(pr.mergedAt) > revert.at))
+      .sort((left, right) => ms(right.mergedAt) - ms(left.mergedAt) || right.number - left.number)[0];
+    if (latest !== undefined) mark(latest.number, revert.ref);
   }
+  const refs = [...inWindow]
+    .sort((left, right) => left.number - right.number)
+    .flatMap((pr) => (revertedBy.has(pr.number) ? [{ number: pr.number, title: pr.title, revertedBy: revertedBy.get(pr.number)! }] : []));
   return { reverted: refs.length, merged: inWindow.length, rate: ratio(refs.length, inWindow.length), refs };
 }
 

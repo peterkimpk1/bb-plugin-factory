@@ -22,6 +22,7 @@ export const INDEXED_EVENT_TYPES = [
   "system/interaction/lifecycle",
   "provider/error",
   "thread/tokenUsage/updated",
+  "thread/identity",
 ] as const;
 
 /** BB Tasks delivers a task-comment notification as a user message with this prefix. */
@@ -32,7 +33,7 @@ export const MESSAGE_MAX = 2000;
 /** A turn's closing reply is looked for among this many of its last items. */
 export const REPLY_SCAN = 8;
 
-export type RawEvent = { seq: number | string; type: string; createdAt: number | string; data?: unknown };
+export type RawEvent = { seq: number | string; type: string; createdAt: number | string; data?: unknown; scope?: unknown };
 type ThreadContext = { hasParent: boolean };
 
 function record(value: unknown): Record<string, unknown> {
@@ -126,7 +127,21 @@ export function slimEvent(raw: RawEvent, thread: ThreadContext): SlimEvent | nul
       const counts = tokenCounts(usage.total);
       if (counts === null) return null;
       const ttl = usage.promptCacheTtlMs;
-      return { seq, at, type: "token-usage", ...counts, cacheTtlMs: typeof ttl === "number" && Number.isFinite(ttl) && ttl > 0 ? ttl : null };
+      const scope = record(raw.scope);
+      const turnId = scope.kind === "turn" ? stringOrNull(scope.turnId) : null;
+      return {
+        seq,
+        at,
+        type: "token-usage",
+        ...counts,
+        cacheTtlMs: typeof ttl === "number" && Number.isFinite(ttl) && ttl > 0 ? ttl : null,
+        turnId,
+        runId: turnId === null ? null : turnId.replace(/-t\d+$/, ""),
+      };
+    }
+    case "thread/identity": {
+      const sessionId = stringOrNull(data.providerThreadId);
+      return sessionId === null ? null : { seq, at, type: "identity", sessionId: sessionId.slice(0, 200) };
     }
     default:
       return null;

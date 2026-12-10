@@ -175,7 +175,7 @@ test("the indexer keeps BB's cumulative token usage as a slim event, and turns a
   resetSeq();
   const at = Date.parse("2026-12-02T10:00:00.000Z");
   const slim = slimEvent(usageEvent(7, at, CLAUDE_TOTAL, 3_600_000), { hasParent: false });
-  assert.deepEqual(slim, { seq: 7, at, type: "token-usage", uncachedInput: 188, cachedInput: 21674659, cacheWrite: 683080, output: 95534, cacheTtlMs: 3_600_000 });
+  assert.deepEqual(slim, { seq: 7, at, type: "token-usage", uncachedInput: 188, cachedInput: 21674659, cacheWrite: 683080, output: 95534, cacheTtlMs: 3_600_000, turnId: null, runId: null });
   assert.equal(slimEvent(usageEvent(8, at, { nonsense: true }), { hasParent: false }), null);
   // A request records the seat BB names for it, when it names one.
   const request = slimEvent(raw.request(at, { execution: { model: "claude-opus-5-5", seat: "ui-author" } }), { hasParent: false });

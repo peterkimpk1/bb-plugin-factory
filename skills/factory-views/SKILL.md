@@ -323,10 +323,16 @@ function reads the thread's title words, task labels, Trail step and depth.
       tab. Each comes whole from one report that has it, like BB activity. A
       report without them reads them unavailable, never as zero spend; when
       no report has either, the tab says the command reports no spending
-      yet. `node scripts/factory-spending.mjs` and `node scripts/scorers.mjs`
-      in this plugin print them. Spending is list-price spend at Burn's
-      prices and reconciles with Burn for the same threads and UTC days; a
-      model with no price keeps its tokens and is named as unpriced.
+      yet. `node scripts/scorers.mjs` and `node scripts/factory-spending.mjs`
+      in this plugin print them; on the BB server host,
+      `node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db --claude-projects ~/.claude/projects --since 7d --merged-prs <n>`
+      reads the plugin's own store read only. Spending is list-price spend at
+      Burn's prices. Claude Code threads with a transcript are priced per
+      call and reconcile with Burn for the same days. Other threads use BB's
+      token totals, which leave out subagents and long-context tiers, date a
+      turn when BB reported it, and miss runs the index never saw; the
+      section's notes say how many threads each source priced. A model with
+      no price keeps its tokens and is named as unpriced.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.

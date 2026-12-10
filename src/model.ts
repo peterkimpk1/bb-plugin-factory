@@ -43,12 +43,16 @@ export type SlimEvent =
   | { seq: number; at: number; type: "interaction"; interactionId: string; status: string; kind: string; prompt: string }
   | { seq: number; at: number; type: "usage-limit"; until: number | null; detail: string }
   /**
-   * The thread's running token totals, as BB last reported them. BB keeps
-   * only the latest report per thread, so the index keeps each one it reads
-   * and spending takes the change between them. `cacheTtlMs` is the prompt
-   * cache's lifetime, when the provider says.
+   * BB's token totals for the main agent. With a turn scope (`turnId` such as
+   * "da8ddec1ea-t3") they add up every API call since that provider run
+   * (`runId`, "da8ddec1ea") began; without one they are the thread's running
+   * totals. BB keeps only the latest report per thread, so the index keeps
+   * each one it reads and spending takes the change within a run.
+   * `cacheTtlMs` is the prompt cache's lifetime, when the provider says.
    */
-  | ({ seq: number; at: number; type: "token-usage"; cacheTtlMs: number | null } & TokenCounts);
+  | ({ seq: number; at: number; type: "token-usage"; cacheTtlMs: number | null; turnId?: string | null; runId?: string | null } & TokenCounts)
+  /** The provider's session id for the thread, from `thread/identity`: where its transcript is. */
+  | { seq: number; at: number; type: "identity"; sessionId: string };
 
 export type TurnOutcome = "completed" | "failed" | "interrupted";
 

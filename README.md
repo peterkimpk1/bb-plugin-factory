@@ -46,17 +46,38 @@ Two scripts print those sections. Each reads one JSON document from
 `--input` or stdin and prints one JSON document; neither runs an agent turn.
 
 ```sh
-node scripts/factory-spending.mjs --input ledger.json      # the spending section
+# The spending section from the plugin's own store, on the BB server host
+node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db \
+  --claude-projects ~/.claude/projects --since 7d --merged-prs 53
+node scripts/factory-spending.mjs --input ledger.json      # from a JSON document
 node scripts/factory-spending.mjs --input ledger.json --by-thread
 node scripts/scorers.mjs --input facts.json                # all three scorers
 node scripts/scorers.mjs --input facts.json --scorer reverted-prs
 node scripts/scorers/first-pass-verification.mjs --input facts.json
 ```
 
-Spending prices the token totals BB reports for each thread
-(`thread/tokenUsage/updated`) with Burn's list prices, so its totals
-reconcile with Burn for the same threads and UTC days. A model with no price
-keeps its tokens and is named as unpriced. `tests/fixtures/burn-golden.json`
+`--db` opens the store read only (`<BB data dir>/plugins/factory-views/data.db`;
+the default data dir is `~/.bb`). The metrics command can run this and put
+its output in the document's `spending` key; `--epics` takes a JSON file
+mapping task keys to epics.
+
+Spending uses Burn's list prices and has two sources:
+
+- A Claude Code thread whose transcript is under `--claude-projects` (found
+  through the session id BB records in `thread/identity`) is priced per API
+  call, exactly as Burn prices it: long-context tiers, calls split at UTC
+  midnight, one-hour cache writes and subagents. These threads reconcile with
+  Burn for the same days.
+- Every other thread is priced from BB's token totals
+  (`thread/tokenUsage/updated`). Each total adds up the main agent's calls
+  since its provider run began, so spending takes the change within a run and
+  never subtracts across runs. These totals do not reconcile exactly with
+  Burn: they leave out subagents, add up several calls so no long-context
+  tier applies, date a turn when BB reported it, and miss a run whose last
+  total BB replaced before the index read it. The section's notes say how
+  many threads each source priced.
+
+A model with no price keeps its tokens and is named as unpriced. `tests/fixtures/burn-golden.json`
 is Burn's own output for the test's transcript lines; refresh it with
 `node scripts/burn-golden.mjs --burn <Burn's host.mjs>`. The input formats are
 `SpendingCommandInput` in `src/spending.ts` and `ScorersInput` in
