@@ -322,3 +322,203 @@ test("the script fails with a message on stderr, and nothing on stdout, for inpu
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /spending/i);
 });
+
+// ---------- review read 1 of PR #23: token scope, transcripts, the ledger route ----------
+//
+// What BB really sends: `thread/tokenUsage/updated` carries `scope: { kind:
+// "turn", turnId: "<run>-t<n>" }`, and its `total` adds up the main agent's
+// API calls since that provider run began (turns t1..tn of one run), checked
+// against the Claude Code transcript of thr_bghhsn944c: run da8ddec1ea-t3's
+// total equals the 92 main-session calls of turns t1 to t3, not turn t3's 5.
+// BB keeps only the latest such event per thread.
+
+const { claudeTranscriptRecords } = await import("../src/transcripts.ts");
+const { readLedger } = await import("../src/ledger.ts");
+
+const scoped = (seq, at, total, turnId, promptCacheTtlMs) => ({ ...usageEvent(seq, at, total, promptCacheTtlMs), scope: { kind: "turn", turnId } });
+const claudeTotal = (cacheRead, output, cacheWrite = 0, input = 10) => ({
+  totalTokens: input + cacheRead + cacheWrite + output,
+  inputTokens: input,
+  cachedInputTokens: cacheRead + cacheWrite,
+  cacheReadInputTokens: cacheRead,
+  cacheWriteInputTokens: cacheWrite,
+  outputTokens: output,
+  reasoningOutputTokens: 0,
+});
+const requestSlim = (seq, at, model) => ({ seq, at, type: "request", requester: "you", model, reasoning: null, text: "" });
+
+test("a token event records its turn and provider run from BB's scope", () => {
+  const at = Date.parse("2026-12-02T10:00:00.000Z");
+  const slim = slimEvent(scoped(9427, at, CLAUDE_TOTAL, "da063ea504-t1", 3_600_000), { hasParent: false });
+  assert.equal(slim.turnId, "da063ea504-t1");
+  assert.equal(slim.runId, "da063ea504");
+  // A thread-scoped report, or one with no scope, is a running thread total.
+  assert.equal(slimEvent(usageEvent(9, at, CLAUDE_TOTAL), { hasParent: false }).runId, null);
+  // The session id comes from thread/identity.
+  const identity = slimEvent({ seq: 10, type: "thread/identity", createdAt: at, scope: { kind: "thread" }, data: { providerThreadId: "e5a620cd-1ac9-4623-89f9-385b26927a13" } }, { hasParent: false });
+  assert.deepEqual(identity, { seq: 10, at, type: "identity", sessionId: "e5a620cd-1ac9-4623-89f9-385b26927a13" });
+});
+
+test("totals from different provider runs are never subtracted, even when the second is larger", () => {
+  const at = Date.parse("2026-12-02T10:00:00.000Z");
+  const events = [
+    requestSlim(1, at - 1000, "claude-opus-5-5"),
+    slimEvent(scoped(20, at, claudeTotal(1_000_000, 5_000), "runaaaaaaa-t1"), { hasParent: false }),
+    requestSlim(30, at + 60_000, "claude-opus-5-5"),
+    slimEvent(scoped(40, at + 120_000, claudeTotal(1_282_038, 6_576), "runbbbbbbb-t1"), { hasParent: false }),
+  ];
+  const records = ledgerRecords("thr_runs", events);
+  assert.deepEqual(records.map((record) => [record.cachedInput, record.output]), [[1_000_000, 5_000], [1_282_038, 6_576]]);
+});
+
+test("within one provider run, later turns and repeated updates add only what is new", () => {
+  const at = Date.parse("2026-12-02T10:00:00.000Z");
+  const events = [
+    requestSlim(1, at, "claude-opus-5-5"),
+    slimEvent(scoped(10, at + 1000, claudeTotal(400_000, 2_000), "runaaaaaaa-t1"), { hasParent: false }),
+    // The same turn reported again, then the same report read twice.
+    slimEvent(scoped(11, at + 2000, claudeTotal(600_000, 3_000), "runaaaaaaa-t1"), { hasParent: false }),
+    slimEvent(scoped(11, at + 2000, claudeTotal(600_000, 3_000), "runaaaaaaa-t1"), { hasParent: false }),
+    requestSlim(20, at + 3000, "claude-sonnet-5-5"),
+    slimEvent(scoped(30, at + 4000, claudeTotal(1_000_000, 4_500), "runaaaaaaa-t2"), { hasParent: false }),
+  ];
+  const records = ledgerRecords("thr_one_run", events);
+  assert.deepEqual(
+    records.map((record) => [record.model, record.cachedInput, record.output]),
+    [
+      ["claude-opus-5-5", 400_000, 2_000],
+      ["claude-opus-5-5", 200_000, 1_000],
+      ["claude-sonnet-5-5", 400_000, 1_500],
+    ],
+  );
+});
+
+test("the ledger's limits are stated: no long-context tier, a turn dated when BB reported it", () => {
+  // A Haiku 5.5 turn of 150k input that crosses UTC midnight: Burn would price each call, at the tier when one passes 100k.
+  const end = Date.parse("2026-12-03T00:04:00.000Z");
+  const events = [requestSlim(1, end - 600_000, "claude-haiku-5-5"), slimEvent(scoped(5, end, claudeTotal(140_000, 1_000, 0, 10_000), "runhaikuuu-t1"), { hasParent: false })];
+  const records = ledgerRecords("thr_haiku", events);
+  assert.equal(records.length, 1);
+  assert.notEqual(records[0].perCall, true, "a ledger record adds up several calls");
+  const cost = recordCost(records[0]);
+  // Base rates: 10k * 0.1 + 140k * 0.01 + 1k * 0.5, per million.
+  near(cost.costUsd, (10_000 * 0.1 + 140_000 * 0.01 + 1_000 * 0.5) / 1e6, "base-rate turn");
+  const report = spendingFromInput({ window: { since: "2026-12-02T00:00:00Z", until: "2026-12-04T00:00:00Z" }, mergedPrs: 1, threads: [{ id: "thr_haiku", parentId: null, title: "Build" }], events: { thr_haiku: events } });
+  assert.deepEqual(report.series.costUsd.map((value) => value > 0), [false, true], "the whole turn lands on the day BB reported it");
+  assert.ok(report.notes.some((note) => /BB's token totals/.test(note) && /long-context/.test(note) && /subagents/.test(note)), report.notes.join(" | "));
+});
+
+const { spendingFromInput } = await import("../src/spending.ts");
+
+test("Claude Code transcripts read per call exactly as Burn reads them, and reconcile with Burn", () => {
+  for (const entry of SESSIONS.threads) {
+    const content = entry.lines.map((line) => JSON.stringify({ sessionId: entry.sessionId, ...line })).join("\n");
+    const records = claudeTranscriptRecords(entry.threadId, entry.sessionId, [{ content, subagent: false }]);
+    assert.ok(records.every((record) => record.perCall === true));
+    const [ours] = threadSpend(records);
+    const burn = GOLDEN.threads.find((thread) => thread.threadId === entry.threadId);
+    near(ours.costUsd, burn.costUsd, `${entry.threadId} transcript total`);
+    for (const day of burn.utcDays) near(ours.days.find((item) => item.day === day.day).costUsd, day.costUsd, `${entry.threadId} ${day.day}`);
+  }
+});
+
+test("a transcript keeps a message once, at its first time with its last usage, adds subagent calls, and skips other sessions' lines", () => {
+  const line = (id, timestamp, output, sessionId = "sess-1") => JSON.stringify({ type: "assistant", sessionId, timestamp, message: { id, model: "claude-opus-5-5", usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: output } } });
+  const main = [line("m1", "2026-12-02T10:00:00Z", 10), line("m1", "2026-12-02T10:00:05Z", 50), line("m2", "2026-12-02T10:01:00Z", 7), line("x1", "2026-12-02T10:02:00Z", 99, "sess-other"), "not json", ""].join("\n");
+  const sub = [line("m2", "2026-12-02T10:01:30Z", 1000), line("s1", "2026-12-02T10:03:00Z", 3)].join("\n");
+  const records = claudeTranscriptRecords("thr_t", "sess-1", [{ content: main, subagent: false }, { content: sub, subagent: true }]);
+  assert.deepEqual(records.map((record) => [new Date(record.at).toISOString(), record.output]), [
+    ["2026-12-02T10:00:00.000Z", 50],
+    ["2026-12-02T10:01:00.000Z", 7],
+    ["2026-12-02T10:03:00.000Z", 3],
+  ]);
+});
+
+// ---------- the ledger route: the plugin's own SQLite store ----------
+
+import Database from "better-sqlite3";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const { STORE_MIGRATIONS, createStore } = await import("../src/store.ts");
+
+/** A Factory store on disk with Burn's three threads, their session ids and BB's run totals. */
+function ledgerDatabase(dir) {
+  const path = join(dir, "data.db");
+  const db = new Database(path);
+  for (const migration of STORE_MIGRATIONS) db.exec(migration);
+  const store = createStore(db);
+  store.upsertThreads(SESSIONS.threads.map((entry, index) => ({ ...thread(entry.threadId), title: index === 0 ? "Lead NM-3434" : `Build part ${index}`, parentId: index === 0 ? null : SESSIONS.threads[0].threadId, providerId: "claude-code" })));
+  for (const entry of SESSIONS.threads) {
+    const first = Date.parse(entry.lines[0].timestamp);
+    const last = Date.parse(entry.lines.at(-1).timestamp);
+    const sum = { input: 0, read: 0, write: 0, output: 0 };
+    for (const line of entry.lines) {
+      sum.input += line.message.usage.input_tokens;
+      sum.read += line.message.usage.cache_read_input_tokens;
+      sum.write += line.message.usage.cache_creation_input_tokens;
+      sum.output += line.message.usage.output_tokens;
+    }
+    const raw = [
+      { seq: 1, type: "client/turn/requested", createdAt: first - 1000, data: { initiator: "user", input: [{ type: "text", text: "go" }], execution: { model: entry.lines[0].message.model } } },
+      { seq: 2, type: "thread/identity", createdAt: first - 900, scope: { kind: "thread" }, data: { providerThreadId: entry.sessionId } },
+      scoped(3, last, claudeTotal(sum.read, sum.output, sum.write, sum.input), "run" + entry.sessionId.slice(-6) + "-t1", 3_600_000),
+    ];
+    const slim = raw.map((event) => slimEvent(event, { hasParent: false })).filter(Boolean);
+    store.appendEvents(entry.threadId, slim, { lastSeq: 3, readUpdatedAt: last });
+  }
+  db.close();
+  return path;
+}
+
+function claudeProjects(dir) {
+  const project = join(dir, "projects", "-fixture");
+  mkdirSync(project, { recursive: true });
+  for (const entry of SESSIONS.threads) {
+    writeFileSync(join(project, `${entry.sessionId}.jsonl`), entry.lines.map((line) => JSON.stringify({ sessionId: entry.sessionId, ...line })).join("\n") + "\n");
+  }
+  return join(dir, "projects");
+}
+
+test("readLedger reads threads, session ids and token events from the plugin's store", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const db = new Database(ledgerDatabase(dir), { readonly: true });
+    const ledger = readLedger(db);
+    db.close();
+    assert.deepEqual(ledger.threads.map((entry) => entry.id).sort(), SESSIONS.threads.map((entry) => entry.threadId).sort());
+    assert.deepEqual(ledger.threads.find((entry) => entry.id === "thr_burnaaaa01").sessionIds, ["sess-aaaa01"]);
+    assert.deepEqual(ledger.events.thr_burnaaaa01.map((event) => event.type), ["request", "identity", "token-usage"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--db with --claude-projects prices the store's threads per call from their transcripts and matches Burn", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const db = ledgerDatabase(dir);
+    const projects = claudeProjects(dir);
+    const args = ["--db", db, "--claude-projects", projects, "--since", "2026-12-01T00:00:00Z", "--until", "2026-12-04T00:00:00Z", "--merged-prs", "3"];
+    const result = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const spending = JSON.parse(result.stdout);
+    const burnTotal = GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0);
+    near(spending.totals.costUsd, Number(burnTotal.toFixed(6)), "store + transcripts total");
+    const burnByDay = new Map();
+    for (const entry of GOLDEN.threads) for (const day of entry.utcDays) burnByDay.set(day.day, (burnByDay.get(day.day) ?? 0) + day.costUsd);
+    spending.series.days.forEach((day, index) => near(spending.series.costUsd[index], Number((burnByDay.get(day) ?? 0).toFixed(6)), `store ${day}`));
+    assert.ok(spending.notes.some((note) => /3 threads priced per call from Claude Code transcripts/.test(note)), spending.notes.join(" | "));
+    assert.deepEqual(spending.byStage.map((row) => [row.label, row.costUsd > 0]), [["Lead", true], ["Build", true], ["Review", false], ["Qualify and merge", false]]);
+
+    // Without transcripts, the same store prices BB's run totals and says what that leaves out.
+    const ledgerOnly = spawnSync(process.execPath, [SCRIPT, ...args.slice(0, 2), ...args.slice(4)], { encoding: "utf8" });
+    assert.equal(ledgerOnly.status, 0, ledgerOnly.stderr);
+    const fallback = JSON.parse(ledgerOnly.stdout);
+    assert.equal(fallback.totals.tokens.processed, spending.totals.tokens.processed);
+    assert.ok(fallback.notes.some((note) => /BB's token totals/.test(note)), fallback.notes.join(" | "));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

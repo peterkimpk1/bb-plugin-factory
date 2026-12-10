@@ -175,3 +175,57 @@ test("an unknown scorer or unreadable input fails on stderr with nothing on stdo
   assert.notEqual(bad.status, 0);
   assert.equal(bad.stdout, "");
 });
+
+// ---------- review read 1 of PR #23: explicit targets win over titles ----------
+
+test("a revert that names its pull request reverts only that one, whatever the titles", () => {
+  const pulls = [
+    { number: 5, title: "Update deps", mergedAt: "2026-12-02T10:00:00Z" },
+    { number: 6, title: "Update deps", mergedAt: "2026-12-03T10:00:00Z" },
+    { number: 7, title: "Revert \"Update deps\"", mergedAt: "2026-12-04T10:00:00Z", body: "Reverts owner/repo#6" },
+  ];
+  assert.deepEqual(revertedPullRequests({ pullRequests: pulls, commits: [], since: SINCE, until: UNTIL }), {
+    reverted: 1,
+    merged: 3,
+    rate: Number((1 / 3).toFixed(4)),
+    refs: [{ number: 6, title: "Update deps", revertedBy: "#7" }],
+  });
+});
+
+test("a commit that names a merge commit reverts only that pull request, even under a shared title", () => {
+  const pulls = [
+    { number: 5, title: "Update deps", mergedAt: "2026-12-02T10:00:00Z", mergeCommitSha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { number: 6, title: "Update deps", mergedAt: "2026-12-03T10:00:00Z", mergeCommitSha: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  ];
+  const commits = [{ sha: "3333333ccccccccccccccccccccccccccccccccc", message: "Revert \"Update deps\"\n\nThis reverts commit 1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.", at: "2026-12-05T10:00:00Z" }];
+  assert.deepEqual(revertedPullRequests({ pullRequests: pulls, commits, since: SINCE, until: UNTIL }).refs, [{ number: 5, title: "Update deps", revertedBy: "3333333" }]);
+});
+
+test("by title alone, a revert matches only the latest pull request with that title merged before it", () => {
+  const pulls = [
+    { number: 5, title: "Update deps", mergedAt: "2026-12-02T10:00:00Z" },
+    { number: 6, title: "Update deps", mergedAt: "2026-12-03T10:00:00Z" },
+    { number: 7, title: "Revert \"Update deps\"", mergedAt: "2026-12-04T10:00:00Z" },
+    // Merged after the revert: not what it reverted.
+    { number: 8, title: "Update deps", mergedAt: "2026-12-05T10:00:00Z" },
+  ];
+  assert.deepEqual(revertedPullRequests({ pullRequests: pulls, commits: [], since: SINCE, until: UNTIL }).refs, [{ number: 6, title: "Update deps", revertedBy: "#7" }]);
+});
+
+test("first-pass verification and review rounds count each unit once, by its own rows only", () => {
+  // Two units share a requirement name; one unit's failure does not touch the other.
+  const attempts = [
+    { unit: "pr:1", requirement: "build", status: "passed", startedAt: at(0) },
+    { unit: "pr:2", requirement: "build", status: "failed", startedAt: at(1) },
+    { unit: "pr:2", requirement: "build", status: "passed", startedAt: at(2) },
+  ];
+  assert.deepEqual(firstPassVerification(attempts), { passedFirstPass: 1, total: 2, rate: 0.5 });
+  // Two acceptances on one unit count one sample, at the first.
+  const reviews = [
+    { unit: "pr:1", at: at(0), verdict: "accepted" },
+    { unit: "pr:1", at: at(5), verdict: "accepted" },
+    { unit: "pr:2", at: at(0), verdict: "changes-requested" },
+    { unit: "pr:2", at: at(5), verdict: "accepted" },
+  ];
+  assert.deepEqual(reviewRounds(reviews), { median: 1.5, p75: 2, n: 2 });
+});
