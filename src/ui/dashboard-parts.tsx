@@ -1,11 +1,138 @@
-// The pieces both dashboard tabs are built from: cards, stat tiles, a chart
-// card with its table view, and the words for where a section came from.
-import type { ReactNode } from "react";
+// The pieces the dashboard's tabs and Engineering are built from: the bar
+// over a page that renders a project command, cards, stat tiles, a chart card
+// with its table view, and the words for where a section came from.
+import { useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import type { CommandState, CommandView } from "../contract";
 import type { Metrics, SectionSource } from "../metrics";
 import { LineChart, Legend, SeriesTable, StackedBars, type Format, type Series } from "./charts";
-import { shortDay } from "./format";
+import { ago, shortDay } from "./format";
+import { Icon } from "./icon";
+import { Listbox } from "./parts";
 
 export type View = "charts" | "tables";
+
+/**
+ * Categorical slots 1–4 and two status hues from the validated reference
+ * palette, light and dark. Adjacent pairs pass the colorblind checks in both
+ * modes; slots 2–4 sit under 3:1 on a light surface, so every chart has a
+ * table view.
+ */
+export const PALETTE =
+  "[--s1:#257de0] [--s2:#f47230] [--s3:#00b894] [--s4:#f2a600] dark:[--s1:#338ced] dark:[--s2:#e76624] dark:[--s3:#00a888] dark:[--s4:#d28e05] [--good:#0aac23] [--critical:#dc3c3d]";
+
+/** The machine whose result is on screen: the one picked, else the first with a good result, else the first. */
+export function shownState(view: CommandView, hostId: string | null): CommandState | null {
+  return view.hosts.find((entry) => entry.hostId === hostId) ?? view.hosts.find((entry) => entry.output !== null) ?? view.hosts[0] ?? null;
+}
+
+/** Refresh starts the project's command and returns at once; the page reads again when it lands. */
+export function useRefresh(start: (projectId: string) => Promise<unknown>, reload: () => void) {
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (projectId: string | null) => {
+    if (projectId === null) return;
+    setRefreshing(true);
+    setError(null);
+    try {
+      await start(projectId);
+      reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  return { refreshing, error, run };
+}
+
+/**
+ * The bar over a page that renders a project command: the project, the
+ * machine when more than one holds the project, when the command last ran,
+ * and Refresh. `unset` is what a project without this page's command says.
+ */
+export function CommandBar({
+  view,
+  state,
+  now,
+  unset,
+  busy,
+  error,
+  onProject,
+  onHost,
+  onRefresh,
+}: {
+  view: CommandView;
+  state: CommandState | null;
+  now: number;
+  unset: string;
+  busy: boolean;
+  error: string | null;
+  onProject: (projectId: string) => void;
+  onHost: (hostId: string) => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {view.projects.length === 0 ? null : (
+          <Listbox
+            label="Project"
+            icon="FolderGit2"
+            value={view.projectId ?? ""}
+            options={view.projects.map((project) => ({ value: project.id, label: project.name, hint: project.configured ? undefined : unset }))}
+            onChange={onProject}
+          />
+        )}
+        {view.hosts.length > 1 ? (
+          <Listbox label="Machine" icon="Monitor" value={state?.hostId ?? ""} options={view.hosts.map((entry) => ({ value: entry.hostId, label: entry.hostLabel }))} onChange={onHost} />
+        ) : null}
+        <span className="text-xs text-muted-foreground">
+          {view.command === null ? unset : state?.ranAt == null ? "Not run yet" : `Ran ${ago(state.ranAt, now)} on ${state.hostLabel}`}
+          {state?.ranAt != null ? " · runs hourly" : ""}
+        </span>
+        <Button className="ml-auto" size="sm" disabled={view.command === null || busy} onClick={onRefresh}>
+          <Icon name="RefreshCw" className={cn(busy ? "animate-spin" : null)} aria-hidden />
+          {busy ? "Refreshing" : "Refresh"}
+        </Button>
+      </div>
+      {error === null ? null : <p className="text-sm text-destructive">{error}</p>}
+    </>
+  );
+}
+
+/** Charts or tables: every chart has a table view. */
+export function ViewToggle({ view, onChange }: { view: View; onChange: (view: View) => void }) {
+  return (
+    <div className="mb-1 inline-flex rounded-md border border-border p-0.5" role="group" aria-label="Show as">
+      {(["charts", "tables"] as const).map((entry) => (
+        <button
+          key={entry}
+          type="button"
+          aria-pressed={view === entry}
+          onClick={() => onChange(entry)}
+          className={cn("h-7 cursor-pointer rounded-sm px-2.5 text-xs", view === entry ? "bg-state-active text-foreground" : "text-muted-foreground hover:text-foreground")}
+        >
+          {entry === "charts" ? "Charts" : "Tables"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The banner over a contract's example document, shown until the project has the command that replaces it. */
+export function SampleBanner({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-sm">
+      <Icon name="TriangleAlert" className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden />
+      <div className="min-w-0 space-y-1">
+        <p className="font-medium">{title}</p>
+        <p className="text-muted-foreground">{children}</p>
+      </div>
+    </div>
+  );
+}
 
 /** The section's numbers: this report's own, another host's whole report, or null when no host has them. */
 export function sectionMetrics(source: SectionSource, own: Metrics): Metrics | null {

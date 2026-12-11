@@ -6,7 +6,7 @@ A BB plugin that answers three questions about agent work:
 - who started each one,
 - where each one stands.
 
-It adds a **Factory** panel with four pages:
+It adds a **Factory** panel with five pages:
 
 - **Runs**: one row per run, where a run is a root thread plus its
   descendants. Each row is its status, its title and one line: its state,
@@ -42,6 +42,16 @@ It adds a **Factory** panel with four pages:
   requests, your turns, cycle times and verification. Spending shows cost per
   merged pull request, spend by day, seat, stage, model and epic, and three
   scorers, from the optional `spending` and `scorers` sections.
+- **Engineering**: the factory score report a per-project engineering
+  command prints (`npm run --silent factory:score -- --json`, FV-9), as
+  charts and tables. Each rule shows its state (Fired, Quiet or
+  Unavailable), its current value against its threshold, the change it
+  allows (Fix (PR), or Rule change (owner approval)), its daily trend and
+  its evidence rows. Open proposals show the rule they target, their
+  success measure, their re-check and that rule's evidence. Shipped
+  proposals show their score before and after; one that failed its re-check
+  is listed first, with a callout to revert it or close it out. The plugin
+  computes no score, and spawns, posts and merges nothing.
 
 ### Spending and scorers scripts
 
@@ -155,13 +165,14 @@ only does what is not done yet.
 | `src/pr-detail.ts` | A contributor's GitHub-only pull request: receipts, screenshots and checks from the detail read, and its page's view |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
+| `src/engineering.ts` | Factory score contract version 1 (FV-9's `factory:score -- --json`): strict on rule and proposal identity and state, lenient on display fields, with every string redacted and bounded |
 | `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts` | Burn's price table, BB token usage read into counts, and the spending section |
 | `src/scorers.ts` | First-pass verification rate, review rounds to acceptance, reverted pull requests |
 | `scripts/` | The spending and scorer scripts, and the Burn golden-file writer |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |
 | `setup/` | The setup command (`bootstrap.sh`, `bootstrap.mjs`), the settings it writes (`defaults.json`) and the routing file it copies (`registry.json`) |
 | `docs/` | The setup guide for a collaborator's own BB |
-| `tests/` | `node:test` suites: run index, timeline, server on the SDK fake host |
+| `tests/` | `node:test` suites: run index, timeline, server on the SDK fake host, and pages rendered through `tests/tsx.mjs` |
 
 ## Develop
 

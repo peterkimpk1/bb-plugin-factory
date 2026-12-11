@@ -1,12 +1,12 @@
 ---
 name: factory-views
-description: Read the Factory panel (Runs, its Needs you, Stalled and Last 24 hours check-ins, run page, Contributors, Dashboard) and configure its per-project commands and GitHub repositories. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what needs Peter, what has stalled, what moved in the last day, what a collaborator has open on GitHub or asked in Discord, what the Factory dashboard shows, or how to set the Factory plugin's metrics, verification command or Contributors repositories.
+description: Read the Factory panel (Runs, its Needs you, Stalled and Last 24 hours check-ins, run page, Contributors, Dashboard, Engineering) and configure its per-project commands and GitHub repositories. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what needs Peter, what has stalled, what moved in the last day, what a collaborator has open on GitHub or asked in Discord, what the Factory dashboard shows, which factory rules fired or which proposals moved their score, or how to set the Factory plugin's metrics, verification or engineering command or Contributors repositories.
 ---
 
 # Factory views
 
 Factory is a BB plugin that reads, except for one message box. It adds a
-**Factory** panel with four pages:
+**Factory** panel with five pages:
 
 - **Runs**: one row per run. A run is a root thread plus all its
   descendants. Each row is its status, its title and one line: its state,
@@ -109,6 +109,25 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   on two tabs: Productivity, and Spending (cost per merged PR, spend by day,
   seat, stage, model and epic, and the three scorers).
   It computes no metric itself.
+- **Engineering** (`engineering`, `engineering/<project>`): renders the
+  factory score report the project's engineering command prints
+  (`factory:score -- --json`, FV-9). It computes nothing itself.
+  - **Scorers**: every rule with its state (Fired, Quiet or Unavailable,
+    with the reason when unavailable), its current value against its
+    threshold, its success measure, the change it allows (Fix (PR) ships as
+    a normal pull request; Rule change (owner approval) edits rule source, a
+    skill, routing or AGENTS.md), its daily trend and its evidence rows. A
+    fired rule's evidence opens by default.
+  - **Open proposals**: each proposal not shipped yet, with the rule it
+    targets, its success measure, its re-check (set when it ships) and that
+    rule's evidence rows.
+  - **Shipped proposals**: before and after for each shipped proposal, with
+    factory:score's reason. Failed re-check comes first, with a callout to
+    revert it or close it out; then Waiting for re-check; then Moved score.
+  - Inputs factory:score could not read are named over the page. A report
+    run without `--proposals` says so instead of showing no proposals.
+  - With more than one machine holding the project, a Machine picker shows
+    each machine's own report. Reports are never merged across machines.
 
 ## Check-ins
 
@@ -297,7 +316,7 @@ function reads the thread's title words, task labels, Trail step and depth.
   BB project.
 
   ```json
-  [{"project": "proj_abc", "metrics": "npm run --silent metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d"}]
+  [{"project": "proj_abc", "metrics": "npm run --silent metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d", "engineering": "npm run --silent factory:score -- --json"}]
   ```
 
   Each command runs with `/bin/sh -c` in the project checkout, on every
@@ -347,9 +366,22 @@ function reads the thread's title words, task labels, Trail step and depth.
   - `verification` runs every 15 minutes. It prints one JSON line per
     verification command, with the fields in `src/verification.ts`. A row
     joins a run through the thread id in its worktree name.
+  - `engineering` runs hourly at half past, so it never lands on the
+    `metrics` run, and when someone presses Refresh on Engineering. It must
+    print one JSON document, version 1 of the factory score contract (see
+    `src/engineering.ts`), and nothing else: run it with `npm run --silent`
+    and `--json`, and Engineering names whichever is missing. factory:score
+    runs metrics:factory and verify:failures first, so it may run for 10
+    minutes, the most the host allows. Add `--proposals <file>` to re-score
+    proposals. The plugin keeps a copy with credentials cut out and long
+    text bounded, never the raw output; a failed run keeps the last good
+    report on screen and says why.
+  - Every key is optional, and an entry may set any of the three.
 
 Until a project has a `metrics` command, the Dashboard shows the contract's
-example document under a "Sample data" banner.
+example document under a "Sample data" banner. Engineering does the same
+with the factory score contract's example report until the project has an
+`engineering` command.
 
 - **GitHub repositories for Contributors** (`githubRepos`): `owner/name`
   pairs, separated by commas or lines. Empty reads the repositories your

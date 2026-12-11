@@ -7,9 +7,11 @@
 // status changes, wake gates) are made up the same way and joined to the
 // index by the service's own buildCheckIns.
 import metricsFixture from "../src/fixtures/metrics-v1.json";
+import engineeringFixture from "../src/fixtures/engineering-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
+import { ENGINEERING_COMMAND_EXAMPLE } from "../src/engineering";
 import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
-import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, EngineeringView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { buildContributors, type DiscordThreadIn, type GithubFacts } from "../src/contributors";
 import { GITHUB_FAILURES, parseGithubDetail } from "../src/github";
 import { RECEIPT_MARKER, buildContributorPr, type PrDetailEntry } from "../src/pr-detail";
@@ -664,4 +666,52 @@ export function demoDashboard(projectId: string | null, refreshing = false): Das
 }
 export function markRefreshed() {
   lastRun = Date.now();
+}
+
+// ---------- Engineering ----------
+
+// The Mac mini holds the verification store, so it scores every rule. The
+// MacBook Pro has none: its review churn rule is unavailable, and the
+// proposals aimed at it wait for a score, as factory:score re-scores them.
+const engineeringOutput = JSON.stringify(engineeringFixture);
+const noStoreOutput = JSON.stringify({
+  ...engineeringFixture,
+  firedCount: 1,
+  scorers: engineeringFixture.scorers.map((scorer) =>
+    scorer.id === "review-churn"
+      ? { ...scorer, status: "unavailable", currentValue: null, metrics: null, trend: { bucket: "day", measure: null, points: [] }, evidence: [], notes: ["Needs findingLedgers and reviewReads, which are unavailable."] }
+      : scorer,
+  ),
+  proposals: engineeringFixture.proposals.map((proposal) =>
+    proposal.ruleId === "review-churn"
+      ? { ...proposal, after: null, status: "pending_recheck", evidence: { ruleStatus: "unavailable", delta: null, reason: "rule review-churn is unavailable, so the score is unknown" } }
+      : proposal,
+  ),
+  coverage: {
+    ...engineeringFixture.coverage,
+    inputs: { ...engineeringFixture.coverage.inputs, findingLedgers: "unavailable", reviewReads: "unavailable" },
+    notes: ["findingLedgers: verification store: this checkout has no verification store"],
+  },
+});
+let lastScore = NOW - 41 * MIN;
+export function demoEngineering(projectId: string | null, refreshing = false): EngineeringView {
+  const projects = [
+    { id: "proj_npi", name: "npi-manager", configured: true },
+    { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
+  ];
+  const chosen = projectId ?? "proj_npi";
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false };
+  return {
+    projects,
+    projectId: chosen,
+    command: ENGINEERING_COMMAND_EXAMPLE,
+    hosts: [
+      { hostId: "host_mini", hostLabel: "Mac mini", ranAt: lastScore, ok: true, durationMs: 214_000, error: null, output: engineeringOutput },
+      { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastScore, ok: true, durationMs: 96_000, error: null, output: noStoreOutput },
+    ],
+    refreshing,
+  };
+}
+export function markScored() {
+  lastScore = Date.now();
 }

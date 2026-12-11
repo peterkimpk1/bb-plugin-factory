@@ -1,6 +1,7 @@
 // The RPC contract between server.ts and the pages. Every method reads; none
-// writes to BB, GitHub or Tasks. `dashboard_refresh` runs the project's
-// configured metrics command, set in the plugin settings.
+// writes to BB, GitHub or Tasks. `dashboard_refresh` and `engineering_refresh`
+// run the project's configured metrics and engineering commands, set in the
+// plugin settings.
 import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { COLUMNS, RUN_OUTCOMES, RUN_STATUSES, WAIT_REASONS } from "./model";
@@ -309,19 +310,32 @@ const commandStateSchema = z.object({
   ok: z.boolean(),
   durationMs: z.number().nullable(),
   error: z.string().nullable(),
-  /** The last good metrics document, as the command printed it; the page parses it with the contract. */
+  /**
+   * The last good document: the metrics JSON as the command printed it, or
+   * the factory score report as its parser left it. The page parses it with
+   * the contract.
+   */
   output: z.string().nullable(),
 });
 export type CommandState = z.infer<typeof commandStateSchema>;
 
-export const dashboardSchema = z.object({
+/** A project command's last result on each machine that holds the project, for the page that renders it. */
+const commandViewSchema = z.object({
+  /** `configured`: the project has this page's command set. */
   projects: z.array(z.object({ id: z.string(), name: z.string(), configured: z.boolean() })),
   projectId: z.string().nullable(),
   command: z.string().nullable(),
   hosts: z.array(commandStateSchema),
   refreshing: z.boolean(),
 });
-export type DashboardView = z.infer<typeof dashboardSchema>;
+export type CommandView = z.infer<typeof commandViewSchema>;
+
+/** The dashboard: the metrics command. */
+export const dashboardSchema = commandViewSchema;
+export type DashboardView = CommandView;
+/** Engineering (FV-11): the engineering command, `factory:score -- --json`. */
+export const engineeringSchema = commandViewSchema;
+export type EngineeringView = CommandView;
 
 // ---------- Contributors (NM-3477) ----------
 
@@ -559,6 +573,15 @@ export const rpcContract = defineRpcContract({
   dashboard_refresh: {
     input: z.object({ projectId: z.string() }),
     output: dashboardSchema,
+  },
+  engineering_get: {
+    input: z.object({ projectId: z.string().nullable() }),
+    output: engineeringSchema,
+  },
+  /** Starts the engineering command and returns at once; it spawns, posts and merges nothing. */
+  engineering_refresh: {
+    input: z.object({ projectId: z.string() }),
+    output: engineeringSchema,
   },
 });
 

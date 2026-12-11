@@ -92,7 +92,7 @@ test("Engineering renders each scorer's state, the open proposal with its eviden
   assert.match(fired, /Fix \(PR\)/);
   assert.match(fired, /Current 2 · threshold ≥ 1 repeatTests/);
   assert.match(fired, /failed commands with a repeat test/, "the trend names its measure");
-  assert.match(fired, /Evidence 2 rows/);
+  assert.match(fired, /Evidence · 2 rows/);
   assert.match(fired, /__tests__\/inventory\/count-refresh\.test\.ts/);
   assert.match(fired, /count refresh > settles after a late snapshot/);
   const quiet = section(scorers, "Debt ratchets", "Verification time lost to repeat failures");
