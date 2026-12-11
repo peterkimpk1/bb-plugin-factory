@@ -1,8 +1,8 @@
-// Factory: four pages in one BB nav panel. Runs lists what was started, by
+// Factory: five pages in one BB nav panel. Runs lists what was started, by
 // whom and where it stands; a run page shows the selected agent's
 // conversation from the index beside a timeline; Contributors lists each
 // person's Discord requests, issues and pull requests; the dashboard renders
-// the project's metrics command. The pages read; the one thing the panel sends is
+// the project's metrics command, and Engineering its factory score. The pages read; the one thing the panel sends is
 // what a person types in a run page's message box (`sendMessage` below).
 import { useCallback, useMemo, useRef } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
@@ -37,6 +37,8 @@ function FactoryPanel({ subPath }: { subPath: string }) {
       contributorPr: (input) => rpcRef.current.call("contributor_pr", input),
       dashboardGet: (projectId) => rpcRef.current.call("dashboard_get", { projectId }),
       dashboardRefresh: (projectId) => rpcRef.current.call("dashboard_refresh", { projectId }),
+      engineeringGet: (projectId) => rpcRef.current.call("engineering_get", { projectId }),
+      engineeringRefresh: (projectId) => rpcRef.current.call("engineering_refresh", { projectId }),
       useChanged,
       // The person's own message, through BB's thread send, with their session.
       // BB decides whether it starts a turn, steers the running one or queues.

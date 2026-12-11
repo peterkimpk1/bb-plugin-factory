@@ -2,7 +2,7 @@
 // plugin RPC, realtime signals, navigation and BB's thread send. The demo
 // supplies the same from a synthetic fixture, so it renders these same pages.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, RunDetail, RunSummary, SourceHealth } from "../contract";
+import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, EngineeringView, RunDetail, RunSummary, SourceHealth } from "../contract";
 import type { SendMessage } from "./composer";
 import { failRead, openRead, settleRead, type ReadState } from "./reads";
 import type { Route } from "./routes";
@@ -23,6 +23,10 @@ export type FactoryHost = {
   contributorPr(input: { personId: string; repo: string; number: number }): Promise<ContributorPrView>;
   dashboardGet(projectId: string | null): Promise<DashboardView>;
   dashboardRefresh(projectId: string): Promise<DashboardView>;
+  /** Engineering: the project's factory score report on each machine, as the last engineering command left it. */
+  engineeringGet(projectId: string | null): Promise<EngineeringView>;
+  /** Starts the engineering command and returns at once. */
+  engineeringRefresh(projectId: string): Promise<EngineeringView>;
   /** Calls `handler` whenever the index or a command result changes. */
   useChanged(handler: () => void): void;
   /**

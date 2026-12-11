@@ -1,5 +1,5 @@
 // Factory views: a read-only index of BB runs, for the Runs list, the run page,
-// Contributors and the dashboard.
+// Contributors, the dashboard and Engineering.
 //
 // One background service does all the work. Its pass lists threads, appends
 // each thread's new events past its sequence cursor, gathers the facts that
@@ -8,22 +8,25 @@
 // tasks with their threads, status changes, wake gates), and rebuilds the
 // index from the store. RPC handlers only read what it built, so
 // they answer in milliseconds whatever the size of a run. Per-project
-// commands, set in the plugin settings, supply verification rows and the
-// metrics document. Contributors comes from two more background reads: the
-// Discord plugin's reply threads and run requesters (the FV-23 shared
-// contract), and GitHub's pull requests and issues through the host's `gh`
-// (src/github.ts), with the head checks, receipts and screenshots of the open
-// pull requests contributors made without a run here (src/pr-detail.ts). The plugin spawns no thread, sends no message, posts no
-// review and merges nothing: every SDK and RPC call here reads.
+// commands, set in the plugin settings, supply verification rows, the
+// metrics document and the factory score report (Engineering). Contributors
+// comes from two more background reads: the Discord plugin's reply threads
+// and run requesters (the FV-23 shared contract), and GitHub's pull
+// requests and issues through the host's `gh` (src/github.ts), with the
+// head checks, receipts and screenshots of the open pull requests
+// contributors made without a run here (src/pr-detail.ts). The plugin
+// spawns no thread, sends no message, posts no review and merges nothing:
+// every SDK and RPC call here reads.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { CHANGED_CHANNEL, NO_CHECK_INS, rpcContract, type CheckIns, type CommandState, type DashboardView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
+import { CHANGED_CHANNEL, NO_CHECK_INS, rpcContract, type CheckIns, type CommandState, type CommandView, type PrRef, type RunDetail, type RunSummary } from "./src/contract";
 import { askerIn, buildCheckIns, statusChangeIn, type AttachmentState, type TaskFacts } from "./src/checkin-facts";
 import { DAY_MS as CHECK_IN_DAY_MS, isStalledTask } from "./src/checkins";
 import { INDEXED_EVENT_TYPES, REPLY_SCAN, closingReply, deriveActivity, slimEvent, type RawEvent } from "./src/events";
 import { EVENT_WINDOW, conversationPage, type Conversation, type MissingReply } from "./src/messages";
 import { hostContract } from "./src/host-contract";
 import { METRICS_COMMAND_EXAMPLE, parseMetrics } from "./src/metrics";
+import { ENGINEERING_COMMAND_EXAMPLE, parseEngineering } from "./src/engineering";
 import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { latestBlockedNote, type BlockedNote } from "./src/blocked";
@@ -33,7 +36,7 @@ import { DISCORD_PLUGIN_ID, buildIndex, lastIndexedAt, listRuns, pageScope, prRu
 import { buildContributors, discordFallbackName, type DiscordFacts, type DiscordThreadIn, type GithubFacts } from "./src/contributors";
 import { GITHUB_FAILURES, classifyGhFailure, parseGithubDetail, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, windowStart, type GithubFailure } from "./src/github";
 import { DETAIL_PRS_MAX, buildContributorPr, detailCandidates, type PrDetailEntry } from "./src/pr-detail";
-import { GITHUB_TIMEOUT_MS } from "./src/host-contract";
+import { COMMAND_TIMEOUT_MAX_MS, GITHUB_TIMEOUT_MS } from "./src/host-contract";
 import type { DecisionTask, TrailStep } from "./src/waits";
 
 export { rpcContract };
@@ -44,10 +47,30 @@ const projectCommandsSchema = z.array(
       project: z.string().regex(/^proj_[a-z0-9]+$/, "project must be a BB project id (proj_...)"),
       metrics: z.string().max(4000).optional(),
       verification: z.string().max(4000).optional(),
+      engineering: z.string().max(4000).optional(),
     })
     .strict(),
 );
 type ProjectCommands = z.infer<typeof projectCommandsSchema>;
+/** The commands whose output a page renders: the dashboard's and Engineering's. */
+type ReportKind = Exclude<CommandKind, "verification">;
+
+/**
+ * Each report command's output, checked against its contract. The metrics
+ * document is kept as printed; the factory score report is kept as its
+ * parser left it, with credentials cut out and long text bounded, since its
+ * evidence quotes review findings and test names.
+ */
+const REPORTS: Record<ReportKind, (stdout: string) => { ok: true; output: string } | { ok: false; error: string }> = {
+  metrics: (stdout) => {
+    const parsed = parseMetrics(stdout);
+    return parsed.ok ? { ok: true, output: stdout } : parsed;
+  },
+  engineering: (stdout) => {
+    const parsed = parseEngineering(stdout);
+    return parsed.ok ? { ok: true, output: JSON.stringify(parsed.report) } : parsed;
+  },
+};
 
 const EVENT_PAGE = 100;
 /** At most this many archived-thread pages per pass, so a huge archive cannot stretch a pass. */
@@ -56,6 +79,8 @@ const ARCHIVED_PAGES = 5;
 const HOT_MS = 3 * 24 * 60 * 60_000;
 const LABEL_TTL_MS = 10 * 60_000;
 const COMMAND_TIMEOUT_MS = 5 * 60_000;
+/** factory:score runs metrics:factory and verify:failures before it scores, so it gets the longest run the host allows. */
+const COMMAND_TIMEOUTS: Record<CommandKind, number> = { metrics: COMMAND_TIMEOUT_MS, verification: COMMAND_TIMEOUT_MS, engineering: COMMAND_TIMEOUT_MAX_MS };
 const DAY_MS = 24 * 60 * 60_000;
 const RASTER = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Pages refetch on the change signal at most this often. */
@@ -296,7 +321,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       type: "string",
       label: "Project commands",
       description:
-        'A JSON list, one entry per BB project: {"project": "proj_…", "metrics": "<command>", "verification": "<command>"}. Each command runs in the project checkout on every machine that holds one. "metrics" prints the dashboard\'s metrics document (contract version 1) and runs hourly and on Refresh. "verification" prints one JSON line per verification command and runs every 15 minutes. Both run outside any sandbox with your permissions, so set only commands that read.',
+        `A JSON list, one entry per BB project: {"project": "proj_…", "metrics": "<command>", "verification": "<command>", "engineering": "<command>"}. Each command runs in the project checkout on every machine that holds one. "metrics" prints the dashboard's metrics document (contract version 1) and runs hourly and on Refresh. "verification" prints one JSON line per verification command and runs every 15 minutes. "engineering" prints the Engineering tab's factory score report (contract version 1), such as ${ENGINEERING_COMMAND_EXAMPLE}, and runs hourly at half past and on Refresh. Each is optional. They run outside any sandbox with your permissions, so set only commands that read.`,
       experimental_multiline: true,
       experimental_schema: z.string().refine((value) => {
         try {
@@ -1747,7 +1772,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       for (const { hostId, path } of await projectSources(projectId)) {
         const ranAt = Date.now();
         try {
-          const result = await host.call("run_command", { cwd: path, command, timeoutMs: COMMAND_TIMEOUT_MS }, { hostId, timeoutMs: COMMAND_TIMEOUT_MS + 15_000 });
+          const timeoutMs = COMMAND_TIMEOUTS[kind];
+          const result = await host.call("run_command", { cwd: path, command, timeoutMs }, { hostId, timeoutMs: timeoutMs + 15_000 });
           const failure = result.timedOut
             ? "The command timed out."
             : result.truncated
@@ -1760,9 +1786,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
             if (failure === null) store.putVerificationRows(projectId, parseVerificationRows(result.stdout).rows);
             store.putCommandResult({ projectId, kind, hostId, ranAt, ok: failure === null, durationMs: result.durationMs, error: failure, output: null });
           } else {
-            const parsed = failure === null ? parseMetrics(result.stdout) : null;
-            const error = failure ?? (parsed !== null && !parsed.ok ? parsed.error : null);
-            store.putCommandResult({ projectId, kind, hostId, ranAt, ok: error === null, durationMs: result.durationMs, error, output: error === null ? result.stdout : null });
+            const report = failure === null ? REPORTS[kind](result.stdout) : null;
+            const error = failure ?? (report !== null && !report.ok ? report.error : null);
+            const output = report !== null && report.ok ? report.output : null;
+            store.putCommandResult({ projectId, kind, hostId, ranAt, ok: error === null, durationMs: result.durationMs, error, output });
           }
         } catch (error) {
           if (disposed) return;
@@ -1779,22 +1806,25 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   }
   bb.background.schedule("verification-rows", "*/15 * * * *", () => runAll("verification"));
   bb.background.schedule("metrics", "0 * * * *", () => runAll("metrics"));
+  // Half past, so factory:score's own metrics run never lands on the dashboard's.
+  bb.background.schedule("engineering", "30 * * * *", () => runAll("engineering"));
   bb.background.schedule("prune", "30 4 * * *", async () => {
     store.prune(Date.now() - ((await settings.get()).windowDays + 1) * DAY_MS);
     requestPass();
   });
 
-  async function dashboard(requested: string | null): Promise<DashboardView> {
+  /** A report command's view for its page: the dashboard's metrics, or Engineering's factory score. */
+  async function commandView(kind: ReportKind, requested: string | null): Promise<CommandView> {
     const commands = await projectCommands();
     const projects = (await bb.sdk.projects.list()).map((project) => ({
       id: project.id,
       name: project.name,
-      configured: commands.some((entry) => entry.project === project.id && (entry.metrics ?? "").trim() !== ""),
+      configured: commands.some((entry) => entry.project === project.id && (entry[kind] ?? "").trim() !== ""),
     }));
     const projectId = requested ?? projects.find((project) => project.configured)?.id ?? projects[0]?.id ?? null;
     if (projectId === null) return { projects, projectId: null, command: null, hosts: [], refreshing: false };
-    const command = commands.find((entry) => entry.project === projectId)?.metrics?.trim() || null;
-    const results = new Map(store.commandResults(projectId, "metrics").map((result) => [result.hostId, result]));
+    const command = commands.find((entry) => entry.project === projectId)?.[kind]?.trim() || null;
+    const results = new Map(store.commandResults(projectId, kind).map((result) => [result.hostId, result]));
     const sources = await projectSources(projectId).catch(() => []);
     const hosts: CommandState[] = sources.map(({ hostId }) => {
       const result = results.get(hostId);
@@ -1808,7 +1838,14 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         output: result?.output ?? null,
       };
     });
-    return { projects, projectId, command, hosts, refreshing: running.has(`${projectId}:metrics`) };
+    return { projects, projectId, command, hosts, refreshing: running.has(`${projectId}:${kind}`) };
+  }
+  /** Starts a report command and returns at once; the page refetches when it lands. */
+  function refreshCommand(kind: ReportKind, projectId: string): Promise<CommandView> {
+    runCommand(projectId, kind).catch((error: unknown) => {
+      if (!disposed) bb.log.warn(`${kind} command for ${projectId} failed: ${String(error)}`);
+    });
+    return commandView(kind, projectId);
   }
 
   // ---------- RPC: every handler reads what the service stored and returns ----------
@@ -1890,15 +1927,11 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     // One pull request from the same join and the stored detail; no GitHub call.
     contributor_pr: ({ personId, repo, number }) =>
       timed("contributor_pr", "", async () => buildContributorPr({ now: Date.now(), contributors: await contributorsNow(), details: facts.prDetails, personId, repo, number })),
-    dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => dashboard(projectId)),
-    // Starts the metrics command and returns at once; the page refetches when it lands.
-    dashboard_refresh: ({ projectId }) =>
-      timed("dashboard_refresh", "", () => {
-        runCommand(projectId, "metrics").catch((error: unknown) => {
-          if (!disposed) bb.log.warn(`metrics command for ${projectId} failed: ${String(error)}`);
-        });
-        return dashboard(projectId);
-      }),
+    dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => commandView("metrics", projectId)),
+    dashboard_refresh: ({ projectId }) => timed("dashboard_refresh", "", () => refreshCommand("metrics", projectId)),
+    // The factory score report as factory:score scored it; nothing here computes a score.
+    engineering_get: ({ projectId }) => timed("engineering_get", "", () => commandView("engineering", projectId)),
+    engineering_refresh: ({ projectId }) => timed("engineering_refresh", "", () => refreshCommand("engineering", projectId)),
   });
 }
 

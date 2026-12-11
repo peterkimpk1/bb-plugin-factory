@@ -58,7 +58,7 @@ export const STORE_MIGRATIONS = [
   `UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
 ];
 
-export type CommandKind = "metrics" | "verification";
+export type CommandKind = "metrics" | "verification" | "engineering";
 export type CommandResult = {
   projectId: string;
   kind: CommandKind;
@@ -67,7 +67,11 @@ export type CommandResult = {
   ok: boolean;
   durationMs: number;
   error: string | null;
-  /** The metrics JSON for `metrics`; null for `verification`, whose rows are stored. */
+  /**
+   * The metrics JSON for `metrics`; the factory score report for
+   * `engineering`, as its parser left it (redacted and bounded); null for
+   * `verification`, whose rows are stored.
+   */
   output: string | null;
 };
 

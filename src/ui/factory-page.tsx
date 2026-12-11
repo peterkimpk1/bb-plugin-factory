@@ -1,9 +1,10 @@
-// The panel's frame: Runs, Contributors and Dashboard tabs over the page the sub-path names.
+// The panel's frame: Runs, Contributors, Dashboard and Engineering tabs over the page the sub-path names.
 // BB and the demo both render this, each with its own FactoryHost.
 import { cn } from "@/lib/utils";
 import { ContributorPrPage } from "./contributor-pr-page";
 import { ContributorsPage, PersonPage } from "./contributors-page";
 import { DashboardPage } from "./dashboard-page";
+import { EngineeringPage } from "./engineering-page";
 import { parseRoute, runsRoute, useHost, type Route } from "./host";
 import { RunPage } from "./run-page";
 import { RunsPage } from "./runs-page";
@@ -11,11 +12,15 @@ import { RunsPage } from "./runs-page";
 export function FactoryPage({ subPath }: { subPath: string }) {
   const host = useHost();
   const route = parseRoute(subPath);
-  const section = route.page === "dashboard" ? "dashboard" : route.page === "contributors" || route.page === "contributor-pr" ? "contributors" : "runs";
+  const section =
+    route.page === "dashboard" || route.page === "engineering" ? route.page : route.page === "contributors" || route.page === "contributor-pr" ? "contributors" : "runs";
+  // Dashboard and Engineering keep the project picked on either.
+  const projectId = route.page === "dashboard" || route.page === "engineering" ? route.projectId : null;
   const links: { value: typeof section; label: string; to: Route }[] = [
     { value: "runs", label: "Runs", to: route.page === "runs" ? route : runsRoute() },
     { value: "contributors", label: "Contributors", to: { page: "contributors", personId: null } },
-    { value: "dashboard", label: "Dashboard", to: { page: "dashboard", projectId: route.page === "dashboard" ? route.projectId : null } },
+    { value: "dashboard", label: "Dashboard", to: { page: "dashboard", projectId } },
+    { value: "engineering", label: "Engineering", to: { page: "engineering", projectId } },
   ];
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
@@ -46,6 +51,8 @@ export function FactoryPage({ subPath }: { subPath: string }) {
           <div className="mx-auto w-full max-w-6xl px-4 py-4">
             {route.page === "dashboard" ? (
               <DashboardPage projectId={route.projectId} />
+            ) : route.page === "engineering" ? (
+              <EngineeringPage projectId={route.projectId} />
             ) : route.page === "contributor-pr" ? (
               <ContributorPrPage key={`${route.personId}/${route.repo}/${route.number}`} personId={route.personId} repo={route.repo} number={route.number} />
             ) : route.page === "contributors" ? (

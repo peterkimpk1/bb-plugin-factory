@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { FactoryPage } from "../src/ui/factory-page";
 import { HostProvider, routePath, type FactoryHost } from "../src/ui/host";
 import type { SendMessage } from "../src/ui/composer";
-import { demoContributorPr, demoContributors, demoDashboard, demoRunDetail, demoRunsList, markRefreshed } from "./world";
+import { demoContributorPr, demoContributors, demoDashboard, demoEngineering, demoRunDetail, demoRunsList, markRefreshed, markScored } from "./world";
 
 const listeners = new Set<() => void>();
 const emitChanged = () => listeners.forEach((listener) => listener());
@@ -38,6 +38,7 @@ function Demo() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const refreshing = useRef(false);
+  const scoring = useRef(false);
 
   const useChanged = useCallback((handler: () => void) => {
     const ref = useRef(handler);
@@ -67,6 +68,16 @@ function Demo() {
           emitChanged();
         }, 1400);
         return wait(demoDashboard(projectId, true));
+      },
+      engineeringGet: (projectId) => wait(demoEngineering(projectId, scoring.current)),
+      engineeringRefresh: (projectId) => {
+        scoring.current = true;
+        setTimeout(() => {
+          markScored();
+          scoring.current = false;
+          emitChanged();
+        }, 1400);
+        return wait(demoEngineering(projectId, true));
       },
       useChanged,
       sendMessage: fakeSend,

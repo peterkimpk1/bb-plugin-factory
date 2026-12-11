@@ -1,7 +1,8 @@
 // The contract between the server and the host worker. The worker runs two
-// things: a project's configured read-only command (metrics or verification
-// rows) in that project's checkout on the machine that holds it, and the
-// Contributors view's two fixed GitHub reads through `gh` (src/github.ts).
+// things: a project's configured read-only command (metrics, verification
+// rows or the factory score) in that project's checkout on the machine that
+// holds it, and the Contributors view's two fixed GitHub reads through `gh`
+// (src/github.ts).
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { REPO_PATTERN } from "./github";

@@ -1,8 +1,8 @@
-// Host worker: runs a project's configured metrics or verification command in
-// the project checkout and returns its output, and runs the Contributors
-// view's two fixed GitHub reads (`gh api graphql`, a query, never a mutation)
-// with arguments built from a validated repository and day or pull request
-// number, never a shell. It runs nothing else.
+// Host worker: runs a project's configured metrics, verification or
+// engineering command in the project checkout and returns its output, and
+// runs the Contributors view's two fixed GitHub reads (`gh api graphql`, a
+// query, never a mutation) with arguments built from a validated repository
+// and day or pull request number, never a shell. It runs nothing else.
 import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";

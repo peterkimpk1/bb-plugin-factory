@@ -13,6 +13,8 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 const { createFactoryPlugin, createPacer, DEFAULT_TUNING } = await import("../server.ts");
 const { PAGE_MAX_BLOCKS, PAGE_SPAN_MS } = await import("../src/view.ts");
 const { mergeSpans } = await import("../src/timeline.ts");
+const { parseEngineering } = await import("../src/engineering.ts");
+const { COMMAND_TIMEOUT_MAX_MS } = await import("../src/host-contract.ts");
 const FAST = { requestGapMs: 0, minPassGapMs: 60_000, passIntervalMs: 60_000 };
 
 const HOUR = 60 * 60_000;
@@ -20,6 +22,7 @@ const MIN = 60_000;
 const now = Date.now();
 const at = (msAgo) => new Date(now - msAgo).toISOString();
 const METRICS = readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8");
+const ENGINEERING = readFileSync(new URL("../src/fixtures/engineering-v1.json", import.meta.url), "utf8");
 
 /** The only SDK paths a read-only plugin may call. */
 const SDK_READS = new Set(["threads.list", "threads.get", "threads.interactions.list", "threads.events.list", "projects.list", "projects.get", "hosts.list", "plugins.list", "plugins.callRpc"]);
@@ -174,11 +177,9 @@ function pluginRpc({ pluginId, method, input }) {
   }
 }
 
-async function start(
-  settings = {},
-  tuning = {},
-  world = { threads: THREADS, events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)) },
-) {
+const DEFAULT_WORLD = { threads: THREADS, events: (threadId, afterSeq, limit, input) => (input.beforeSeq !== undefined ? itemsBefore(threadId, input.beforeSeq, limit) : eventsAfter(threadId, afterSeq, limit)) };
+
+async function start(settings = {}, tuning = {}, world = DEFAULT_WORLD) {
   const hostCalls = [];
   const githubCalls = [];
   const fake = createFakePluginHost({
@@ -197,9 +198,9 @@ async function start(
       },
       projects: {
         list: async () => [{ id: "proj_npi", name: "npi-manager" }],
-        get: async () => ({ id: "proj_npi", name: "npi-manager", sources: [{ hostId: "host_mbp", path: "/work/npi-manager" }] }),
+        get: async () => ({ id: "proj_npi", name: "npi-manager", sources: world.projectSources ?? [{ hostId: "host_mbp", path: "/work/npi-manager" }] }),
       },
-      hosts: { list: async () => [{ id: "host_mbp", name: "MacBook Pro" }] },
+      hosts: { list: async () => world.hosts ?? [{ id: "host_mbp", name: "MacBook Pro" }] },
       plugins: {
         callRpc: async (input) => (world.pluginRpc ?? pluginRpc)(input),
         ...(world.plugins === undefined ? {} : { list: async () => ({ plugins: world.plugins }) }),
@@ -215,7 +216,7 @@ async function start(
         return world.githubDetail?.(call) ?? { code: 1, stdout: "", stderr: "gh: not logged in to any hosts", durationMs: 40, timedOut: false };
       }
       hostCalls.push(call);
-      return { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
+      return world.hostResult?.(call) ?? { code: 0, stdout: world.hostStdout ?? METRICS, stderr: "", durationMs: 1200, truncated: false, timedOut: false };
     },
   });
   await createFactoryPlugin({ ...FAST, ...tuning })(fake.bb);
@@ -423,6 +424,155 @@ test("project commands must name BB projects", async () => {
   await assert.rejects(harness.setSettings({ projectCommands: '[{"project": "npi", "metrics": "true"}]' }));
   await assert.rejects(harness.setSettings({ projectCommands: '[{"project": "proj_npi", "deploy": "./ship"}]' }));
   await harness.setSettings({ projectCommands: '[{"project": "proj_npi", "verification": "node scripts/verification.mjs"}]' });
+  await harness.dispose();
+});
+
+// ---------- the Engineering tab (FV-11, NM-3448) ----------
+
+const SCORE = "npm run --silent factory:score -- --json";
+const METRICS_CMD = "node scripts/metrics.mjs --since 7d --json";
+const ran = (stdout, overrides = {}) => ({ code: 0, stdout, stderr: "", durationMs: 4200, truncated: false, timedOut: false, ...overrides });
+/** The score for the engineering command, the metrics document for anything else. */
+const byCommand = (score = () => ran(ENGINEERING)) => (call) => (call.input.command === SCORE ? score(call) : ran(METRICS));
+
+async function settled(harness, method, projectId = "proj_npi") {
+  return eventually(async () => {
+    const view = await harness.callRpc(method, { projectId });
+    return view.refreshing ? null : view;
+  });
+}
+
+test("Engineering runs only the configured engineering command, in the background, and keeps its report", async () => {
+  const empty = await start();
+  const before = await empty.harness.callRpc("engineering_get", { projectId: null });
+  assert.equal(before.projectId, "proj_npi");
+  assert.equal(before.command, null);
+  assert.deepEqual(before.projects, [{ id: "proj_npi", name: "npi-manager", configured: false }]);
+  await empty.harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  await empty.harness.runSchedule("engineering");
+  assert.equal(empty.hostCalls.length, 0, "no engineering command is set, so nothing runs");
+  await empty.harness.dispose();
+
+  const { harness, hostCalls } = await start(
+    { projectCommands: JSON.stringify([{ project: "proj_npi", metrics: METRICS_CMD, engineering: SCORE }]) },
+    {},
+    { ...DEFAULT_WORLD, hostResult: byCommand() },
+  );
+  const started = await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  assert.equal(started.command, SCORE);
+  assert.equal(started.refreshing, true, "Refresh returns at once; the command runs on in the background");
+  const view = await settled(harness, "engineering_get");
+  assert.deepEqual(view.projects, [{ id: "proj_npi", name: "npi-manager", configured: true }]);
+  assert.equal(hostCalls.length, 1, "only the engineering command ran");
+  assert.equal(hostCalls[0].method, "run_command");
+  assert.equal(hostCalls[0].hostId, "host_mbp");
+  assert.equal(hostCalls[0].input.cwd, "/work/npi-manager");
+  assert.equal(hostCalls[0].input.command, SCORE);
+  assert.equal(hostCalls[0].input.timeoutMs, COMMAND_TIMEOUT_MAX_MS, "factory:score runs two producers, so it gets the longest timeout the host allows");
+  assert.equal(view.hosts.length, 1);
+  assert.equal(view.hosts[0].ok, true);
+  assert.equal(view.hosts[0].error, null);
+  const parsed = parseEngineering(view.hosts[0].output);
+  assert.equal(parsed.ok, true, parsed.error);
+  assert.deepEqual(parsed.report, JSON.parse(ENGINEERING));
+
+  const dashboard = await harness.callRpc("dashboard_get", { projectId: "proj_npi" });
+  assert.equal(dashboard.command, METRICS_CMD);
+  assert.equal(dashboard.hosts[0].ranAt, null, "the score is not a metrics result");
+
+  await harness.runSchedule("engineering");
+  assert.deepEqual(hostCalls.map((call) => call.input.command), [SCORE, SCORE]);
+  await harness.runSchedule("metrics");
+  assert.deepEqual(hostCalls.map((call) => call.input.command), [SCORE, SCORE, METRICS_CMD], "the hourly metrics run does not run the score");
+  assert.equal(JSON.parse((await harness.callRpc("engineering_get", { projectId: "proj_npi" })).hosts[0].output).firedCount, 2);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("Engineering stores the redacted, bounded report, and a failed run keeps the last good one", async () => {
+  const leaky = JSON.parse(ENGINEERING);
+  leaky.scorers[2].evidence[0].titles.push("Leaked ghp_abcdefghijklmnopqrstuvwxyz0123 in a review");
+  leaky.proposals[0].title = "Rotate token=supersecretvalue123 out of the fixture";
+  let next = () => ran(JSON.stringify(leaky));
+  const { harness, hostCalls } = await start(
+    { projectCommands: JSON.stringify([{ project: "proj_npi", engineering: SCORE }]) },
+    {},
+    { ...DEFAULT_WORLD, hostResult: byCommand(() => next()) },
+  );
+  await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  const good = await settled(harness, "engineering_get");
+  const stored = good.hosts[0].output;
+  assert.equal(good.hosts[0].ok, true);
+  assert.equal(stored.includes("ghp_abcdefghijklmnopqrstuvwxyz0123"), false, "a token in an evidence title is never stored");
+  assert.equal(stored.includes("supersecretvalue123"), false);
+  assert.ok(stored.includes("[redacted]"));
+  assert.equal(parseEngineering(stored).ok, true);
+
+  next = () => ran(`\n> npi-manager@0.1.0 factory:score\n> node scripts/dev/factory-score.mjs --json\n\n${ENGINEERING}`);
+  await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  const banner = await settled(harness, "engineering_get");
+  assert.equal(banner.hosts[0].ok, false);
+  assert.match(banner.hosts[0].error, /--silent/);
+  assert.equal(banner.hosts[0].output, stored, "the last good report stays");
+
+  next = () => ran("", { code: 2, stderr: "Factory score rejected: Rule scripts/dev/factory-rules/x.json rejected: allowedChanges \"skip-test\" weakens a measure\n" });
+  await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  const rejected = await settled(harness, "engineering_get");
+  assert.equal(rejected.hosts[0].ok, false);
+  assert.match(rejected.hosts[0].error, /^The command exited with 2: Factory score rejected: Rule .* weakens a measure$/);
+  assert.equal(rejected.hosts[0].output, stored);
+
+  next = () => ran("", { timedOut: true, code: null });
+  await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  assert.equal((await settled(harness, "engineering_get")).hosts[0].error, "The command timed out.");
+  assert.equal(hostCalls.length, 4);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("Engineering keeps each machine's own report and names every machine", async () => {
+  const world = {
+    ...DEFAULT_WORLD,
+    projectSources: [
+      { hostId: "host_mbp", path: "/Users/me/npi-manager" },
+      { hostId: "host_mini", path: "/work/npi-manager" },
+    ],
+    hosts: [
+      { id: "host_mbp", name: "MacBook Pro" },
+      { id: "host_mini", name: "Mac mini" },
+    ],
+    hostResult: byCommand((call) => (call.hostId === "host_mini" ? ran(ENGINEERING) : ran("", { code: 1, stderr: "npm error Missing script: \"factory:score\"\n" }))),
+  };
+  const { harness, hostCalls, githubCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", engineering: SCORE }]) }, {}, world);
+  await indexOnce(harness);
+  const indexCalls = hostCalls.length;
+  await harness.callRpc("engineering_refresh", { projectId: "proj_npi" });
+  const view = await settled(harness, "engineering_get");
+  const runs = hostCalls.slice(indexCalls).filter((call) => call.input.command === SCORE);
+  assert.deepEqual(runs.map((call) => [call.hostId, call.input.cwd]), [["host_mbp", "/Users/me/npi-manager"], ["host_mini", "/work/npi-manager"]]);
+  const byHost = Object.fromEntries(view.hosts.map((entry) => [entry.hostId, entry]));
+  assert.deepEqual(view.hosts.map((entry) => entry.hostLabel), ["MacBook Pro", "Mac mini"]);
+  assert.equal(byHost.host_mini.ok, true);
+  assert.equal(parseEngineering(byHost.host_mini.output).report.firedCount, 2);
+  assert.equal(byHost.host_mbp.ok, false);
+  assert.equal(byHost.host_mbp.output, null, "a machine that never ran it well has no report, and none is borrowed");
+  assert.match(byHost.host_mbp.error, /^The command exited with 1: npm error Missing script/);
+  assertReadOnly(harness, hostCalls, githubCalls);
+  await harness.dispose();
+});
+
+test("project commands stay valid without engineering, and a project's metrics and engineering commands are told apart", async () => {
+  const { harness } = await start();
+  await harness.setSettings({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: METRICS_CMD, verification: "node scripts/verification.mjs" }]) });
+  assert.equal((await harness.callRpc("dashboard_get", { projectId: null })).projects[0].configured, true);
+  const without = await harness.callRpc("engineering_get", { projectId: null });
+  assert.equal(without.command, null);
+  assert.equal(without.projects[0].configured, false, "a metrics command is not an engineering command");
+  await harness.setSettings({ projectCommands: JSON.stringify([{ project: "proj_npi", engineering: SCORE }]) });
+  assert.equal((await harness.callRpc("engineering_get", { projectId: null })).command, SCORE);
+  assert.equal((await harness.callRpc("dashboard_get", { projectId: null })).command, null);
+  await assert.rejects(harness.setSettings({ projectCommands: JSON.stringify([{ project: "proj_npi", engineering: "x".repeat(4001) }]) }));
+  await assert.rejects(harness.setSettings({ projectCommands: JSON.stringify([{ project: "proj_npi", scorer: SCORE }]) }));
   await harness.dispose();
 });
 
