@@ -33,3 +33,14 @@ test("a contributor's pull request has its own page under the person, and round-
     assert.deepEqual(parseRoute(bad), { page: "contributors", personId: "avery-lane" }, bad);
   }
 });
+
+test("Engineering has its own bookmarkable page, with or without a project, and round-trips", () => {
+  assert.deepEqual(parseRoute("engineering"), { page: "engineering", projectId: null });
+  assert.deepEqual(parseRoute("engineering/proj_x"), { page: "engineering", projectId: "proj_x" });
+  assert.equal(routePath({ page: "engineering", projectId: null }), "engineering");
+  assert.equal(routePath({ page: "engineering", projectId: "proj_x" }), "engineering/proj_x");
+  for (const route of [{ page: "engineering", projectId: null }, { page: "engineering", projectId: "proj_x" }]) {
+    assert.deepEqual(parseRoute(routePath(route)), route);
+  }
+  assert.deepEqual(parseRoute("dashboard"), { page: "dashboard", projectId: null }, "the dashboard keeps its own route");
+});

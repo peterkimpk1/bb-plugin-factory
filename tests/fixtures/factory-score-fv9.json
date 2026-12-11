@@ -1,0 +1,447 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-10T00:00:00.000Z",
+  "window": {
+    "since": "2026-11-26T00:00:00.000Z",
+    "until": "2026-12-10T00:00:00.000Z",
+    "days": 14
+  },
+  "firedCount": 3,
+  "scorers": [
+    {
+      "id": "fixture-debt-ratchets",
+      "name": "Debt ratchets",
+      "signal": "A checked baseline grew in the window or still lists entries whose files are gone",
+      "scope": "codebase",
+      "scorer": "debt-ratchets",
+      "source": "rules/debt-ratchets.json",
+      "window": {
+        "since": "2026-11-26T00:00:00.000Z",
+        "until": "2026-12-10T00:00:00.000Z",
+        "days": 14
+      },
+      "threshold": {
+        "metric": "actionableRatchets",
+        "op": ">=",
+        "value": 1
+      },
+      "allowedChangeClass": "fix",
+      "allowedChanges": [
+        "remove-entries",
+        "fix-code"
+      ],
+      "successMeasure": {
+        "metric": "removableEntries",
+        "direction": "decrease",
+        "targetDelta": 1,
+        "recheckDays": 14
+      },
+      "status": "fired",
+      "currentValue": 1,
+      "metrics": {
+        "actionableRatchets": 1,
+        "netGrowth": 2,
+        "removableEntries": 1,
+        "totalEntries": 3
+      },
+      "trend": {
+        "bucket": "day",
+        "measure": "entries across listed ratchets",
+        "points": [
+          {
+            "day": "2026-11-26",
+            "value": 1
+          },
+          {
+            "day": "2026-11-27",
+            "value": 1
+          },
+          {
+            "day": "2026-11-28",
+            "value": 1
+          },
+          {
+            "day": "2026-11-29",
+            "value": 1
+          },
+          {
+            "day": "2026-11-30",
+            "value": 1
+          },
+          {
+            "day": "2026-12-01",
+            "value": 1
+          },
+          {
+            "day": "2026-12-02",
+            "value": 1
+          },
+          {
+            "day": "2026-12-03",
+            "value": 1
+          },
+          {
+            "day": "2026-12-04",
+            "value": 1
+          },
+          {
+            "day": "2026-12-05",
+            "value": 3
+          },
+          {
+            "day": "2026-12-06",
+            "value": 3
+          },
+          {
+            "day": "2026-12-07",
+            "value": 3
+          },
+          {
+            "day": "2026-12-08",
+            "value": 3
+          },
+          {
+            "day": "2026-12-09",
+            "value": 3
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "kind": "ratchet",
+          "file": "scripts/dev/demo-baseline.json",
+          "check": "demo:check",
+          "entries": 3,
+          "startEntries": 1,
+          "growth": 2,
+          "removable": 1,
+          "removableSamples": [
+            "src/gone.ts"
+          ],
+          "rank": 1
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "fixture-repeat-test-failures",
+      "name": "Verification time lost to repeat failures",
+      "signal": "A test that fails on three or more heads inside the window",
+      "scope": "codebase",
+      "scorer": "repeat-failures",
+      "source": "rules/repeat-test-failures.json",
+      "window": {
+        "since": "2026-11-26T00:00:00.000Z",
+        "until": "2026-12-10T00:00:00.000Z",
+        "days": 14
+      },
+      "threshold": {
+        "metric": "repeatTests",
+        "op": ">=",
+        "value": 1
+      },
+      "allowedChangeClass": "fix",
+      "allowedChanges": [
+        "fix-test",
+        "fix-code"
+      ],
+      "successMeasure": {
+        "metric": "repeatTests",
+        "direction": "decrease",
+        "targetDelta": 1,
+        "recheckDays": 14
+      },
+      "status": "fired",
+      "currentValue": 1,
+      "metrics": {
+        "repeatTests": 1,
+        "repeatHeads": 3,
+        "timeLostMs": 180000
+      },
+      "trend": {
+        "bucket": "day",
+        "measure": "failed commands with a repeat test",
+        "points": [
+          {
+            "day": "2026-11-26",
+            "value": 0
+          },
+          {
+            "day": "2026-11-27",
+            "value": 0
+          },
+          {
+            "day": "2026-11-28",
+            "value": 0
+          },
+          {
+            "day": "2026-11-29",
+            "value": 0
+          },
+          {
+            "day": "2026-11-30",
+            "value": 0
+          },
+          {
+            "day": "2026-12-01",
+            "value": 1
+          },
+          {
+            "day": "2026-12-02",
+            "value": 0
+          },
+          {
+            "day": "2026-12-03",
+            "value": 1
+          },
+          {
+            "day": "2026-12-04",
+            "value": 0
+          },
+          {
+            "day": "2026-12-05",
+            "value": 1
+          },
+          {
+            "day": "2026-12-06",
+            "value": 0
+          },
+          {
+            "day": "2026-12-07",
+            "value": 0
+          },
+          {
+            "day": "2026-12-08",
+            "value": 0
+          },
+          {
+            "day": "2026-12-09",
+            "value": 0
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "kind": "test",
+          "file": "__tests__/inventory/flaky-count.test.ts",
+          "name": "flaky count > settles after refresh",
+          "heads": 3,
+          "failures": 3,
+          "timeLostMs": 180000,
+          "lastFailedAt": "2026-12-05T10:00:00.000Z"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "fixture-review-churn",
+      "name": "Review churn",
+      "signal": "A finding class that recurs across pull requests, or a pull request at its third review read",
+      "scope": "codebase",
+      "scorer": "review-churn",
+      "source": "rules/review-churn.json",
+      "window": {
+        "since": "2026-11-26T00:00:00.000Z",
+        "until": "2026-12-10T00:00:00.000Z",
+        "days": 14
+      },
+      "threshold": {
+        "metric": "churnSignals",
+        "op": ">=",
+        "value": 1
+      },
+      "allowedChangeClass": "rule_change",
+      "allowedChanges": [
+        "skill",
+        "routing"
+      ],
+      "successMeasure": {
+        "metric": "churnSignals",
+        "direction": "decrease",
+        "targetDelta": 1,
+        "recheckDays": 14
+      },
+      "status": "fired",
+      "currentValue": 2,
+      "metrics": {
+        "churnSignals": 2,
+        "recurringClasses": 1,
+        "thirdReadPullRequests": 1
+      },
+      "trend": {
+        "bucket": "day",
+        "measure": "findings in recurring classes and reads on capped pull requests",
+        "points": [
+          {
+            "day": "2026-11-26",
+            "value": 0
+          },
+          {
+            "day": "2026-11-27",
+            "value": 0
+          },
+          {
+            "day": "2026-11-28",
+            "value": 0
+          },
+          {
+            "day": "2026-11-29",
+            "value": 0
+          },
+          {
+            "day": "2026-11-30",
+            "value": 0
+          },
+          {
+            "day": "2026-12-01",
+            "value": 2
+          },
+          {
+            "day": "2026-12-02",
+            "value": 2
+          },
+          {
+            "day": "2026-12-03",
+            "value": 2
+          },
+          {
+            "day": "2026-12-04",
+            "value": 0
+          },
+          {
+            "day": "2026-12-05",
+            "value": 0
+          },
+          {
+            "day": "2026-12-06",
+            "value": 0
+          },
+          {
+            "day": "2026-12-07",
+            "value": 0
+          },
+          {
+            "day": "2026-12-08",
+            "value": 0
+          },
+          {
+            "day": "2026-12-09",
+            "value": 0
+          }
+        ]
+      },
+      "evidence": [
+        {
+          "kind": "finding-class",
+          "class": "concurrency",
+          "pullRequests": 3,
+          "branches": [
+            "feat/nm-1-lock",
+            "feat/nm-2-refresh",
+            "feat/nm-3-queue"
+          ],
+          "findings": 3
+        },
+        {
+          "kind": "pull-request",
+          "branch": "feat/nm-1-lock",
+          "reads": 3,
+          "readCap": 3
+        }
+      ],
+      "notes": [
+        "1 detached ledger(s) name no pull request and were skipped."
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "id": "P-1",
+      "ruleId": "fixture-repeat-test-failures",
+      "title": "Fix the flaky inventory count test",
+      "task": "NM-9001",
+      "pullRequest": 101,
+      "metric": "repeatTests",
+      "before": 1,
+      "after": 1,
+      "targetDelta": 1,
+      "shippedAt": "2026-11-30T00:00:00.000Z",
+      "recheckBy": "2026-12-14T00:00:00.000Z",
+      "status": "pending_recheck",
+      "evidence": {
+        "ruleStatus": "fired",
+        "delta": 0,
+        "reason": "score moved by 0 of 1 so far"
+      }
+    },
+    {
+      "id": "P-2",
+      "ruleId": "fixture-review-churn",
+      "title": "Teach the implementer brief about lock races",
+      "task": "NM-9002",
+      "pullRequest": 102,
+      "metric": "churnSignals",
+      "before": 2,
+      "after": 2,
+      "targetDelta": 1,
+      "shippedAt": "2026-11-20T00:00:00.000Z",
+      "recheckBy": "2026-11-27T00:00:00.000Z",
+      "status": "failed_recheck",
+      "evidence": {
+        "ruleStatus": "fired",
+        "delta": 0,
+        "reason": "score moved by 0, short of 1, by the recheck date"
+      }
+    },
+    {
+      "id": "P-3",
+      "ruleId": "fixture-review-churn",
+      "title": "Add a lock race checklist to review",
+      "task": "NM-9003",
+      "pullRequest": 103,
+      "metric": "churnSignals",
+      "before": 2,
+      "after": 2,
+      "targetDelta": 1,
+      "shippedAt": "2026-12-08T00:00:00.000Z",
+      "recheckBy": "2026-12-22T00:00:00.000Z",
+      "status": "pending_recheck",
+      "evidence": {
+        "ruleStatus": "fired",
+        "delta": 0,
+        "reason": "score moved by 0 of 1 so far"
+      }
+    },
+    {
+      "id": "P-4",
+      "ruleId": "fixture-debt-ratchets",
+      "title": "Remove stale demo baseline rows",
+      "task": "NM-9004",
+      "pullRequest": null,
+      "metric": "removableEntries",
+      "before": null,
+      "after": 1,
+      "targetDelta": 1,
+      "shippedAt": null,
+      "recheckBy": null,
+      "status": "open",
+      "evidence": {
+        "ruleStatus": "fired",
+        "delta": null,
+        "reason": "not shipped"
+      }
+    }
+  ],
+  "coverage": {
+    "rules": 3,
+    "inputs": {
+      "verifyFailures": "complete",
+      "factoryMetrics": "complete",
+      "findingLedgers": "complete",
+      "reviewReads": "complete",
+      "git": "complete",
+      "proposals": "complete"
+    },
+    "notes": []
+  }
+}
