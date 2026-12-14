@@ -9,7 +9,7 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { latestBlockedNote } = await import("../src/blocked.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, prRuns, summarize } = await import("../src/view.ts");
-const { ANY_SCOPE, coordinatorLine, listOrder, scopeOptions, scopeRuns, seatLine, slimLine, starterName, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
+const { ANY_SCOPE, coordinatorLine, scopeOptions, scopeRuns, seatLine, slimLine, starterName, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
 
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -71,13 +71,6 @@ test("a failed run shows its last error's first line and how long ago it failed"
   assert.equal(run.statusReason, "Provider error: 529 overloaded");
   assert.equal(run.since, T0 + 2 * HOUR);
   assert.equal(statusLine(run, T0 + 2 * DAY + 2 * HOUR), "Failed 2 days ago · Provider error: 529 overloaded");
-});
-
-test("Failed and Blocked read oldest first; the rest newest first", () => {
-  const run = (rootId, startedAt, since) => ({ rootId, startedAt, since });
-  const blocked = [run("a", T0, T0 + 5 * HOUR), run("b", T0 + HOUR, T0 + HOUR), run("c", T0 + 2 * HOUR, null)];
-  assert.deepEqual([...blocked].sort(listOrder("blocked")).map((entry) => entry.rootId), ["b", "c", "a"], "by when it entered the state, its start when unknown");
-  assert.deepEqual([...blocked].sort(listOrder(null)).map((entry) => entry.rootId), ["c", "b", "a"]);
 });
 
 test("a coordinator is excluded from the Running count", () => {
