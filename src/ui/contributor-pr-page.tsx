@@ -85,7 +85,7 @@ export function ContributorPrPage({ personId, repo, number }: { personId: string
           <h1 className="text-lg font-medium [overflow-wrap:anywhere]">{pr.title}</h1>
           <p className="text-xs text-muted-foreground">{line}</p>
           {pr.run === null ? (
-            <p className="mt-1 text-xs text-muted-foreground">No run on this BB made this pull request. Everything below is what GitHub showed Factory's background read.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Made outside this BB. Everything below comes from GitHub.</p>
           ) : (
             <button type="button" onClick={() => host.go({ page: "run", rootId: pr.run!.rootId, threadId: null })} className="mt-1 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
               Run on this BB: {pr.run.title}
@@ -229,7 +229,7 @@ function ReceiptFacts({ receipt, now, onOpen }: { receipt: PrReceipt; now: numbe
   );
 }
 
-const CONTRIBUTOR_FOOT = "Made on the contributor's own machine. It shows what they ran. It is not your qualification.";
+const CONTRIBUTOR_FOOT = "What the contributor ran on their own machine. Not your qualification.";
 
 function ContributorCard({ detail, author, now, onOpen }: { detail: PrDetail; author: string; now: number; onOpen: (url: string) => void }) {
   const { state, receipt } = contributorReceipt(detail);
@@ -258,7 +258,7 @@ function ContributorCard({ detail, author, now, onOpen }: { detail: PrDetail; au
   );
 }
 
-const OWNER_FOOT = "Your merge queue re-verifies the exact head from GitHub. It reuses nothing from the contributor's receipt.";
+const OWNER_FOOT = "Your merge queue re-verifies this head and reuses nothing from the receipt.";
 
 function OwnerCard({ detail, now, onOpen }: { detail: PrDetail; now: number; onOpen: (url: string) => void }) {
   const { state, receipt } = ownerQualification(detail);

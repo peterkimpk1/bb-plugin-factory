@@ -60,8 +60,8 @@ function SourcesFooter({ view, now, count }: { view: ContributorsView; now: numb
         {view.owner.from === "setting"
           ? `Leaving out your work: ${view.owner.logins.map((login) => `@${login}`).join(", ")}`
           : view.owner.from === "gh"
-            ? `Leaving out @${view.owner.logins[0]}, the account gh is signed in as. Set Your GitHub logins in the plugin settings if that is not you`
-            : "Your GitHub login is unknown: set Your GitHub logins in the plugin settings"}
+            ? `Leaving out @${view.owner.logins[0]}, the gh account. Not you? Set Your GitHub logins in settings`
+            : "Set Your GitHub logins in settings to leave out your own work"}
       </span>
     </div>
   );
@@ -74,8 +74,7 @@ function PersonBadges({ person, view }: { person: Contributor; view: Contributor
       {person.githubLogin === null ? (
         <NoticeBadge icon="Unlink" label="Not linked to GitHub" warn>
           <p className="text-sm font-medium text-foreground">Discord only</p>
-          <p>Discord user id {person.discord?.authorId} has no GitHub login on their People record in the Discord plugin.</p>
-          <p>Factory never matches a person by name. Add their GitHub login on the Discord plugin's People page and this row joins their GitHub work.</p>
+          <p>Add their GitHub login on the Discord plugin's People page to show their GitHub work here.</p>
         </NoticeBadge>
       ) : null}
       {person.githubLogin !== null && person.discord === null && discordReadable(view.discord) ? (
@@ -162,7 +161,7 @@ export function PersonPage({ personId }: { personId: string }) {
     );
   const githubEmpty = (what: string): ReactNode =>
     person.githubLogin === null ? (
-      <SectionEmpty icon="Unlink" title="Not linked to GitHub">Add their GitHub login on the Discord plugin's People page. Factory never guesses one from a name.</SectionEmpty>
+      <SectionEmpty icon="Unlink" title="Not linked to GitHub">Add their GitHub login on the Discord plugin's People page.</SectionEmpty>
     ) : !githubOk ? (
       <SectionEmpty icon="CloudOff" title="GitHub unavailable">{data.github.reason ?? "gh did not answer"}. This is not the same as having none.</SectionEmpty>
     ) : (
@@ -399,7 +398,7 @@ function PrRow({ pr, now, onOpen, onRun, onDetail }: { pr: GithubPr; now: number
         pr.summary === "missing" && pr.state === "open" ? (
           <NoticeBadge icon="TriangleAlert" label="Summary missing" warn>
             <p className="text-sm font-medium text-foreground">No run summary for #{pr.number}</p>
-            <p>No run on this BB made this pull request, and its author's BB publishes no run summary yet, so Factory cannot show how it was built or reviewed.</p>
+            <p>Made outside this BB, so there is no record of how it was built or reviewed.</p>
           </NoticeBadge>
         ) : null
       }

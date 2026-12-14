@@ -148,7 +148,7 @@ export function LastDayView({ picks, now, searching, titleOf, onOpen }: ViewProp
 
 /** BB Tasks cannot list tasks changed since a time, so only the tasks the service reads are covered. */
 const STATUS_SCOPE =
-  "Task status changes cover only the tasks Factory reads: open decisions and approvals, blocked and in-progress tasks, and tasks named by threads active in the last 3 days.";
+  "Status changes cover decisions, approvals, blocked and in-progress tasks, and tasks on threads active in the last 3 days.";
 
 /** Stalled's note on wake gates: how old the automations list is, or that it was not read. */
 function gatesNote(checkIns: CheckIns, now: number): string | null {
