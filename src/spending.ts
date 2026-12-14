@@ -394,10 +394,14 @@ export function spendingFromInput(input: SpendingCommandInput): Spending {
   if (!(since < until)) throw new Error("window.since must come before window.until.");
   const merged = input.mergedPrs;
   const sources = inputSources(input);
+  // The notes count only threads with spend in the window: a thread carried for a fork's starting total is not priced.
+  const spent = new Set(sources.records.flatMap((record) => (record.at >= since && record.at < until ? [record.threadId] : [])));
+  const transcriptThreads = sources.transcriptThreads.filter((id) => spent.has(id)).length;
+  const ledgerThreads = sources.ledgerThreads.filter((id) => spent.has(id)).length;
   const notes = [...(input.notes ?? [])];
-  if (sources.transcriptThreads.length > 0) notes.push(`${plural(sources.transcriptThreads.length, "thread")} priced per call from Claude Code transcripts, as Burn prices them.`);
-  if (sources.ledgerThreads.length > 0) notes.push(`${plural(sources.ledgerThreads.length, "thread")} priced from BB's token totals. ${LEDGER_NOTE}`);
-  const unseeded = sources.unseededForks.length;
+  if (transcriptThreads > 0) notes.push(`${plural(transcriptThreads, "thread")} priced per call from Claude Code transcripts, as Burn prices them.`);
+  if (ledgerThreads > 0) notes.push(`${plural(ledgerThreads, "thread")} priced from BB's token totals. ${LEDGER_NOTE}`);
+  const unseeded = sources.unseededForks.filter((id) => spent.has(id)).length;
   if (unseeded === 1) notes.push("1 forked thread priced from BB's token totals has no total from its source before the fork, so its first total may count the source's tokens again.");
   if (unseeded > 1) notes.push(`${unseeded} forked threads priced from BB's token totals have no total from their sources before the fork, so their first totals may count their sources' tokens again.`);
   return spendingReport({

@@ -802,9 +802,9 @@ test("a thread with no activity in the range is never read: its transcript is no
       const after = { since: "2026-12-02T13:00:00.000Z", until: "2026-12-02T13:30:00.000Z" };
       const input = await storeSpendingInput(ledger, { ...after, projectId: "proj_npi", mergedPrs: null, claudeProjects: projects });
       assert.ok(!("thr_burncccc03" in input.transcripts), "a thread that ended before the range is not priced from its transcript");
-      assert.ok(!input.threads.some((entry) => entry.id === "thr_burncccc03"), "nor carried into the input");
+      assert.ok(!("thr_burncccc03" in input.events), "nor priced from BB's totals");
       assert.ok("thr_burnaaaa01" in input.transcripts, "a thread active across the range is read");
-      assert.ok(!input.threads.some((entry) => entry.id === "thr_burnfrk05"), "a thread created after the range is not read either");
+      assert.ok(!("thr_burnfrk05" in input.transcripts) && !("thr_burnfrk05" in input.events), "a thread created after the range is not read either");
       const during = { since: "2026-12-02T12:00:00.000Z", until: "2026-12-02T13:00:00.000Z" };
       await assert.rejects(storeSpendingInput(ledger, { ...during, projectId: "proj_npi", mergedPrs: null, claudeProjects: projects }), /EACCES/, "inside its range the same transcript is read");
     } finally {
@@ -813,4 +813,43 @@ test("a thread with no activity in the range is never read: its transcript is no
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** A store ledger of Codex threads: facts plus slim events, as readLedger returns them. */
+function codexLedger(entries) {
+  return {
+    threads: entries.map(({ events: _events, ...facts }) => ({ parentId: null, projectId: "proj_npi", providerId: "codex", sourceThreadId: null, taskKey: null, sessionIds: [], ...facts })),
+    events: Object.fromEntries(entries.map((entry) => [entry.id, entry.events.map((event) => slimEvent(event, { hasParent: entry.parentId != null })).filter(Boolean)])),
+  };
+}
+const LAST_DAY = { since: "2026-12-14T00:00:00.000Z", until: "2026-12-15T00:00:00.000Z" };
+
+test("a Codex fork active in the range starts from its source's total, even when the source was last active days before", async () => {
+  const sourceTotal = codexTotal(9_999_000, 0, 1_000);
+  const forkCall = codexTotal(900, 0, 100);
+  const ledger = codexLedger([
+    { id: "thr_cxold01", title: "Build", createdAt: Date.parse("2026-12-11T09:00:00Z"), events: [codexRequest(1, "2026-12-11T10:00:00Z"), tokenEvent(2, "2026-12-11T10:00:00Z", { turnId: "dold000001-t1", total: sourceTotal, last: sourceTotal })] },
+    {
+      id: "thr_cxnew01",
+      title: "Build",
+      createdAt: Date.parse("2026-12-14T09:00:00Z"),
+      sourceThreadId: "thr_cxold01",
+      events: [codexRequest(1, "2026-12-14T10:00:00Z"), tokenEvent(2, "2026-12-14T10:00:00Z", { turnId: "dnew000001-t1", total: codexTotal(9_999_900, 0, 1_100), last: forkCall, session: "sess-codex-new" })],
+    },
+  ]);
+  const spending = fromInput(await storeSpendingInput(ledger, { ...LAST_DAY, projectId: "proj_npi", mergedPrs: null, claudeProjects: null }));
+  assert.equal(spending.totals.tokens.processed, 1_000, "only what the fork added in the range");
+  assert.ok(!spending.notes.some((note) => /fork/.test(note)), spending.notes.join(" | "));
+  assert.ok(spending.notes.some((note) => /^1 thread priced from BB's token totals/.test(note)), "the source carries no spend, so it is not counted as priced");
+});
+
+test("a thread active in the range keeps the stage and epic its run gives it, when its lead was last active days before", async () => {
+  const call = codexTotal(900, 0, 100);
+  const ledger = codexLedger([
+    { id: "thr_cxlead01", title: "Lead NM-9001", taskKey: "NM-9001", createdAt: Date.parse("2026-12-10T09:00:00Z"), events: [codexRequest(1, "2026-12-10T10:00:00Z")] },
+    { id: "thr_cxbuild1", parentId: "thr_cxlead01", title: "Build", createdAt: Date.parse("2026-12-14T09:00:00Z"), events: [codexRequest(1, "2026-12-14T10:00:00Z"), tokenEvent(2, "2026-12-14T10:00:00Z", { turnId: "dbld000001-t1", total: call, last: call, session: "sess-codex-build" })] },
+  ]);
+  const spending = fromInput(await storeSpendingInput(ledger, { ...LAST_DAY, projectId: "proj_npi", mergedPrs: null, claudeProjects: null, epics: { "NM-9001": "Epic FV" } }));
+  assert.deepEqual(spending.byStage.filter((row) => row.tokens > 0).map((row) => row.label), ["Build"]);
+  assert.deepEqual(spending.byEpic.map((row) => row.label), ["Epic FV"]);
 });

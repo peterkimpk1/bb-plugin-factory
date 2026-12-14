@@ -2,9 +2,9 @@
 // token totals, priced per call from Claude Code's transcripts where they are
 // found, the way Burn prices them. The host worker runs this on the BB server
 // host for the Dashboard; scripts/factory-spending.mjs --db runs it by hand.
-// Everything here only reads. A thread with no activity in the range is left
-// out before any transcript is opened, and the reads are async, so the host
-// worker stays free for the other commands it runs.
+// Everything here only reads. A thread with no activity in the range is not
+// priced and its transcript is never opened, and the reads are async, so the
+// host worker stays free for the other commands it runs.
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -128,18 +128,30 @@ function activeIn(thread: LedgerThreadFacts, events: Ledger["events"], since: nu
   return first < until && last >= since;
 }
 
-/** The spending input for the store's ledger: its threads active in the range, their token events and the transcripts found. */
+/**
+ * The spending input for the store's ledger. Only threads active in the range
+ * are priced: their token events, and their transcripts, the only reads that
+ * touch disk. What a priced thread's spend depends on stays whole: every
+ * thread fact of the project (a parent sets a thread's stage, any thread of
+ * its run can name its epic), and each priced fork's source with its events
+ * (where a fork's running total started). Those carry no spend in the range,
+ * since a thread not active in it has no token total inside it.
+ */
 export async function storeSpendingInput(ledger: Ledger, options: StoreSpendingOptions): Promise<SpendingCommandInput> {
   const since = Date.parse(options.since);
   const until = Date.parse(options.until);
-  const threads = ledger.threads.filter((thread) => (options.projectId === null || thread.projectId === options.projectId) && activeIn(thread, ledger.events, since, until));
-  const kept = new Set(threads.map((thread) => thread.id));
+  const inProject = ledger.threads.filter((thread) => options.projectId === null || thread.projectId === options.projectId);
+  const priced = inProject.filter((thread) => activeIn(thread, ledger.events, since, until));
+  const sources = new Set(priced.flatMap((thread) => (thread.sourceThreadId === null ? [] : [thread.sourceThreadId])));
+  const withEvents = new Set([...priced.map((thread) => thread.id), ...sources]);
+  const projectIds = new Set(inProject.map((thread) => thread.id));
+  const threads = [...inProject, ...ledger.threads.filter((thread) => sources.has(thread.id) && !projectIds.has(thread.id))];
   const transcripts: NonNullable<SpendingCommandInput["transcripts"]> = {};
   const notes: string[] = [];
   if (options.claudeProjects !== null) {
     let missing = 0;
     let partial = 0;
-    for (const thread of threads) {
+    for (const thread of priced) {
       if (thread.providerId !== "claude-code" || thread.sessionIds.length === 0) continue;
       const read = await threadTranscripts(thread, ledger, options.claudeProjects);
       if (read === null) {
@@ -157,7 +169,7 @@ export async function storeSpendingInput(ledger: Ledger, options: StoreSpendingO
     window: { since: options.since, until: options.until },
     mergedPrs: options.mergedPrs,
     threads: threads.map((thread) => ({ ...thread, epic: thread.taskKey === null ? null : (epics[thread.taskKey] ?? null) })),
-    events: Object.fromEntries(Object.entries(ledger.events).filter(([id]) => kept.has(id))),
+    events: Object.fromEntries(Object.entries(ledger.events).filter(([id]) => withEvents.has(id))),
     transcripts,
     notes,
   };
