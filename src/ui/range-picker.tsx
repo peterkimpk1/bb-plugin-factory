@@ -39,7 +39,7 @@ export function RangePicker({ value, onChange, note }: { value: string; onChange
         aria-label="Date range"
         className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-input px-2.5 text-sm hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-state-active"
       >
-        <Icon name="Calendar" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name="Calendar" className="hidden size-4 shrink-0 text-muted-foreground sm:block" aria-hidden />
         <span className="whitespace-nowrap">{range === null ? "Date range" : rangeLabel(range)}</span>
         <Icon name="ChevronDown" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       </PopoverTrigger>

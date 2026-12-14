@@ -5,12 +5,12 @@
 // their own. A contributor's pull request, issue or Discord request that no run
 // here made is a row with its GitHub or Discord source.
 //
-// One row of filters: Mine or All, Needs you, the four statuses, Stalled when
-// something has, a date range and the search. Needs you and Stalled are the
-// check-ins (src/checkins.ts) that replaced Chief's daily sweeps; each lives in
-// the path, so `runs/needs-you` can be bookmarked. The range filters the list
+// One row of filters: Mine or All, one Show menu, a date range and the search.
+// Show picks all runs, a status, or a check-in: Needs you, Stalled or Last 24
+// hours (src/checkins.ts), which replaced Chief's daily sweeps. A check-in lives
+// in the path, so `runs/needs-you` can be bookmarked. The range filters the list
 // by activity; the check-ins are about now.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -18,16 +18,16 @@ import { selectCheckIns, type CheckIn } from "../checkins";
 import { discordReadable } from "../contributors";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import { NO_CHECK_INS, type RunSummary } from "../contract";
-import { chipClass } from "./checkin-bar";
 import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
 import { buildFeed, feedCounts, filterFeed, listBounds, type FeedRow } from "./feed";
 import { ago, plural } from "./format";
 import { rememberRunsView, useHost, useLoad, useNow } from "./host";
-import { EmptyState, Spinner, StatusGlyph, UnavailableNote } from "./parts";
+import { EmptyState, Spinner, UnavailableNote } from "./parts";
 import { RangePicker, useSharedRange } from "./range-picker";
+import { ShowPicker, type ShowOption } from "./show-picker";
 import { FeedRowView } from "./run-row";
 
-const STATUS_CHIPS: RunStatus[] = ["running", "complete", "failed", "blocked"];
+const STATUSES: RunStatus[] = ["running", "complete", "failed", "blocked"];
 
 /** Each BB is its own server; a collaborator's work reaches you through GitHub and Discord. */
 const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's work shows here from GitHub and Discord.";
@@ -62,7 +62,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
   const bounds = useMemo(() => listBounds(range, now), [range, now]);
 
   const feed = useMemo(() => buildFeed(data?.runs ?? [], people), [data, people]);
-  // The chips count what Mine or All, the search and the range leave.
+  // The Show menu counts what Mine or All, the search and the range leave.
   const inRange = useMemo(() => filterFeed(feed, { who, status: null, query, range: bounds }), [feed, who, query, bounds]);
   const counts = useMemo(() => feedCounts(inRange), [inRange]);
   const shown = useMemo(() => (status === null ? inRange : inRange.filter((row) => row.status === status)), [inRange, status]);
@@ -97,14 +97,26 @@ export function RunsPage({ view }: { view: CheckIn }) {
   // Right after a reload the service is still loading the index from the store.
   if (data.runs.length === 0 && data.sources.threads === 0 && data.sources.indexedAt === null) return <Spinner label="Reading runs" />;
   const needsYou = picks.counts["needs-you"] + reviews.length;
-  const goAll = (next: RunStatus | null) => {
-    setStatus(next);
-    if (view !== "all") host.go({ page: "runs", view: "all" });
-  };
   const goView = (next: CheckIn) => {
     setStatus(null);
     host.go({ page: "runs", view: view === next ? "all" : next });
   };
+  const pickShow = (key: string) => {
+    if (key === "needs-you" || key === "stalled" || key === "last-24-hours") {
+      setStatus(null);
+      host.go({ page: "runs", view: key });
+      return;
+    }
+    setStatus(key === "all" ? null : (key as RunStatus));
+    if (view !== "all") host.go({ page: "runs", view: "all" });
+  };
+  const showOptions: ShowOption[] = [
+    { key: "all", label: "All runs", count: inRange.length },
+    { key: "needs-you", label: "Needs you", count: needsYou, attention: true, title: "Runs waiting on you, open decisions and pull requests ready for your review" },
+    ...STATUSES.map((entry, index): ShowOption => ({ key: entry, label: RUN_STATUS_LABELS[entry], count: counts.get(entry) ?? 0, divided: index === 0 })),
+    { key: "stalled", label: "Stalled", count: picks.counts.stalled, divided: true, title: "Work with no live thread or wake gate for 24 hours" },
+    { key: "last-24-hours", label: "Last 24 hours", count: picks.counts["last-24-hours"], title: "Runs that started, failed or ended, and task status changes" },
+  ];
   const unavailable = [
     ...data.sources.unavailable,
     ...(people === null || people.github.state === "ok" || people.github.state === "off" ? [] : ["GitHub"]),
@@ -113,7 +125,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="Whose work" className="inline-flex h-8 items-center rounded-full border border-border p-0.5">
+        <div role="group" aria-label="Whose work" className="inline-flex h-8 shrink-0 items-center rounded-md border border-input p-0.5">
           {(["mine", "all"] as const).map((entry) => (
             <button
               key={entry}
@@ -121,43 +133,19 @@ export function RunsPage({ view }: { view: CheckIn }) {
               aria-pressed={who === entry}
               onClick={() => setWho(entry)}
               className={cn(
-                "h-full cursor-pointer rounded-full px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                who === entry ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+                "h-full cursor-pointer rounded-sm px-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                who === entry ? "bg-state-active text-foreground" : "text-muted-foreground hover:text-foreground",
               )}
             >
               {entry === "mine" ? "Mine" : "All"}
             </button>
           ))}
         </div>
-        <FilterChip active={view === "needs-you"} attention={needsYou > 0} onClick={() => goView("needs-you")} title="Runs waiting on you, open decisions and pull requests ready for your review">
-          <StatusGlyph status="waiting" className="size-3.5" />
-          Needs you
-          <span className="font-mono text-xs tabular-nums opacity-70">{needsYou}</span>
-        </FilterChip>
-        {STATUS_CHIPS.map((entry) => (
-          <FilterChip key={entry} active={view === "all" && status === entry} onClick={() => goAll(view === "all" && status === entry ? null : entry)}>
-            {RUN_STATUS_LABELS[entry]}
-            <span className="font-mono text-xs tabular-nums opacity-70">{counts.get(entry) ?? 0}</span>
-          </FilterChip>
-        ))}
-        {picks.counts.stalled > 0 || view === "stalled" ? (
-          <FilterChip active={view === "stalled"} onClick={() => goView("stalled")} title="Work with no live thread or wake gate for 24 hours">
-            Stalled
-            <span className="font-mono text-xs tabular-nums opacity-70">{picks.counts.stalled}</span>
-          </FilterChip>
-        ) : null}
-        {view === "last-24-hours" ? (
-          <FilterChip active onClick={() => goView("last-24-hours")} title="Runs that started, failed or ended, and task status changes">
-            Last 24 hours
-            <span className="font-mono text-xs tabular-nums opacity-70">{picks.counts["last-24-hours"]}</span>
-          </FilterChip>
-        ) : null}
-        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
-          {view === "all" ? <RangePicker value={range} onChange={pickRange} /> : null}
-          <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
-            <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" aria-label="Search runs" className="h-8 pl-8 text-base sm:text-sm" />
-          </div>
+        <ShowPicker options={showOptions} value={view === "all" ? (status ?? "all") : view} onPick={pickShow} />
+        {view === "all" ? <RangePicker value={range} onChange={pickRange} /> : null}
+        <div className="relative min-w-24 flex-1">
+          <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" aria-label="Search runs" className="h-8 pl-8 text-base sm:text-sm" />
         </div>
       </div>
 
@@ -198,15 +186,6 @@ export function RunsPage({ view }: { view: CheckIn }) {
         <UnavailableNote names={unavailable} />
       </div>
     </div>
-  );
-}
-
-/** A filter toggle. `attention` tints it amber while it is off: runs waiting on you. */
-function FilterChip({ active, attention = false, onClick, children, title }: { active: boolean; attention?: boolean; onClick: () => void; children: ReactNode; title?: string }) {
-  return (
-    <button type="button" aria-pressed={active} title={title} onClick={onClick} className={chipClass(active, attention)}>
-      {children}
-    </button>
   );
 }
 
