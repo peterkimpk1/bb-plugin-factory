@@ -255,7 +255,7 @@ function assertReadOnly(harness, hostCalls, githubCalls = []) {
     }
   }
   assert.equal(harness.pendingInteractions.length, 0, "asked a question");
-  for (const call of hostCalls) assert.equal(call.method, "run_command");
+  for (const call of hostCalls) assert.ok(["run_command", "spending"].includes(call.method), call.method);
   for (const call of githubCalls) assert.ok(["github_search", "github_pr_detail"].includes(call.method), call.method);
 }
 
@@ -419,6 +419,185 @@ test("the dashboard runs only the configured metrics command and keeps its JSON"
   await harness.dispose();
 });
 
+// ---------- NM-3873: the project id, the date range, Spending ----------
+
+const { commandEnv } = await import("../src/host-contract.ts");
+const { parseMetrics } = await import("../src/metrics.ts");
+const RANGED = "npm run --silent metrics:factory -- --since {since} --until {until} --json";
+const FIXED = "npm run --silent metrics:factory -- --since 7d --json";
+/** The metrics document as a command prints it before anything reports spending or scorers. */
+const BARE = (() => {
+  const { spending, scorers, ...rest } = JSON.parse(METRICS);
+  return JSON.stringify(rest);
+})();
+const SPEND = JSON.parse(METRICS).spending;
+const TWO_HOSTS = {
+  ...DEFAULT_WORLD,
+  projectSources: [
+    { hostId: "host_mini", path: "/Users/p/Projects/npi-manager" },
+    { hostId: "host_mbp", path: "/work/npi-manager" },
+  ],
+  hosts: [
+    { id: "host_mini", name: "Mac mini" },
+    { id: "host_mbp", name: "MacBook Pro" },
+  ],
+};
+/** The bare document for the range a filled command names, as metrics:factory prints it. */
+const windowed = (command) => {
+  const match = /--since (\S+) --until (\S+) --json/.exec(command ?? "");
+  if (match === null) return BARE;
+  const doc = JSON.parse(BARE);
+  return JSON.stringify({ ...doc, window: { ...doc.window, since: match[1], until: match[2] } });
+};
+/** BB's server runs on the mini: only its worker finds the plugin's store. */
+const storeOnMini = (overrides = {}) => (call) => {
+  if (call.method === "spending") {
+    if (call.hostId !== "host_mini") return { local: false, spending: null, error: null, durationMs: 3 };
+    return { local: true, spending: JSON.stringify(SPEND), error: null, durationMs: 9000, ...overrides };
+  }
+  return ran(windowed(call.input.command));
+};
+const isoNear = (iso, ms, what) => assert.ok(Math.abs(Date.parse(iso) - ms) < 60_000, `${what}: ${iso} is not near ${new Date(ms).toISOString()}`);
+const filled = (command) => {
+  const match = /--since (\S+) --until (\S+) --json/.exec(command);
+  assert.ok(match, `the placeholders were not filled: ${command}`);
+  return { since: match[1], until: match[2] };
+};
+const runsOf = (hostCalls, method = "run_command") => hostCalls.filter((call) => call.method === method);
+
+test("every project command runs with its BB project id, so a checkout whose remote moved still names its project", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: FIXED, verification: "node scripts/verification.mjs" }]) });
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
+  await settled(harness, "dashboard_get");
+  await harness.runSchedule("verification-rows");
+  const commands = runsOf(hostCalls);
+  assert.equal(commands.length, 2);
+  for (const call of commands) assert.equal(call.input.projectId, "proj_npi", call.input.command);
+  // The worker hands it to the command as BB_PROJECT_ID, which metrics:factory reads when it has no --project.
+  const env = commandEnv({ PATH: "/usr/bin", HOME: "/Users/p" }, "proj_npi");
+  assert.equal(env.BB_PROJECT_ID, "proj_npi");
+  assert.equal(env.HOME, "/Users/p");
+  assert.equal(env.NO_COLOR, "1");
+  await harness.dispose();
+});
+
+test("the dashboard's range reaches the metrics command through {since} and {until}, and each range keeps its own result", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...DEFAULT_WORLD, hostResult: storeOnMini() });
+  const started = await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "30d" });
+  assert.equal(started.range, "30d");
+  assert.equal(started.rangeApplies, true);
+  const thirty = await settled(harness, "dashboard_get", "proj_npi", "30d");
+  const [first] = runsOf(hostCalls);
+  const window = filled(first.input.command);
+  isoNear(window.since, Date.now() - 30 * 24 * HOUR, "30d since");
+  isoNear(window.until, Date.now(), "30d until");
+  assert.equal(thirty.hosts[0].ok, true, thirty.hosts[0].error);
+
+  // The default range has not run, so it holds nothing yet, and asking for it starts it.
+  const seven = await harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "7d" });
+  assert.equal(seven.range, "7d");
+  assert.equal(seven.refreshing, true, "a range with no result runs when the page asks for it");
+  await settled(harness, "dashboard_get", "proj_npi", "7d");
+  isoNear(filled(runsOf(hostCalls)[1].input.command).since, Date.now() - 7 * 24 * HOUR, "7d since");
+  assert.equal(runsOf(hostCalls).length, 2);
+  assert.equal((await harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "30d" })).hosts[0].ranAt, thirty.hosts[0].ranAt, "the 30-day result is still there");
+
+  // Whole days: the command gets the first day's start and the day after the last.
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "2026-12-01..2026-12-07" });
+  await settled(harness, "dashboard_get", "proj_npi", "2026-12-01..2026-12-07");
+  assert.deepEqual(filled(runsOf(hostCalls)[2].input.command), { since: "2026-12-01T00:00:00.000Z", until: "2026-12-08T00:00:00.000Z" });
+
+  // The hourly run keeps the default range current, and only that one.
+  await harness.runSchedule("metrics");
+  assert.equal(runsOf(hostCalls).length, 4);
+  isoNear(filled(runsOf(hostCalls)[3].input.command).since, Date.now() - 7 * 24 * HOUR, "hourly since");
+  await assert.rejects(harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "2026-12-07..2026-12-01" }), "a range the picker cannot make is refused");
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a metrics command with its own fixed window says it cannot take a range, and shows its default result", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: FIXED }]) }, {}, { ...DEFAULT_WORLD, hostResult: storeOnMini() });
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
+  const seven = await settled(harness, "dashboard_get");
+  const thirty = await harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "30d" });
+  assert.equal(thirty.rangeApplies, false);
+  assert.equal(thirty.refreshing, false);
+  assert.deepEqual(thirty.hosts, seven.hosts, "the default result, never a 30-day label on 7 days of numbers");
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "30d" });
+  assert.equal(runsOf(hostCalls).length, 1, "nothing ran for a range the command cannot take");
+  assert.equal(runsOf(hostCalls)[0].input.command, FIXED);
+  await harness.dispose();
+});
+
+test("Spending comes from the plugin's own store on the BB server host, for the same window and merged PRs", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...TWO_HOSTS, hostResult: storeOnMini() });
+  await indexOnce(harness);
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "14d" });
+  const view = await settled(harness, "dashboard_get", "proj_npi", "14d");
+  const byHost = Object.fromEntries(view.hosts.map((entry) => [entry.hostId, parseMetrics(entry.output)]));
+  assert.equal(byHost.host_mini.ok, true);
+  assert.equal(byHost.host_mini.metrics.coverage.spending, "complete");
+  assert.equal(byHost.host_mini.metrics.spending.totals.costUsd, SPEND.totals.costUsd);
+  assert.equal(byHost.host_mbp.metrics.spending, null, "the laptop holds no store, so its report has no spending");
+
+  // Spending covers the report's own window, which is the range the command was given.
+  const spendCalls = runsOf(hostCalls, "spending");
+  const mini = spendCalls.find((call) => call.hostId === "host_mini");
+  const printed = filled(runsOf(hostCalls).find((call) => call.hostId === "host_mini").input.command);
+  assert.equal(mini.input.since, new Date(printed.since).toISOString());
+  assert.equal(mini.input.until, new Date(printed.until).toISOString());
+  assert.equal(mini.input.mergedPrs, 53, "cost per merged PR divides by the same report's merged PRs");
+  assert.equal(mini.input.projectId, "proj_npi", "only this project's threads are priced");
+
+  // Scorers come with the report too: what the index knows of this project's runs in the window.
+  assert.equal(byHost.host_mini.metrics.coverage.scorers, "complete");
+  assert.equal(byHost.host_mini.metrics.scorers.firstPassVerification.total, 0);
+  assertReadOnly(harness, hostCalls);
+  await harness.dispose();
+});
+
+test("a spending read that fails says why, and a report that prints its own spending keeps it", async () => {
+  const failing = await start(
+    { projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) },
+    {},
+    { ...TWO_HOSTS, hostResult: storeOnMini({ spending: null, error: "No Factory store at /x/data.db." }) },
+  );
+  await indexOnce(failing.harness);
+  await failing.harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
+  const view = await settled(failing.harness, "dashboard_get");
+  const mini = parseMetrics(view.hosts.find((entry) => entry.hostId === "host_mini").output).metrics;
+  assert.equal(mini.coverage.spending, "unavailable");
+  assert.ok(mini.coverageNotes.includes("spending: the plugin's store could not be read on Mac mini; the plugin log has the error."), mini.coverageNotes.join(" | "));
+  assert.ok(!mini.coverageNotes.some((note) => note.includes("/x/data.db")), "a path on the machine never reaches the page");
+  await failing.harness.dispose();
+
+  const printed = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...TWO_HOSTS, hostResult: (call) => (call.method === "spending" ? assert.fail("spending was read again") : ran(METRICS)) });
+  await printed.harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
+  const kept = await settled(printed.harness, "dashboard_get");
+  assert.deepEqual(parseMetrics(kept.hosts[0].output).metrics.spending, parseMetrics(METRICS).metrics.spending);
+  assert.deepEqual(parseMetrics(kept.hosts[0].output).metrics.scorers, parseMetrics(METRICS).metrics.scorers);
+  await printed.harness.dispose();
+});
+
+test("a range that starts before the index window reads spending and scorers as unavailable, never complete", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...TWO_HOSTS, hostResult: storeOnMini() });
+  await indexOnce(harness);
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "30d" });
+  const view = await settled(harness, "dashboard_get", "proj_npi", "30d");
+  const mini = parseMetrics(view.hosts.find((entry) => entry.hostId === "host_mini").output).metrics;
+  assert.equal(mini.coverage.spending, "unavailable");
+  assert.equal(mini.coverage.scorers, "unavailable");
+  for (const section of ["spending", "scorers"]) {
+    assert.ok(
+      mini.coverageNotes.some((note) => note.startsWith(`${section}: Factory keeps 14 days of runs`)),
+      `${section} says why: ${mini.coverageNotes.join(" | ")}`,
+    );
+  }
+  assert.equal(runsOf(hostCalls, "spending").length, 0, "the store is not read for a range it cannot cover");
+  await harness.dispose();
+});
+
 test("project commands must name BB projects", async () => {
   const { harness } = await start();
   await assert.rejects(harness.setSettings({ projectCommands: '[{"project": "npi", "metrics": "true"}]' }));
@@ -435,9 +614,9 @@ const ran = (stdout, overrides = {}) => ({ code: 0, stdout, stderr: "", duration
 /** The score for the engineering command, the metrics document for anything else. */
 const byCommand = (score = () => ran(ENGINEERING)) => (call) => (call.input.command === SCORE ? score(call) : ran(METRICS));
 
-async function settled(harness, method, projectId = "proj_npi") {
+async function settled(harness, method, projectId = "proj_npi", range) {
   return eventually(async () => {
-    const view = await harness.callRpc(method, { projectId });
+    const view = await harness.callRpc(method, range === undefined ? { projectId } : { projectId, range });
     return view.refreshing ? null : view;
   });
 }

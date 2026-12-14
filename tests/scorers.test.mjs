@@ -229,3 +229,34 @@ test("first-pass verification and review rounds count each unit once, by its own
   ];
   assert.deepEqual(reviewRounds(reviews), { median: 1.5, p75: 2, n: 2 });
 });
+
+// ---------- NM-3873: the scorers from the run index ----------
+
+const { scorersFromRuns } = await import("../src/scorers.ts");
+
+test("the run index scores this project's runs: receipts per run, review agents per merged run, and reverts among its merges", () => {
+  const window = { since: Date.parse("2026-12-01T00:00:00Z"), until: Date.parse("2026-12-08T00:00:00Z") };
+  const inside = Date.parse("2026-12-03T00:00:00Z");
+  const run = (rootId, overrides = {}) => ({ rootId, projectId: "proj_npi", title: rootId, outcome: null, endedAt: null, reviewRounds: 0, pr: null, workItems: null, verification: [], ...overrides });
+  const row = (requirement, status, minutes, overrides = {}) => ({ requirement, status, startedAt: inside + minutes * 60_000, superseded: false, ...overrides });
+  const runs = [
+    run("thr_a", { outcome: "merged", endedAt: inside, reviewRounds: 2, pr: { number: 10, title: "Add the range picker" }, verification: [row("build", "passed", 0), row("e2e", "failed", 5), row("e2e", "passed", 9)] }),
+    run("thr_b", { outcome: "merged", endedAt: inside + 3_600_000, reviewRounds: 1, pr: { number: 11, title: 'Revert "Add the range picker"' }, verification: [row("build", "passed", 0)] }),
+    // Unfinished, no pull request: its receipts still count.
+    run("thr_c", { verification: [row("build", "passed", 1), row("build", "failed", 2)] }),
+    // Merged before the window: neither its merge, its rounds nor its old receipts count.
+    run("thr_d", { outcome: "merged", endedAt: window.since - 1, reviewRounds: 4, pr: { number: 9, title: "Old" }, verification: [row("build", "failed", -10 * 24 * 60)] }),
+    // A merged run with no review agent is not a review sample.
+    run("thr_e", { outcome: "merged", endedAt: inside, reviewRounds: 0, pr: { number: 12, title: "Copy" } }),
+    // Another project, and a standing coordinator, never count.
+    run("thr_f", { projectId: "proj_other", outcome: "merged", endedAt: inside, reviewRounds: 3, pr: { number: 13, title: "Other" }, verification: [row("build", "failed", 0)] }),
+    run("thr_g", { workItems: 12, verification: [row("build", "failed", 0)] }),
+  ];
+  const scorers = scorersFromRuns(runs, { projectId: "proj_npi", ...window });
+  assert.deepEqual(scorers.firstPassVerification, { passedFirstPass: 2, total: 3, rate: 0.6667 });
+  assert.deepEqual(scorers.reviewRounds, { median: 1.5, p75: 2, n: 2 });
+  assert.deepEqual(scorers.revertedPullRequests, { reverted: 1, merged: 3, rate: 0.3333, refs: [{ number: 10, title: "Add the range picker", revertedBy: "#11" }] });
+  const parsed = parseMetrics(JSON.stringify({ ...JSON.parse(readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8")), scorers }));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.metrics.scorers, scorers);
+});

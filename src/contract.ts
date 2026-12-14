@@ -6,6 +6,7 @@ import type { defineRpcContract as DefineRpcContract } from "@get-bb/plugin-sdk"
 import { z } from "zod";
 import { COLUMNS, RUN_OUTCOMES, RUN_STATUSES, WAIT_REASONS } from "./model";
 import { REPO_PATTERN } from "./github";
+import { parseRangeKey, RANGE_KEY_PATTERN } from "./range";
 
 // The app bundle cannot import the SDK root, and defineRpcContract is an
 // identity function; keep its typing through a type-only import.
@@ -327,8 +328,15 @@ const commandViewSchema = z.object({
   command: z.string().nullable(),
   hosts: z.array(commandStateSchema),
   refreshing: z.boolean(),
+  /** The date range the hosts' results are for (the Dashboard's metrics); null for a command that takes none. */
+  range: z.string().nullable(),
+  /** Whether the command takes a range through {since} and {until}; when not, `hosts` hold its own default window. */
+  rangeApplies: z.boolean(),
 });
 export type CommandView = z.infer<typeof commandViewSchema>;
+
+/** A date range key the picker can make: "7d", or "2026-12-01..2026-12-07". */
+const rangeKeySchema = z.string().regex(RANGE_KEY_PATTERN).refine((key) => parseRangeKey(key) !== null, "Not a range the picker offers.");
 
 /** The dashboard: the metrics command. */
 export const dashboardSchema = commandViewSchema;
@@ -566,12 +574,13 @@ export const rpcContract = defineRpcContract({
     }),
     output: contributorPrViewSchema,
   },
+  /** The metrics result for a date range (default the last 7 days); a range with no result yet starts its run. */
   dashboard_get: {
-    input: z.object({ projectId: z.string().nullable() }),
+    input: z.object({ projectId: z.string().nullable(), range: rangeKeySchema.optional() }),
     output: dashboardSchema,
   },
   dashboard_refresh: {
-    input: z.object({ projectId: z.string() }),
+    input: z.object({ projectId: z.string(), range: rangeKeySchema.optional() }),
     output: dashboardSchema,
   },
   engineering_get: {

@@ -56,12 +56,26 @@ export const STORE_MIGRATIONS = [
   // pick them up; the events already stored stay, and a turn read again
   // replaces its stored copy.
   `UPDATE thread_cursors SET last_seq = 0, read_updated_at = 0;`,
+  // The Dashboard's date range (NM-3873): each range keeps its own result. The
+  // metrics command ran with a fixed 7-day window before, so its rows are the
+  // 7-day range's; other commands take no range ('').
+  `CREATE TABLE command_results_ranged (
+     project_id TEXT NOT NULL, kind TEXT NOT NULL, range_key TEXT NOT NULL, host_id TEXT NOT NULL,
+     ran_at INTEGER NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+     error TEXT, output TEXT,
+     PRIMARY KEY (project_id, kind, range_key, host_id));
+   INSERT INTO command_results_ranged
+     SELECT project_id, kind, CASE kind WHEN 'metrics' THEN '7d' ELSE '' END, host_id, ran_at, ok, duration_ms, error, output FROM command_results;
+   DROP TABLE command_results;
+   ALTER TABLE command_results_ranged RENAME TO command_results;`,
 ];
 
 export type CommandKind = "metrics" | "verification" | "engineering";
 export type CommandResult = {
   projectId: string;
   kind: CommandKind;
+  /** The date range the command ran for, such as "7d"; "" for a command that takes none. */
+  rangeKey: string;
   hostId: string;
   ranAt: number;
   ok: boolean;
@@ -103,8 +117,8 @@ export function createStore(db: Database) {
      ON CONFLICT(environment_id, sha) DO UPDATE SET seen_at = excluded.seen_at`,
   );
   const upsertResult = db.prepare(
-    `INSERT INTO command_results (project_id, kind, host_id, ran_at, ok, duration_ms, error, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(project_id, kind, host_id) DO UPDATE SET ran_at = excluded.ran_at, ok = excluded.ok,
+    `INSERT INTO command_results (project_id, kind, range_key, host_id, ran_at, ok, duration_ms, error, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(project_id, kind, range_key, host_id) DO UPDATE SET ran_at = excluded.ran_at, ok = excluded.ok,
        duration_ms = excluded.duration_ms, error = excluded.error,
        output = CASE WHEN excluded.ok = 1 THEN excluded.output ELSE command_results.output END`,
   );
@@ -199,6 +213,7 @@ export function createStore(db: Database) {
       upsertResult.run(
         result.projectId,
         result.kind,
+        result.rangeKey,
         result.hostId,
         result.ranAt,
         result.ok ? 1 : 0,
@@ -207,12 +222,13 @@ export function createStore(db: Database) {
         result.output,
       );
     },
-    commandResults(projectId: string, kind: CommandKind): CommandResult[] {
+    commandResults(projectId: string, kind: CommandKind, rangeKey = ""): CommandResult[] {
       const rows = db
-        .prepare(`SELECT * FROM command_results WHERE project_id = ? AND kind = ? ORDER BY host_id`)
-        .all(projectId, kind) as {
+        .prepare(`SELECT * FROM command_results WHERE project_id = ? AND kind = ? AND range_key = ? ORDER BY host_id`)
+        .all(projectId, kind, rangeKey) as {
         project_id: string;
         kind: CommandKind;
+        range_key: string;
         host_id: string;
         ran_at: number;
         ok: number;
@@ -223,6 +239,7 @@ export function createStore(db: Database) {
       return rows.map((row) => ({
         projectId: row.project_id,
         kind: row.kind,
+        rangeKey: row.range_key,
         hostId: row.host_id,
         ranAt: row.ran_at,
         ok: row.ok === 1,
@@ -231,8 +248,8 @@ export function createStore(db: Database) {
         output: row.output,
       }));
     },
-    /** Drops threads, events and rows older than the window, so the store stays bounded. */
-    prune(cutoff: number): void {
+    /** Drops threads, events and rows older than the window, and results of ranges no one asked for since, so the store stays bounded. */
+    prune(cutoff: number, keepRange: string): void {
       transaction(() => {
         const stale = db.prepare(`SELECT id FROM threads WHERE updated_at < ?`).all(cutoff) as { id: string }[];
         const dropEvents = db.prepare(`DELETE FROM thread_events WHERE thread_id = ?`);
@@ -247,6 +264,7 @@ export function createStore(db: Database) {
         }
         db.prepare(`DELETE FROM verification_rows WHERE started_at < ?`).run(cutoff);
         db.prepare(`DELETE FROM environment_commits WHERE seen_at < ?`).run(cutoff);
+        db.prepare(`DELETE FROM command_results WHERE range_key NOT IN ('', ?) AND ran_at < ?`).run(keepRange, Date.now() - 2 * 86_400_000);
       });
     },
   };

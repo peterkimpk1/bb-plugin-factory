@@ -646,13 +646,13 @@ const githubDownOutput = JSON.stringify({
 });
 const GITHUB_DOWN = typeof location !== "undefined" && new URLSearchParams(location.search).get("metrics") === "github-down";
 let lastRun = NOW - 14 * MIN;
-export function demoDashboard(projectId: string | null, refreshing = false): DashboardView {
+export function demoDashboard(projectId: string | null, refreshing = false, range = "7d"): DashboardView {
   const projects = [
     { id: "proj_npi", name: "npi-manager", configured: true },
     { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
   ];
   const chosen = projectId ?? "proj_npi";
-  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false };
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range: null, rangeApplies: false };
   return {
     projects,
     projectId: chosen,
@@ -662,6 +662,8 @@ export function demoDashboard(projectId: string | null, refreshing = false): Das
       { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastRun, ok: false, durationMs: 2_100, error: "The command exited with 1: npm error Missing script: \"metrics:factory\"", output: partialOutput },
     ],
     refreshing,
+    range,
+    rangeApplies: true,
   };
 }
 export function markRefreshed() {
@@ -700,7 +702,7 @@ export function demoEngineering(projectId: string | null, refreshing = false): E
     { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
   ];
   const chosen = projectId ?? "proj_npi";
-  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false };
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range: null, rangeApplies: false };
   return {
     projects,
     projectId: chosen,
@@ -710,6 +712,8 @@ export function demoEngineering(projectId: string | null, refreshing = false): E
       { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastScore, ok: true, durationMs: 96_000, error: null, output: noStoreOutput },
     ],
     refreshing,
+    range: null,
+    rangeApplies: false,
   };
 }
 export function markScored() {

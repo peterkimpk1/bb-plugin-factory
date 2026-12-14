@@ -30,6 +30,8 @@ import { ENGINEERING_COMMAND_EXAMPLE, parseEngineering } from "./src/engineering
 import type { ThreadActivity, ThreadFacts } from "./src/model";
 import { isWorking, taskKeyIn, type Desk } from "./src/runs";
 import { latestBlockedNote, type BlockedNote } from "./src/blocked";
+import { DEFAULT_RANGE_KEY, fillRange, parseRangeKey, rangeBounds, takesRange } from "./src/range";
+import { scorersFromRuns, type ScoredRun } from "./src/scorers";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
 import { DISCORD_PLUGIN_ID, buildIndex, lastIndexedAt, listRuns, pageScope, prRuns, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
@@ -82,6 +84,7 @@ const COMMAND_TIMEOUT_MS = 5 * 60_000;
 /** factory:score runs metrics:factory and verify:failures before it scores, so it gets the longest run the host allows. */
 const COMMAND_TIMEOUTS: Record<CommandKind, number> = { metrics: COMMAND_TIMEOUT_MS, verification: COMMAND_TIMEOUT_MS, engineering: COMMAND_TIMEOUT_MAX_MS };
 const DAY_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
 const RASTER = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Pages refetch on the change signal at most this often. */
 const PUBLISH_GAP_MS = 2_000;
@@ -1755,25 +1758,122 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
   // ---------- per-project commands ----------
 
   const running = new Set<string>();
+  const runKey = (projectId: string, kind: CommandKind, rangeKey: string) => `${projectId}:${kind}:${rangeKey}`;
+  /** The range a command runs for: the metrics command takes the Dashboard's, the others take none (""). */
+  const rangeOf = (kind: CommandKind, requested: string | undefined): string => (kind === "metrics" ? (requested ?? DEFAULT_RANGE_KEY) : "");
   async function projectSources(projectId: string): Promise<{ hostId: string; path: string }[]> {
     const project = (await bb.sdk.projects.get({ projectId })) as { sources?: { hostId?: string; path?: string | null }[] };
     return (project.sources ?? [])
       .filter((entry): entry is { hostId: string; path: string } => typeof entry.hostId === "string" && typeof entry.path === "string" && entry.path.trim() !== "")
       .map((entry) => ({ hostId: entry.hostId, path: entry.path.trim() }));
   }
-  async function runCommand(projectId: string, kind: CommandKind): Promise<void> {
-    const key = `${projectId}:${kind}`;
+
+  /** What the index knows of a project's runs for the scorers: each run's summary and its receipts. */
+  function scoredRuns(projectId: string): ScoredRun[] {
+    if (built === null) return [];
+    const { index, runs } = built;
+    return runs
+      .filter((run) => run.projectId === projectId && run.workItems === null)
+      .map((run) => {
+        const members = index.membership.members.get(run.rootId) ?? index.itemMembers.get(run.rootId) ?? [run.rootId];
+        const environments = members.map((id) => index.byId.get(id)?.environmentId ?? null).filter((id): id is string => id !== null);
+        return {
+          rootId: run.rootId,
+          projectId: run.projectId,
+          title: run.title,
+          outcome: run.outcome,
+          endedAt: run.endedAt,
+          reviewRounds: run.reviewRounds,
+          pr: run.pr === null ? null : { number: run.pr.number, title: run.pr.title },
+          workItems: run.workItems,
+          verification: store.verificationRows(members, environments),
+        };
+      });
+  }
+
+  /**
+   * A metrics report with the sections this plugin can read itself, when the
+   * command printed neither: spending from the plugin's store, which only the
+   * BB server host's worker can read, and the scorers from the run index.
+   * Both cover the report's own window, so every figure on the page agrees.
+   */
+  async function withOwnSections(stdout: string, projectId: string, hostId: string): Promise<string> {
+    const parsed = parseMetrics(stdout);
+    if (!parsed.ok) return stdout;
+    const since = Date.parse(parsed.metrics.window.since);
+    const until = Date.parse(parsed.metrics.window.until);
+    if (!(Number.isFinite(since) && Number.isFinite(until) && since < until)) return stdout;
+    const doc = JSON.parse(stdout) as Record<string, unknown>;
+    const coverage = { ...(typeof doc.coverage === "object" && doc.coverage !== null ? (doc.coverage as Record<string, unknown>) : {}) };
+    const notes = Array.isArray(doc.coverageNotes) ? [...(doc.coverageNotes as unknown[])] : [];
+    let changed = false;
+    // Spending and the scorers both read the run index, which keeps the last `windowDays` days (an hour's slack
+    // covers the command's own run time). A range that starts before that would read as complete on part of
+    // its days, so both say unavailable, and why, instead.
+    const kept = (await settings.get()).windowDays;
+    const beyondIndex = since < Date.now() - kept * DAY_MS - HOUR_MS;
+    const beyondNote = `Factory keeps ${kept} days of runs (Days of runs to index), so it cannot cover a range that starts earlier. Pick a range inside the last ${kept} days.`;
+    if (!("spending" in doc)) {
+      if (beyondIndex) {
+        coverage.spending = "unavailable";
+        notes.push(`spending: ${beyondNote}`);
+        changed = true;
+      } else {
+        const mergedPrs = parsed.metrics.coverage.pullRequests === "complete" ? parsed.metrics.totals.prsMerged : null;
+        try {
+          const answer = await host.call(
+            "spending",
+            { projectId, since: new Date(since).toISOString(), until: new Date(until).toISOString(), mergedPrs },
+            { hostId, timeoutMs: COMMAND_TIMEOUT_MS + 15_000 },
+          );
+          if (answer.local) {
+            changed = true;
+            if (answer.spending !== null) {
+              doc.spending = JSON.parse(answer.spending);
+              coverage.spending = "complete";
+            } else {
+              // What the read printed can name paths on that machine: the log keeps it, the page says where to look.
+              bb.log.warn(`spending read on ${hostId} failed: ${answer.error ?? "no error given"}`);
+              coverage.spending = "unavailable";
+              notes.push(`spending: the plugin's store could not be read on ${facts.hostNames.get(hostId) ?? hostId}; the plugin log has the error.`);
+            }
+          }
+        } catch (error) {
+          if (!disposed) bb.log.warn(`spending read on ${hostId} failed: ${String(error)}`);
+        }
+      }
+    }
+    if (!("scorers" in doc) && built !== null) {
+      if (beyondIndex) {
+        coverage.scorers = "unavailable";
+        notes.push(`scorers: ${beyondNote}`);
+      } else {
+        doc.scorers = scorersFromRuns(scoredRuns(projectId), { projectId, since, until });
+        coverage.scorers = "complete";
+      }
+      changed = true;
+    }
+    return changed ? JSON.stringify({ ...doc, coverage, coverageNotes: notes }) : stdout;
+  }
+
+  async function runCommand(projectId: string, kind: CommandKind, rangeKey = rangeOf(kind, undefined)): Promise<void> {
+    const key = runKey(projectId, kind, rangeKey);
     if (running.has(key)) return;
     running.add(key);
     try {
       const entry = (await projectCommands()).find((candidate) => candidate.project === projectId);
-      const command = entry?.[kind]?.trim();
-      if (command === undefined || command === "") return;
+      const configured = entry?.[kind]?.trim();
+      if (configured === undefined || configured === "") return;
+      const range = rangeKey === "" ? null : parseRangeKey(rangeKey);
+      const ranged = range !== null && takesRange(configured);
+      // A command with its own fixed window runs only as the default range.
+      if (range !== null && !ranged && rangeKey !== DEFAULT_RANGE_KEY) return;
       for (const { hostId, path } of await projectSources(projectId)) {
         const ranAt = Date.now();
+        const command = ranged ? fillRange(configured, rangeBounds(range, ranAt)) : configured;
         try {
           const timeoutMs = COMMAND_TIMEOUTS[kind];
-          const result = await host.call("run_command", { cwd: path, command, timeoutMs }, { hostId, timeoutMs: timeoutMs + 15_000 });
+          const result = await host.call("run_command", { cwd: path, command, timeoutMs, projectId }, { hostId, timeoutMs: timeoutMs + 15_000 });
           const failure = result.timedOut
             ? "The command timed out."
             : result.truncated
@@ -1784,16 +1884,18 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
           if (disposed) return;
           if (kind === "verification") {
             if (failure === null) store.putVerificationRows(projectId, parseVerificationRows(result.stdout).rows);
-            store.putCommandResult({ projectId, kind, hostId, ranAt, ok: failure === null, durationMs: result.durationMs, error: failure, output: null });
+            store.putCommandResult({ projectId, kind, rangeKey, hostId, ranAt, ok: failure === null, durationMs: result.durationMs, error: failure, output: null });
           } else {
             const report = failure === null ? REPORTS[kind](result.stdout) : null;
             const error = failure ?? (report !== null && !report.ok ? report.error : null);
-            const output = report !== null && report.ok ? report.output : null;
-            store.putCommandResult({ projectId, kind, hostId, ranAt, ok: error === null, durationMs: result.durationMs, error, output });
+            const printed = report !== null && report.ok ? report.output : null;
+            const output = printed !== null && kind === "metrics" ? await withOwnSections(printed, projectId, hostId) : printed;
+            if (disposed) return;
+            store.putCommandResult({ projectId, kind, rangeKey, hostId, ranAt, ok: error === null, durationMs: result.durationMs, error, output });
           }
         } catch (error) {
           if (disposed) return;
-          store.putCommandResult({ projectId, kind, hostId, ranAt, ok: false, durationMs: Date.now() - ranAt, error: String(error).slice(0, 300), output: null });
+          store.putCommandResult({ projectId, kind, rangeKey, hostId, ranAt, ok: false, durationMs: Date.now() - ranAt, error: String(error).slice(0, 300), output: null });
         }
       }
     } finally {
@@ -1805,16 +1907,22 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     for (const entry of await projectCommands()) await runCommand(entry.project, kind);
   }
   bb.background.schedule("verification-rows", "*/15 * * * *", () => runAll("verification"));
+  // The hourly run keeps the default range current; another range runs when a page asks for it.
   bb.background.schedule("metrics", "0 * * * *", () => runAll("metrics"));
   // Half past, so factory:score's own metrics run never lands on the dashboard's.
   bb.background.schedule("engineering", "30 * * * *", () => runAll("engineering"));
   bb.background.schedule("prune", "30 4 * * *", async () => {
-    store.prune(Date.now() - ((await settings.get()).windowDays + 1) * DAY_MS);
+    store.prune(Date.now() - ((await settings.get()).windowDays + 1) * DAY_MS, DEFAULT_RANGE_KEY);
     requestPass();
   });
 
-  /** A report command's view for its page: the dashboard's metrics, or Engineering's factory score. */
-  async function commandView(kind: ReportKind, requested: string | null): Promise<CommandView> {
+  /**
+   * A report command's view for its page: the dashboard's metrics for a date
+   * range, or Engineering's factory score. A metrics command with its own
+   * fixed window shows that window's result whatever range is asked for, and
+   * says so; one that takes a range and has no result for it starts its run.
+   */
+  async function commandView(kind: ReportKind, requested: string | null, range?: string): Promise<CommandView> {
     const commands = await projectCommands();
     const projects = (await bb.sdk.projects.list()).map((project) => ({
       id: project.id,
@@ -1822,10 +1930,22 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       configured: commands.some((entry) => entry.project === project.id && (entry[kind] ?? "").trim() !== ""),
     }));
     const projectId = requested ?? projects.find((project) => project.configured)?.id ?? projects[0]?.id ?? null;
-    if (projectId === null) return { projects, projectId: null, command: null, hosts: [], refreshing: false };
+    const rangeKey = rangeOf(kind, range);
+    const shownRange = kind === "metrics" ? rangeKey : null;
+    if (projectId === null) return { projects, projectId: null, command: null, hosts: [], refreshing: false, range: shownRange, rangeApplies: false };
     const command = commands.find((entry) => entry.project === projectId)?.[kind]?.trim() || null;
-    const results = new Map(store.commandResults(projectId, kind).map((result) => [result.hostId, result]));
+    const rangeApplies = kind === "metrics" && command !== null && takesRange(command);
+    const shownKey = kind === "metrics" && !rangeApplies ? DEFAULT_RANGE_KEY : rangeKey;
     const sources = await projectSources(projectId).catch(() => []);
+    // The results and whether a run is going are read together, after the last await, so a run that lands in between is never lost.
+    const stored = store.commandResults(projectId, kind, shownKey);
+    if (rangeApplies && stored.length === 0 && !running.has(runKey(projectId, kind, shownKey))) {
+      runCommand(projectId, kind, shownKey).catch((error: unknown) => {
+        if (!disposed) bb.log.warn(`${kind} command for ${projectId} (${shownKey}) failed: ${String(error)}`);
+      });
+    }
+    const refreshing = running.has(runKey(projectId, kind, shownKey));
+    const results = new Map(stored.map((result) => [result.hostId, result]));
     const hosts: CommandState[] = sources.map(({ hostId }) => {
       const result = results.get(hostId);
       return {
@@ -1838,14 +1958,14 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
         output: result?.output ?? null,
       };
     });
-    return { projects, projectId, command, hosts, refreshing: running.has(`${projectId}:${kind}`) };
+    return { projects, projectId, command, hosts, refreshing, range: shownRange, rangeApplies };
   }
   /** Starts a report command and returns at once; the page refetches when it lands. */
-  function refreshCommand(kind: ReportKind, projectId: string): Promise<CommandView> {
-    runCommand(projectId, kind).catch((error: unknown) => {
+  function refreshCommand(kind: ReportKind, projectId: string, range?: string): Promise<CommandView> {
+    runCommand(projectId, kind, rangeOf(kind, range)).catch((error: unknown) => {
       if (!disposed) bb.log.warn(`${kind} command for ${projectId} failed: ${String(error)}`);
     });
-    return commandView(kind, projectId);
+    return commandView(kind, projectId, range);
   }
 
   // ---------- RPC: every handler reads what the service stored and returns ----------
@@ -1927,8 +2047,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     // One pull request from the same join and the stored detail; no GitHub call.
     contributor_pr: ({ personId, repo, number }) =>
       timed("contributor_pr", "", async () => buildContributorPr({ now: Date.now(), contributors: await contributorsNow(), details: facts.prDetails, personId, repo, number })),
-    dashboard_get: ({ projectId }) => timed("dashboard_get", "", () => commandView("metrics", projectId)),
-    dashboard_refresh: ({ projectId }) => timed("dashboard_refresh", "", () => refreshCommand("metrics", projectId)),
+    dashboard_get: ({ projectId, range }) => timed("dashboard_get", "", () => commandView("metrics", projectId, range)),
+    dashboard_refresh: ({ projectId, range }) => timed("dashboard_refresh", "", () => refreshCommand("metrics", projectId, range)),
     // The factory score report as factory:score scored it; nothing here computes a score.
     engineering_get: ({ projectId }) => timed("engineering_get", "", () => commandView("engineering", projectId)),
     engineering_refresh: ({ projectId }) => timed("engineering_refresh", "", () => refreshCommand("engineering", projectId)),

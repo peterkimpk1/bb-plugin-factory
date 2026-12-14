@@ -11,7 +11,7 @@ import type { LedgerThread } from "./spending";
 /** The little of a SQLite handle this needs; better-sqlite3 and node:sqlite both have it. */
 export type ReadableDatabase = { prepare(sql: string): { all(...params: unknown[]): unknown[] } };
 
-export type LedgerThreadFacts = LedgerThread & { providerId: string; sourceThreadId: string | null; taskKey: string | null; sessionIds: string[] };
+export type LedgerThreadFacts = LedgerThread & { projectId: string; providerId: string; sourceThreadId: string | null; taskKey: string | null; sessionIds: string[] };
 export type Ledger = { threads: LedgerThreadFacts[]; events: Record<string, SlimEvent[]> };
 
 export function readLedger(db: ReadableDatabase): Ledger {
@@ -32,6 +32,7 @@ export function readLedger(db: ReadableDatabase): Ledger {
       parentId: thread.parentId,
       title: thread.title,
       createdAt: thread.createdAt,
+      projectId: thread.projectId,
       providerId: thread.providerId,
       sourceThreadId: thread.sourceThreadId ?? null,
       taskKey: taskKeyIn(thread.title),

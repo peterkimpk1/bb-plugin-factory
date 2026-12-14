@@ -183,7 +183,7 @@ test("output that starts with npm's banner gets a hint to run it with --silent",
   assert.equal(parsed.ok, false);
   assert.match(parsed.error, /npm's banner/);
   assert.ok(parsed.error.includes(METRICS_COMMAND_EXAMPLE));
-  assert.equal(METRICS_COMMAND_EXAMPLE, "npm run --silent metrics:factory -- --since 7d --json");
+  assert.equal(METRICS_COMMAND_EXAMPLE, "npm run --silent metrics:factory -- --since {since} --until {until} --json");
   // Other output that is not JSON gets no npm hint.
   const other = parseMetrics("Error: cannot read the database");
   assert.equal(other.ok, false);

@@ -194,14 +194,12 @@ test("the tables view lists each trend by day and the shipped proposals' before 
 });
 
 test("the dashboard still renders its sample and its own report", () => {
-  const sample = render("dashboard", { "dashboard_get:null": { projects: [{ id: "proj_npi", name: "npi-manager", configured: false }], projectId: "proj_npi", command: null, hosts: [], refreshing: false } }).text;
+  const sample = render("dashboard", { "dashboard_get:null:7d": { projects: [{ id: "proj_npi", name: "npi-manager", configured: false }], projectId: "proj_npi", command: null, hosts: [], refreshing: false, range: "7d", rangeApplies: false } }).text;
   assert.match(sample, /Sample data, not npi-manager/);
-  assert.match(sample, /Productivity Spending/);
-  assert.match(sample, /No metrics command set/);
+  assert.match(sample, /npi-manager Dashboard Productivity Spending Scorers/);
   const metrics = readFileSync(new URL("../src/fixtures/metrics-v1.json", import.meta.url), "utf8");
   const live = render("dashboard/proj_npi", {
-    "dashboard_get:proj_npi": { projects: [{ id: "proj_npi", name: "npi-manager", configured: true }], projectId: "proj_npi", command: "npm run --silent metrics:factory -- --since 7d --json", hosts: [state({ output: metrics })], refreshing: false },
+    "dashboard_get:proj_npi:7d": { projects: [{ id: "proj_npi", name: "npi-manager", configured: true }], projectId: "proj_npi", command: "npm run --silent metrics:factory -- --since 7d --json", hosts: [state({ output: metrics })], refreshing: false, range: "7d", rangeApplies: false },
   }).text;
-  assert.match(live, /Ran 12 min ago on Mac mini · runs hourly/);
   assert.match(live, /PRs merged 53/);
 });

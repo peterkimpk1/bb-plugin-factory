@@ -1,12 +1,12 @@
-// The Spending tab: renders the metrics document's spending and scorers
-// sections, as scripts/factory-spending.mjs and scripts/scorers.mjs print
-// them. It computes no metric of its own.
+// The Spending and Scorers tabs: render the metrics report's spending and
+// scorers sections. The server adds them when the metrics command prints neither:
+// spending from the plugin's store on the BB server host, the scorers from
+// the run index. This page computes no metric of its own.
 import type { ReactNode } from "react";
 import { sectionReported, type DashboardSources, type HostReport, type Metrics, type Scorers, type Spending, type SpendingRow } from "../metrics";
 import { BarList, type Format } from "./charts";
-import { Card, ChartCard, listOf, reportedBy, sectionMetrics, Stat, Unavailable, windowOf, type View } from "./dashboard-parts";
-import { compactCount, dateTime, modelName, percent, plural, usd } from "./format";
-import { Icon } from "./icon";
+import { Card, ChartCard, reportedBy, sectionMetrics, Stat, Unavailable, windowOf, type View } from "./dashboard-parts";
+import { compactCount, modelName, percent, plural, usd } from "./format";
 import { EmptyState } from "./parts";
 
 const tokens: Format = (value) => compactCount(value);
@@ -15,48 +15,24 @@ const dollars: Format = (value) => usd(value);
 const axisDollars: Format = (value) => `$${compactCount(value)}`;
 const UNATTRIBUTED = new Set(["Unattributed", "Unknown"]);
 
-type Props = { metrics: Metrics; sources: DashboardSources; reports: readonly HostReport[]; view: View; error: string | null; command: string | null };
+type Props = { metrics: Metrics; sources: DashboardSources; reports: readonly HostReport[]; view: View };
 
-export function SpendingView({ metrics, sources, reports, view, error, command }: Props) {
-  if (!sectionReported("spending", reports) && !sectionReported("scorers", reports)) {
+export function SpendingView({ metrics, sources, reports, view }: Props) {
+  if (!sectionReported("spending", reports)) {
     return (
       <EmptyState icon="Wallet" title="No spending yet">
-        The metrics command does not report spending yet. This tab fills in when its output has a spending section, such as the one{" "}
-        <code className="font-mono text-xs">scripts/factory-spending.mjs</code> prints.
+        Factory prices spending from its own store on the machine that runs the BB server, each time the metrics command runs there. No report has it yet; open the
+        info button and press Refresh to run the command now.
       </EmptyState>
     );
   }
   const spendSource = sectionMetrics(sources.spending, metrics);
   const spending = spendSource?.spending ?? null;
   const spendNote = reportedBy(sources.spending);
-  const scorers = sectionMetrics(sources.scorers, metrics)?.scorers ?? null;
-  const scorersNote = reportedBy(sources.scorers);
-  const missing = [spending === null ? "spending" : null, scorers === null ? "scorers" : null].filter((name): name is string => name !== null);
-  const missingNotes = [
-    ...new Set([...(sources.spending.kind === "unavailable" ? sources.spending.notes : []), ...(sources.scorers.kind === "unavailable" ? sources.scorers.notes : [])]),
-  ];
-
   return (
     <div className="space-y-4">
-      {error === null ? null : (
-        <p className="flex items-center gap-2 text-xs text-destructive">
-          <Icon name="TriangleAlert" className="size-3.5 shrink-0" aria-hidden />
-          The last run failed ({error}). Showing the last good result.
-        </p>
-      )}
-      {missing.length === 0 ? null : (
-        <p className="flex items-start gap-2 text-xs text-muted-foreground">
-          <Icon name="CloudOff" className="mt-px size-3.5 shrink-0" aria-hidden />
-          <span>
-            No machine reported {listOf(missing)} in full, so {missing.length === 1 ? "it reads" : "they read"} unavailable.
-            {missingNotes.length === 0 ? "" : ` ${missingNotes.join(" ")}`}
-          </span>
-        </p>
-      )}
-      {spending === null ? null : <PricingNote spending={spending} />}
-
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Total spend" value={spending === null ? "–" : usd(spending.totals.costUsd)} note={spending === null ? "Unavailable" : (spendNote ?? windowOf(spending.series.days))} />
+        <Stat label="Total spend" value={spending === null ? "–" : usd(spending.totals.costUsd)} note={spending === null ? "Unavailable" : spending.pricing.status === "complete" ? (spendNote ?? windowOf(spending.series.days)) : "Partial: some models have no price"} />
         <Stat label="Cost per merged PR" value={usd(spending?.costPerMergedPr ?? null)} note={perPrNote(spending)} />
         <Stat label="Cache savings" value={spending === null ? "–" : usd(spending.totals.cacheSavingsUsd)} note={spending === null ? "Unavailable" : "Cache reads below the input price"} />
         <Stat label="Tokens" value={spending === null ? "–" : compactCount(spending.totals.tokens.processed)} note={tokensNote(spending)} />
@@ -81,16 +57,21 @@ export function SpendingView({ metrics, sources, reports, view, error, command }
         <Breakdown title="By model" rows={spending?.byModel ?? null} view={view} source={spendNote} color="var(--s3)" models />
         <Breakdown title="By epic" rows={spending?.byEpic ?? null} view={view} source={spendNote} color="var(--s4)" />
       </div>
-
-      <ScorersCard scorers={scorers} source={scorersNote} />
-
-      <p className="text-xs text-muted-foreground">
-        {spending === null ? null : <>Priced with {spending.pricingSource || "list prices"}. Plans that bill by subscription charge differently, so this is list-price spend. </>}
-        {spending?.notes.map((note) => `${note} `)}
-        {command === null ? <>Sample document, contract version {metrics.version}.</> : <>From <code className="font-mono">{command}</code>, generated {dateTime(Date.parse((spendSource ?? metrics).generatedAt))}.</>}
-      </p>
     </div>
   );
+}
+
+/** The Scorers tab: first-pass verification, review rounds and reverted pull requests. */
+export function ScorersView({ metrics, sources, reports }: Omit<Props, "view">) {
+  if (!sectionReported("scorers", reports)) {
+    return (
+      <EmptyState icon="CircleCheck" title="No scorers yet">
+        Factory scores the project's runs from its own index each time the metrics command runs. No report has them yet; open the info button and press
+        Refresh to run the command now.
+      </EmptyState>
+    );
+  }
+  return <ScorersCard scorers={sectionMetrics(sources.scorers, metrics)?.scorers ?? null} source={reportedBy(sources.scorers)} />;
 }
 
 function perPrNote(spending: Spending | null): string {
@@ -103,21 +84,6 @@ function tokensNote(spending: Spending | null): string {
   if (spending === null) return "Unavailable";
   const { cachedInput, output } = spending.totals.tokens;
   return `${compactCount(cachedInput)} cached, ${compactCount(output)} output`;
-}
-
-/** Names the models whose tokens are counted but not priced, so the total is not read as complete. */
-function PricingNote({ spending }: { spending: Spending }) {
-  if (spending.pricing.status === "complete") return null;
-  const models = spending.pricing.unpricedModels.map((model) => modelName(model));
-  return (
-    <p className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-      <Icon name="TriangleAlert" className="mt-px size-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden />
-      <span>
-        {models.length === 0 ? "Some models have" : `${listOf(models)} ${models.length === 1 ? "has" : "have"}`} no list price, so{" "}
-        {compactCount(spending.pricing.unpricedTokens)} tokens are counted but left out of spend.
-      </span>
-    </p>
-  );
 }
 
 function Breakdown({ title, rows, view, source, color, models = false }: { title: string; rows: (SpendingRow & { pricingStatus?: string })[] | null; view: View; source: string | null; color: string; models?: boolean }) {
