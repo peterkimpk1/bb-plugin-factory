@@ -502,15 +502,28 @@ test("the dashboard's range reaches the metrics command through {since} and {unt
   assert.equal(runsOf(hostCalls).length, 2);
   assert.equal((await harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "30d" })).hosts[0].ranAt, thirty.hosts[0].ranAt, "the 30-day result is still there");
 
+  // A range result over an hour old runs again when the page asks, and its last numbers stay on screen meanwhile.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2 * HOUR;
+  try {
+    const stale = await harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "30d" });
+    assert.equal(stale.refreshing, true, "a stale range runs again");
+    assert.equal(stale.hosts[0].output, thirty.hosts[0].output, "the cached result is still shown");
+    await settled(harness, "dashboard_get", "proj_npi", "30d");
+    assert.equal(runsOf(hostCalls).length, 3);
+  } finally {
+    Date.now = realNow;
+  }
+
   // Whole days: the command gets the first day's start and the day after the last.
   await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "2026-12-01..2026-12-07" });
   await settled(harness, "dashboard_get", "proj_npi", "2026-12-01..2026-12-07");
-  assert.deepEqual(filled(runsOf(hostCalls)[2].input.command), { since: "2026-12-01T00:00:00.000Z", until: "2026-12-08T00:00:00.000Z" });
+  assert.deepEqual(filled(runsOf(hostCalls)[3].input.command), { since: "2026-12-01T00:00:00.000Z", until: "2026-12-08T00:00:00.000Z" });
 
   // The hourly run keeps the default range current, and only that one.
   await harness.runSchedule("metrics");
-  assert.equal(runsOf(hostCalls).length, 4);
-  isoNear(filled(runsOf(hostCalls)[3].input.command).since, Date.now() - 7 * 24 * HOUR, "hourly since");
+  assert.equal(runsOf(hostCalls).length, 5);
+  isoNear(filled(runsOf(hostCalls)[4].input.command).since, Date.now() - 7 * 24 * HOUR, "hourly since");
   await assert.rejects(harness.callRpc("dashboard_get", { projectId: "proj_npi", range: "2026-12-07..2026-12-01" }), "a range the picker cannot make is refused");
   assertReadOnly(harness, hostCalls);
   await harness.dispose();

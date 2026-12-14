@@ -50,6 +50,7 @@ export function DashboardPage({ projectId }: { projectId: string | null }) {
         onRefresh: () => void refresh.run(data.projectId),
       }}
       refreshError={refresh.error}
+      pulling={data.refreshing || refresh.refreshing ? rangeLabel(parseRangeKey(data.rangeApplies ? range : DEFAULT_RANGE_KEY) ?? parseRangeKey(DEFAULT_RANGE_KEY)!) : null}
       rangeNotTaken={data.command === null || data.rangeApplies || range === DEFAULT_RANGE_KEY ? null : rangeLabel(parseRangeKey(range) ?? parseRangeKey(DEFAULT_RANGE_KEY)!)}
     />
   );
@@ -66,6 +67,7 @@ function DashboardScreen({
   range,
   info,
   refreshError,
+  pulling,
   rangeNotTaken,
 }: {
   data: DashboardView;
@@ -77,6 +79,8 @@ function DashboardScreen({
   range: ReactNode;
   info: Omit<Parameters<typeof DashboardHeader>[0]["info"], "notes">;
   refreshError: string | null;
+  /** The range whose run is going, while one is. */
+  pulling: string | null;
   rangeNotTaken: string | null;
 }) {
   const parsed = useMemo(() => (state?.output == null ? null : parseMetrics(state.output)), [state?.output]);
@@ -100,7 +104,9 @@ function DashboardScreen({
   }
   if (shown === null) {
     body =
-      data.command === null ? null : (
+      data.command === null ? null : pulling !== null ? (
+        <Spinner label={`Pulling metrics · ${pulling}`} />
+      ) : (
         <EmptyState icon="TriangleAlert" title={state?.ranAt == null ? "The metrics command has not run yet" : "No metrics to show"}>
           <span className="block">{parsed !== null && !parsed.ok ? parsed.error : (state?.error ?? "Open the info button and press Refresh to run it now.")}</span>
           <code className="mt-2 block font-mono text-xs">{data.command}</code>

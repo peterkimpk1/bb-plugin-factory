@@ -88,3 +88,12 @@ test("a project without a metrics command shows the sample, with no range to pic
   assert.doesNotMatch(html, /aria-label="Date range"/);
   assert.match(text, /Sample data/);
 });
+
+test("a range with no result yet says it is pulling, not that the command has not run", () => {
+  const empty = { hostId: "host_mini", hostLabel: "Mac mini", ranAt: null, ok: false, durationMs: null, error: null, output: null };
+  const pulling = render({ "dashboard_get:proj_npi:7d": view({ hosts: [empty], refreshing: true }) }).text;
+  assert.match(pulling, /Pulling metrics · Last 7 days/);
+  assert.doesNotMatch(pulling, /has not run yet|press Refresh/i);
+  const idle = render({ "dashboard_get:proj_npi:7d": view({ hosts: [empty], refreshing: false }) }).text;
+  assert.match(idle, /The metrics command has not run yet/, "with nothing running, the empty state stays honest");
+});

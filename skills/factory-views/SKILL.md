@@ -128,8 +128,12 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   picker in the header (Last 24 hours, 7, 14 or 30 days, or whole UTC days between two
   dates, at most 92) changes every figure: the command runs for that range
   (see `{since}` and `{until}` below) and each range keeps its own result.
-  The last 7 days run hourly; another range runs when it is picked and on
-  Refresh. The page computes no metric itself.
+  The last 7 days run hourly. Another range runs when it is picked with no
+  result, or with one more than an hour old, and on Refresh; the page says it
+  is pulling and keeps the last result on screen until the new one lands.
+  Results are cached per range and machine in the plugin's store, and a range
+  other than the default is pruned two days after its last run. The page
+  computes no metric itself.
 - **Engineering** (`engineering`, `engineering/<project>`): renders the
   factory score report the project's engineering command prints
   (`factory:score -- --json`, FV-9). It computes nothing itself.
