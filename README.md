@@ -130,11 +130,12 @@ the command formats.
 
 The Runs page's filters are one row. **Mine** or **All** picks whose work
 (Mine is what you started, a work item included when you started its
-coordinator). **Running**, **Complete**, **Failed** and **Blocked** narrow
-the list to a status. The **date range** (the last 24 hours, 7, 14 or 30
+coordinator). One **Show** menu picks all runs, one status (**Running**,
+**Complete**, **Failed**, **Blocked**) or a check-in (**Needs you**,
+**Stalled**, **Last 24 hours**). The **date range** (the last 24 hours, 7, 14 or 30
 days, or between two dates, shared with the Dashboard) keeps what was active
 in it. The search matches a title, task key, coordinator, person or
-`repo#number`. Each chip counts what the others leave.
+`repo#number`. Each Show option counts what the others leave.
 
 **Needs you** and **Stalled** are check-ins: each replaces one of Chief's
 daily check-in automations, so Peter opens it when he wants it instead of

@@ -154,23 +154,23 @@ Factory is a BB plugin that reads, except for one message box. It adds a
 
 The Runs tab's filters are one row. **Mine** or **All** (All by default)
 picks whose work: Mine is what you started, a work item included when you
-started its coordinator, and never a collaborator's. **Running**,
-**Complete**, **Failed** and **Blocked** narrow the list to one status;
-pressing the one on clears it. The **date range** (Last 24 hours, 7, 14 or
+started its coordinator, and never a collaborator's. One **Show** menu picks
+All runs, one status (**Running**, **Complete**, **Failed**, **Blocked**) or
+a check-in. The **date range** (Last 24 hours, 7, 14 or
 30 days, or whole UTC days between two dates; shared with the Dashboard,
 7 days by default) keeps a row that was active in it: started before its
 end and last moved after its start. The search matches a title, task key,
-coordinator, source, person or `repo#number`. The status chips count what
-Mine or All, the range and the search leave.
+coordinator, source, person or `repo#number`. Each status in Show counts
+what Mine or All, the range and the search leave.
 
 **Needs you**, **Stalled** and **Last 24 hours** are the check-ins, each in
 place of one of Chief's daily check-in automations. Each has its own path in
 the panel (`runs/needs-you`, `runs/stalled`, `runs/last-24-hours`), so it can
 be bookmarked, and the run page's breadcrumb returns to the filter you came
-from. Needs you is always on the row and tinted amber while it holds
-something; Stalled shows while something has stalled; Last 24 hours opens
-from the list's footer while the range is the last 24 hours. Each shows its
-count. Mine or All and the search apply to every check-in; the range does
+from. All three are in the Show menu with their counts; while Needs you
+holds something and another option is picked, the menu carries an amber dot.
+Last 24 hours also opens from the list's footer while the range is the last
+24 hours. Mine or All and the search apply to every check-in; the range does
 not, since a check-in is about now. A run matches the search on its title,
 task key or coordinator; a task row on its key or title. On Mine, a task row
 shows only when the run it names is yours, so a task that names no run shows

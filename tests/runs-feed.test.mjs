@@ -223,12 +223,14 @@ function renderRuns(subPath = "") {
   return { html, text: textOf(html) };
 }
 
-test("Runs is one tab with one filter row: Mine or All, the statuses, a date range and the search", () => {
+test("Runs is one tab with one filter row: Mine or All, one Show menu, a date range and the search", () => {
   const { html, text } = renderRuns();
   assert.doesNotMatch(html, />Contributors</, "Contributors is no longer a tab of its own");
   assert.match(html, /role="group" aria-label="Whose work"/);
   assert.match(text, /Mine .*All/);
-  for (const label of ["Running", "Complete", "Failed", "Blocked"]) assert.match(html, new RegExp(`aria-pressed="false"[^>]*>(<[^>]+>)*${label}`), `${label} chip`);
+  assert.match(html, /aria-label="Show"[^>]*>(<[^>]+>)*All runs/, "one Show menu, on All runs");
+  assert.doesNotMatch(html, /rounded-full border px-3/, "no filter pills");
+  assert.match(html, /class="relative min-w-24 flex-1"/, "the search takes the rest of the one row");
   assert.match(html, /aria-label="Date range"/);
   assert.match(html, /aria-label="Search runs"/);
   assert.doesNotMatch(text, /Started by|Any machine/, "the Started by and Machine menus are gone");
