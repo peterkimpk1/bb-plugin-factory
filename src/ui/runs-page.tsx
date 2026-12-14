@@ -30,7 +30,7 @@ import { FeedRowView } from "./run-row";
 const STATUSES: RunStatus[] = ["running", "complete", "failed", "blocked"];
 
 /** Each BB is its own server; a collaborator's work reaches you through GitHub and Discord. */
-const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's work shows here from GitHub and Discord.";
+const ONLY_THIS_BB = "Runs from this BB only. Collaborators' work comes from GitHub and Discord.";
 
 /**
  * The list's filters, kept while the panel stays open: back from a run lands on
@@ -196,18 +196,12 @@ function CheckInList({ view, reviews, ...props }: { view: Exclude<CheckIn, "all"
       {view === "needs-you" ? <NeedsYouView {...props} reviews={reviews} /> : view === "stalled" ? <StalledView {...props} /> : <LastDayView {...props} />}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">What this filter covers</summary>
-        <p className="mt-1">Factory reads up to 5,000 tasks per project for each list. Archived runs use the configured index window (14 days by default), up to 1,000 archived threads per pass.</p>
-        {view === "needs-you" && <p className="mt-1">Trail gates cover threads updated in the last 3 days and recently opened run pages. Undated waits follow waits with a known start.</p>}
-        {view === "stalled" && <>
-          <p className="mt-1">Each pass reads attached-thread lists for up to 40 tasks and checks up to 20 off-list thread IDs directly. For an idle off-list thread, Factory also checks for a pending interaction and uses its BB update time for activity. Tasks wait for confirmed thread states.</p>
-          <p className="mt-1">Factory reads comments for up to 30 tasks per pass, shared with blocked reasons and status changes. For up to 30 quiet candidates it also checks file dates on the task and its comments. Quiet candidates wait for these checks. These reads and thread-state checks refresh after 10 minutes, oldest attempt first.</p>
-          <p className="mt-1">Within 30 minutes of a possible stall, tasks with an attached thread that can receive a wake trigger a project automation check, cached for 30 minutes. A missing list can leave a gated task visible.</p>
-          <p className="mt-1">After 23 hours without an indexed event, Factory checks the newest event for up to 20 working threads per pass, cached for 10 minutes. A working thread awaiting its first check counts as active.</p>
-        </>}
-        {view === "last-24-hours" && <>
-          <p className="mt-1">Each pass checks up to 200 environments with threads updated in the last 3 days, plus 20 older environments with open or draft PRs seen since Factory started. Older PR checks rotate, at least 10 minutes apart. Factory keeps an observed merge or close for 24 hours from the PR update it first saw in that state, including after a reopen.</p>
-          <p className="mt-1">Up to 30 task comment histories per pass are shared with Stalled and blocked reasons. The latest observed run ending and observed task changes stay through their 24-hour windows, including after work resumes. Observation history starts with the service. An abandoned run reaches 7 days without indexed activity while its PR is still open.</p>
-        </>}
+        <p className="mt-1">{view === "needs-you"
+          ? "Open decisions and approvals, runs waiting on you, and gates on threads active in the last 3 days."
+          : view === "stalled"
+            ? "In-progress and blocked tasks with no thread activity. Checks refresh every 10 minutes, so a new stall can take that long to show."
+            : "Merges, closes, run endings and task changes Factory saw in the last 24 hours, on threads active in the last 3 days."}</p>
+        <p className="mt-1">Very large projects are read in part: up to 5,000 tasks per list.</p>
       </details>
     </div>
   );

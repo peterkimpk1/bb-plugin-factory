@@ -154,7 +154,7 @@ const GapBand = memo(function GapBand({ gap, top, height }: { gap: IdleGap; top:
         <div className="font-mono text-xs text-muted-foreground">
           {dateTime(gap.start)} – {gap.open ? "now" : dateTime(gap.end)}
         </div>
-        {gap.reason === null ? <div className="text-xs text-muted-foreground">No question, gate, decision, usage limit, lease or merge queue covered most of this stretch.</div> : null}
+        {gap.reason === null ? <div className="text-xs text-muted-foreground">Nothing Factory tracks explains most of this stretch.</div> : null}
       </PopoverContent>
     </Popover>
   );
