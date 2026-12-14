@@ -116,6 +116,7 @@ function EngineeringBody({ data, state, view }: { data: EngineeringView; state: 
       </div>
     );
   }
+  if (parsed === null && data.refreshing) return <Spinner label="Running the engineering command" />;
   if (parsed === null || !parsed.ok) {
     const why =
       parsed !== null && !parsed.ok

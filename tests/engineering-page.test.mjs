@@ -137,6 +137,8 @@ test("configured but not run yet, or failed with no report: an honest empty stat
   assert.match(notRun, /The engineering command has not run yet/);
   assert.match(notRun, /Press Refresh to run it now\./);
   assert.doesNotMatch(notRun, /Sample data|Verification time lost/);
+  const running = render("engineering/proj_npi", { "engineering_get:proj_npi": view({ refreshing: true, hosts: [state({ ranAt: null, ok: false, durationMs: null, output: null })] }) }).text;
+  assert.match(running, /Running the engineering command/, "a run going says so instead of the empty state");
 
   const failed = render("engineering/proj_npi", {
     "engineering_get:proj_npi": view({ hosts: [state({ ok: false, output: null, error: 'The command exited with 1: npm error Missing script: "factory:score"' })] }),

@@ -1920,7 +1920,8 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
    * A report command's view for its page: the dashboard's metrics for a date
    * range, or Engineering's factory score. A metrics command with its own
    * fixed window shows that window's result whatever range is asked for, and
-   * says so; one that takes a range and has no result for it starts its run.
+   * says so; one that takes a range starts its run when that range has no
+   * result or only one more than an hour old.
    */
   async function commandView(kind: ReportKind, requested: string | null, range?: string): Promise<CommandView> {
     const commands = await projectCommands();
@@ -1939,7 +1940,10 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const sources = await projectSources(projectId).catch(() => []);
     // The results and whether a run is going are read together, after the last await, so a run that lands in between is never lost.
     const stored = store.commandResults(projectId, kind, shownKey);
-    if (rangeApplies && stored.length === 0 && !running.has(runKey(projectId, kind, shownKey))) {
+    // A range runs when it has no result, or when its newest is over an hour old; the old result stays on screen meanwhile.
+    const newest = stored.reduce((at, result) => Math.max(at, result.ranAt), 0);
+    const due = stored.length === 0 || Date.now() - newest > HOUR_MS;
+    if (rangeApplies && due && !running.has(runKey(projectId, kind, shownKey))) {
       runCommand(projectId, kind, shownKey).catch((error: unknown) => {
         if (!disposed) bb.log.warn(`${kind} command for ${projectId} (${shownKey}) failed: ${String(error)}`);
       });
