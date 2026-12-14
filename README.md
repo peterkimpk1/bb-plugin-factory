@@ -39,12 +39,16 @@ It adds a **Factory** panel with four pages:
   does what the browser does with a link, and in BB's desktop app a right
   click offers Open in browser and Copy link.
 - **Dashboard**: the JSON document a per-project metrics command prints, as
-  charts and tables, for a date range picked in the bar (the last 24 hours,
-  7, 14 or 30 days, or whole days between two dates). The command gets the
+  charts and tables, under a two-line header: "<project> › Dashboard" with
+  the date range (the last 24 hours, 7, 14 or 30 days, or whole days between
+  two dates) and an info button, then the Productivity, Spending and Scorers
+  tabs. The info button holds when the report last ran, Refresh, Charts or
+  Tables, the machine and project pickers, and every note about the numbers,
+  and shows a dot while one of them warns. The command gets the
   range through `{since}` and `{until}` and the BB project id as
   `BB_PROJECT_ID`. Productivity shows pull requests, your turns, cycle times
-  and verification. Spending shows cost per merged pull request, spend by
-  day, seat, stage, model and epic, and three scorers. When the command
+  and verification. Spending shows cost per merged pull request and spend by
+  day, seat, stage, model and epic. Scorers shows the three scorers. When the command
   prints no `spending` or `scorers` section, Factory adds them for the same
   window: spending from its own store on the BB server host, read only by
   the host worker, and the scorers from the run index.

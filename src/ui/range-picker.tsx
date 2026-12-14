@@ -41,7 +41,7 @@ export function RangePicker({ value, onChange, note }: { value: string; onChange
       >
         <Icon name="Calendar" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="whitespace-nowrap">{range === null ? "Date range" : rangeLabel(range)}</span>
-        <Icon name="ChevronsUpDown" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name="ChevronDown" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       </PopoverTrigger>
       <PopoverContent className="w-72 p-1" aria-label="Date range">
         <div role="listbox" aria-label="Presets">

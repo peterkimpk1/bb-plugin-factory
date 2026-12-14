@@ -62,8 +62,6 @@ export function CommandBar({
   onProject,
   onHost,
   onRefresh,
-  schedule = " · runs hourly",
-  children,
 }: {
   view: CommandView;
   state: CommandState | null;
@@ -74,10 +72,6 @@ export function CommandBar({
   onProject: (projectId: string) => void;
   onHost: (hostId: string) => void;
   onRefresh: () => void;
-  /** How often the shown result is run again, after when it last ran; "" when only Refresh runs it. */
-  schedule?: string;
-  /** More pickers, after the project and machine. */
-  children?: ReactNode;
 }) {
   return (
     <>
@@ -94,10 +88,9 @@ export function CommandBar({
         {view.hosts.length > 1 ? (
           <Listbox label="Machine" icon="Monitor" value={state?.hostId ?? ""} options={view.hosts.map((entry) => ({ value: entry.hostId, label: entry.hostLabel }))} onChange={onHost} />
         ) : null}
-        {children}
         <span className="text-xs text-muted-foreground">
           {view.command === null ? unset : state?.ranAt == null ? "Not run yet" : `Ran ${ago(state.ranAt, now)} on ${state.hostLabel}`}
-          {state?.ranAt != null ? schedule : ""}
+          {state?.ranAt != null ? " · runs hourly" : ""}
         </span>
         <Button className="ml-auto" size="sm" disabled={view.command === null || busy} onClick={onRefresh}>
           <Icon name="RefreshCw" className={cn(busy ? "animate-spin" : null)} aria-hidden />

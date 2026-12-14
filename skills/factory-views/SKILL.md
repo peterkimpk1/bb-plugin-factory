@@ -116,9 +116,16 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   until the Discord plugin can say who. Merge coordinator threads are runs,
   never contributors.
 - **Dashboard**: renders the JSON printed by the project's metrics command,
-  on two tabs: Productivity, and Spending (cost per merged PR, spend by day,
-  seat, stage, model and epic, and the three scorers). A date range picker
-  in the bar (Last 24 hours, 7, 14 or 30 days, or whole UTC days between two
+  on three tabs: Productivity, Spending (cost per merged PR, spend by day,
+  seat, stage, model and epic) and Scorers. The header is two lines:
+  "<project> › Dashboard" with the date range and an info button, then the
+  tabs. The info button holds when the report last ran and on which machine,
+  Refresh, Charts or Tables, the Machine picker (more than one machine) and
+  the Project picker (more than one project), and every note: a failed last
+  run, a section no machine reported in full and why, a range the command
+  did not take, models without a price, and where the report came from. It
+  shows an amber dot while a note is more than information. A date range
+  picker in the header (Last 24 hours, 7, 14 or 30 days, or whole UTC days between two
   dates, at most 92) changes every figure: the command runs for that range
   (see `{since}` and `{until}` below) and each range keeps its own result.
   The last 7 days run hourly; another range runs when it is picked and on
