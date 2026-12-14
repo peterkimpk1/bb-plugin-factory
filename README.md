@@ -50,7 +50,10 @@ It adds a **Factory** panel with five pages:
   day, seat, stage, model and epic. Scorers shows the three scorers. When the command
   prints no `spending` or `scorers` section, Factory adds them for the same
   window: spending from its own store on the BB server host, read only by
-  the host worker, and the scorers from the run index.
+  the host worker (only threads active in the range have their transcripts
+  read), and the scorers from the run index. Both need the range inside the
+  days Factory indexes (Days of runs to index, 14 by default); a range that
+  starts earlier reads them as unavailable and says why.
 - **Engineering**: the factory score report a per-project engineering
   command prints (`npm run --silent factory:score -- --json`, FV-9), as
   charts and tables. Each rule shows its state (Fired, Quiet or

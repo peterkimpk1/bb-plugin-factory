@@ -322,7 +322,9 @@ function reads the thread's title words, task labels, Trail step and depth.
 ## Settings
 
 - **Days of runs to index** (`windowDays`, default 14). Archived threads
-  older than this drop out.
+  older than this drop out. Spending and the scorers come from this index,
+  so a Dashboard range that starts earlier reads both as unavailable, with
+  the reason in the info button.
 - **Project commands** (`projectCommands`): a JSON list with one entry per
   BB project.
 

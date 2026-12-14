@@ -652,7 +652,7 @@ export function demoDashboard(projectId: string | null, refreshing = false, rang
     { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
   ];
   const chosen = projectId ?? "proj_npi";
-  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range, rangeApplies: false };
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range: null, rangeApplies: false };
   return {
     projects,
     projectId: chosen,
@@ -702,7 +702,7 @@ export function demoEngineering(projectId: string | null, refreshing = false): E
     { id: "proj_bbf", name: "bb-plugin-factory", configured: false },
   ];
   const chosen = projectId ?? "proj_npi";
-  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range, rangeApplies: false };
+  if (chosen !== "proj_npi") return { projects, projectId: chosen, command: null, hosts: [], refreshing: false, range: null, rangeApplies: false };
   return {
     projects,
     projectId: chosen,
@@ -712,6 +712,8 @@ export function demoEngineering(projectId: string | null, refreshing = false): E
       { hostId: "host_mbp", hostLabel: "MacBook Pro", ranAt: lastScore, ok: true, durationMs: 96_000, error: null, output: noStoreOutput },
     ],
     refreshing,
+    range: null,
+    rangeApplies: false,
   };
 }
 export function markScored() {
