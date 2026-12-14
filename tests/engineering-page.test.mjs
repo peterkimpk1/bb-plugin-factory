@@ -72,7 +72,7 @@ function render(subPath, reads) {
 test("the Factory panel has an Engineering tab beside Dashboard, current on its own route", () => {
   const { html } = render("engineering/proj_npi", { "engineering_get:proj_npi": view() });
   const tabs = [...html.matchAll(/<nav[^>]*aria-label="Factory"[^>]*>([\s\S]*?)<\/nav>/g)][0][1];
-  assert.deepEqual([...tabs.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]), ["Runs", "Contributors", "Dashboard", "Engineering"]);
+  assert.deepEqual([...tabs.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]), ["Runs", "Dashboard", "Engineering"]);
   assert.match(tabs, /aria-current="page"[^>]*>Engineering</);
   assert.doesNotMatch(tabs, /aria-current="page"[^>]*>Dashboard</);
 });

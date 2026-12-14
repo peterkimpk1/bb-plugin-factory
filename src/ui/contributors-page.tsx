@@ -1,5 +1,5 @@
-// Contributors (NM-3477): one row per person, keyed by GitHub login, with
-// their Discord requests (Claudia's reply threads), issues and pull requests.
+// A contributor's page (NM-3477). Their pull requests, issues and Discord
+// requests are rows on Runs (NM-3873); this page gathers one person's.
 // Discord joins a person only through the githubLogin the owner entered on
 // the Discord plugin's People page; a Discord author without one has a row of
 // their own, badged. A source that did not answer says so: a count it would
@@ -7,113 +7,16 @@
 // you, then Discord requests, pull requests (open, merged, closed) and issues.
 // A pull request no run on this BB made opens its page in Factory
 // (contributor-pr-page.tsx), with GitHub one click away beside it.
-import { useMemo, useState, type ReactNode } from "react";
-import { Input } from "@/components/ui/input";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { RUN_STATUS_LABELS } from "../model";
 import type { Contributor, ContributorThread, ContributorsView, GithubIssue, GithubPr } from "../contract";
 import { discordReadable, groupPrs, isOpenPr, personLine, readyForReview } from "../contributors";
-import { chipClass } from "./checkin-bar";
 import { ago, dateTime, initials, plural } from "./format";
-import { useHost, useLoad, useNow } from "./host";
+import { useHost, useLoad, useNow, runsRoute } from "./host";
 import { Icon, type IconName } from "./icon";
 import { isPlainClick, pullRequestHref } from "./links";
 import { EmptyState, NoticeBadge, SourceBanner, Spinner, StatusGlyph } from "./parts";
-
-type Filter = "everyone" | "needs-you" | "open-prs" | "not-linked";
-const FILTERS: { value: Filter; label: string; github: boolean }[] = [
-  { value: "everyone", label: "Everyone", github: false },
-  { value: "needs-you", label: "Needs you", github: true },
-  { value: "open-prs", label: "Open PRs", github: true },
-  { value: "not-linked", label: "Not linked", github: false },
-];
-const matches: Record<Filter, (person: Contributor) => boolean> = {
-  everyone: () => true,
-  "needs-you": (person) => person.needsYou > 0,
-  "open-prs": (person) => (person.openPrs ?? 0) > 0,
-  "not-linked": (person) => person.githubLogin === null || person.discord === null,
-};
-
-/** The list's filter and search, kept while the panel stays open. Memory only. */
-const kept = { filter: "everyone" as Filter, query: "" };
-
-const COLUMNS = "grid-cols-[24px_minmax(0,1fr)] md:grid-cols-[24px_minmax(0,1fr)_72px_72px_80px_96px]";
-
-export function ContributorsPage() {
-  const host = useHost();
-  const now = useNow();
-  const { data, error, loading } = useLoad("contributors_list", () => host.contributorsList());
-  const [filter, setFilterState] = useState<Filter>(kept.filter);
-  const [query, setQueryState] = useState(kept.query);
-  const setFilter = (next: Filter) => setFilterState((kept.filter = next));
-  const setQuery = (next: string) => setQueryState((kept.query = next));
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return (data?.people ?? []).filter(matches[filter]).filter((person) => needle === "" || [person.name, person.githubLogin ?? "", person.id].some((text) => text.toLowerCase().includes(needle)));
-  }, [data, filter, query]);
-
-  if (data === undefined) {
-    return loading ? <Spinner label="Reading contributors" /> : <EmptyState icon="CloudOff" title="Contributors could not be read">{error}</EmptyState>;
-  }
-  const githubOk = data.github.state === "ok";
-  return (
-    <div className="space-y-3">
-      <SourceBanners view={data} />
-      <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="Filter contributors" className="flex flex-wrap items-center gap-2">
-          {FILTERS.map((entry) => {
-            const count = data.people.filter(matches[entry.value]).length;
-            const known = githubOk || !entry.github;
-            return (
-              <button
-                key={entry.value}
-                type="button"
-                aria-pressed={filter === entry.value}
-                title={known ? undefined : "GitHub unavailable"}
-                onClick={() => setFilter(entry.value)}
-                className={chipClass(filter === entry.value, entry.value === "needs-you" && known && count > 0)}
-              >
-                {entry.label}
-                <span className="font-mono text-xs tabular-nums opacity-70">{known ? count : "–"}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="relative ml-auto w-full sm:w-60">
-          <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people or handles" aria-label="Search contributors" className="h-8 pl-8 text-base sm:text-sm" />
-        </div>
-      </div>
-
-      {shown.length === 0 ? (
-        <EmptyState icon="Users" title={data.people.length === 0 ? "No contributors yet" : "No contributors match"}>
-          {data.people.length === 0 ? emptyReason(data) : "Change the filter or the search."}
-        </EmptyState>
-      ) : (
-        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-          <li aria-hidden className={cn("hidden items-center gap-x-3 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground md:grid", COLUMNS)}>
-            <span />
-            <span>Person</span>
-            <span className="text-right">Discord</span>
-            <span className="text-right">Issues</span>
-            <span className="text-right">Open PRs</span>
-            <span className="text-right">Last active</span>
-          </li>
-          {shown.map((person) => (
-            <PersonRow key={person.id} person={person} view={data} now={now} onOpen={() => host.go({ page: "contributors", personId: person.id })} />
-          ))}
-        </ul>
-      )}
-      <SourcesFooter view={data} now={now} count={shown.length} />
-    </div>
-  );
-}
-
-/** Why the list is empty: only when every source answered is it really empty. */
-function emptyReason(view: ContributorsView): string {
-  if (view.github.state !== "ok" || !discordReadable(view.discord)) return "Contributors fill in when GitHub and the Discord plugin answer.";
-  return `Nobody else opened an issue or pull request, or sent a Discord request, in the last ${view.github.windowDays} days.`;
-}
 
 function SourceBanners({ view }: { view: ContributorsView }) {
   return (
@@ -194,44 +97,6 @@ function PersonBadges({ person, view }: { person: Contributor; view: Contributor
   );
 }
 
-function Count({ value, known }: { value: number | null; known: boolean }) {
-  if (!known) return <span className="block text-right text-xs text-muted-foreground">Unavailable</span>;
-  if (value === null) return <span className="block text-right text-xs text-muted-foreground">–</span>;
-  return <span className="block text-right font-mono text-xs tabular-nums">{value}</span>;
-}
-
-function PersonRow({ person, view, now, onOpen }: { person: Contributor; view: ContributorsView; now: number; onOpen: () => void }) {
-  const githubOk = view.github.state === "ok";
-  const discordOk = discordReadable(view.discord);
-  const openIssues = person.issues.filter((issue) => issue.state === "open").length;
-  const phone = [
-    person.discord === null ? null : discordOk ? plural(person.threads.length, "request") : "Discord unavailable",
-    person.githubLogin === null || !githubOk ? null : `${plural(openIssues, "open issue")} · ${plural(person.openPrs ?? 0, "open PR")}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <li className={cn("relative grid items-center gap-x-3 px-3 py-2.5 hover:bg-state-hover has-[button:focus-visible]:bg-state-hover", COLUMNS)}>
-      <Tile name={person.name} />
-      <span className="min-w-0">
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <button type="button" onClick={onOpen} className="min-w-0 cursor-pointer truncate text-left text-sm font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none">
-            {person.name}
-          </button>
-          <span className="truncate font-mono text-xs text-muted-foreground">{person.githubLogin === null ? "Discord" : `@${person.githubLogin}`}</span>
-          <PersonBadges person={person} view={view} />
-        </span>
-        <span className={cn("block truncate text-xs", person.needsYou > 0 ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>{personLine(person, view)}</span>
-        {phone === "" ? null : <span className="block truncate text-xs text-muted-foreground md:hidden">{phone}</span>}
-      </span>
-      <span className="hidden md:block">{person.discord === null ? <Count value={null} known /> : <Count value={person.threads.length} known={discordOk} />}</span>
-      <span className="hidden md:block">{person.githubLogin === null ? <Count value={null} known /> : <Count value={openIssues} known={githubOk} />}</span>
-      <span className="hidden md:block">{person.githubLogin === null ? <Count value={null} known /> : <Count value={person.openPrs} known={githubOk} />}</span>
-      <span className="hidden text-right text-xs text-muted-foreground md:block">{person.lastActiveAt === null ? "–" : ago(person.lastActiveAt, now)}</span>
-    </li>
-  );
-}
-
 export function Tile({ name, large = false }: { name: string; large?: boolean }) {
   return (
     <span className={cn("inline-flex shrink-0 items-center justify-center rounded-full border border-border bg-muted font-medium text-muted-foreground", large ? "size-9 text-sm" : "size-6 text-xs")} aria-hidden>
@@ -252,8 +117,8 @@ export function PersonPage({ personId }: { personId: string }) {
   const person = data.people.find((entry) => entry.id === personId);
   const back = (
     <nav className="flex items-center gap-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
-      <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go({ page: "contributors", personId: null })}>
-        Contributors
+      <button type="button" className="cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go(runsRoute())}>
+        Runs
       </button>
       <Icon name="ChevronRight" className="size-3" aria-hidden />
       <span className="truncate">{person?.name ?? personId}</span>

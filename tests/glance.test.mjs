@@ -9,7 +9,8 @@ import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 const { latestBlockedNote } = await import("../src/blocked.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns, prRuns, summarize } = await import("../src/view.ts");
-const { ANY_SCOPE, coordinatorLine, scopeOptions, scopeRuns, seatLine, slimLine, starterName, statusCounts, statusLine, personOf, coordinatorsIn, machineOf } = await import("../src/ui/glance.ts");
+const { coordinatorLine, seatLine, slimLine, starterName, statusLine } = await import("../src/ui/glance.ts");
+const { buildFeed, feedCounts, filterFeed, runSource } = await import("../src/ui/feed.ts");
 
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -85,9 +86,10 @@ test("a coordinator is excluded from the Running count", () => {
   const runs = listRuns(index);
   const coordinator = runs.find((run) => run.rootId === "thr_queue");
   assert.equal(coordinator.workItems, 8, "the queue is a standing coordinator");
-  const counted = scopeRuns(runs, ANY_SCOPE);
-  assert.ok(!counted.some((run) => run.rootId === "thr_queue"), "the coordinator is not a run in the list");
-  assert.equal(statusCounts(counted).get("running"), 2, "the lone run and the working item, not the coordinator");
+  const rows = buildFeed(runs, null);
+  assert.ok(rows.some((row) => row.key === "coordinator:thr_queue"), "the live queue is a row of its own");
+  assert.ok(!rows.some((row) => row.key === "run:thr_queue"), "the coordinator is not a run in the list");
+  assert.equal(feedCounts(rows).get("running"), 2, "the lone run and the working item, not the coordinator");
 });
 
 test("the status line of a run that needs you says so first", () => {
@@ -149,26 +151,16 @@ test("a run names its seats, its outcome and its review rounds", () => {
   assert.equal(working.outcome, null, "a run in flight has no outcome yet");
 });
 
-test("the list filters by who started the work and the machine it runs on", () => {
-  const run = (rootId, starter, hostLabel, partOf = null) => ({ rootId, starter: { kind: starter === "You" ? "you" : "automation", label: starter }, hostLabel, partOf, workItems: null });
-  const queue = { ...run("thr_queue", "You", "Mac mini"), workItems: 2 };
+test("Mine is the work you started: a work item is yours when you started its coordinator", () => {
+  const run = (rootId, starter, partOf = null) => ({ rootId, title: rootId, taskKey: null, starter: { kind: starter === "You" ? "you" : "automation", label: starter }, partOf, workItems: null, requestedBy: null, startedAt: 0, lastEventAt: 0 });
   const runs = [
-    queue,
-    run("thr_item", "Merge queue", "Mac mini", { rootId: "thr_queue", title: "Merge queue" }),
-    run("thr_nightly", "Nightly sweep", "Mac mini"),
-    run("thr_mine", "You", "MacBook Pro"),
-    run("thr_nowhere", "You", null),
+    { ...run("thr_queue", "You"), workItems: 2, live: true },
+    run("thr_item", "Merge queue", { rootId: "thr_queue", title: "Merge queue" }),
+    run("thr_nightly", "Nightly sweep"),
+    run("thr_mine", "You"),
   ];
-  const coordinators = coordinatorsIn(runs);
-  assert.equal(personOf(runs[1], coordinators), "You", "a work item is from whoever started its coordinator");
-  assert.deepEqual(scopeRuns(runs, { person: "You", machine: null }).map((entry) => entry.rootId), ["thr_item", "thr_mine", "thr_nowhere"]);
-  assert.deepEqual(scopeRuns(runs, { person: null, machine: "Mac mini" }).map((entry) => entry.rootId), ["thr_item", "thr_nightly"]);
-  assert.deepEqual(scopeRuns(runs, { person: "You", machine: "Unknown machine" }).map((entry) => entry.rootId), ["thr_nowhere"]);
-  assert.deepEqual(scopeOptions(scopeRuns(runs, ANY_SCOPE), machineOf), [
-    { value: "Mac mini", count: 2 },
-    { value: "MacBook Pro", count: 1 },
-    { value: "Unknown machine", count: 1 },
-  ]);
+  const mine = filterFeed(buildFeed(runs, null), { who: "mine", status: null, query: "", range: null }).map((row) => row.key);
+  assert.deepEqual(mine.sort(), ["coordinator:thr_queue", "run:thr_item", "run:thr_mine"]);
 });
 
 // NM-3477: a run row is its status, its title and one line: state, time and who started it.
@@ -222,13 +214,13 @@ test("while the Discord plugin cannot say who asked, a run it started has an unk
   assert.deepEqual(unknown.requestedBy, { name: null, githubLogin: null, via: "discord" });
   assert.equal(summarize(index, "thr_mine").requestedBy, null);
   assert.equal(starterName(unknown), "a Discord user");
-  assert.equal(personOf(unknown, new Map()), "A Discord user");
+  assert.equal(runSource(unknown), "Discord · a Discord user");
   assert.equal(slimLine({ ...unknown, status: "running" }, unknown.startedAt + 5 * MIN), "Running, started 5 min ago · by a Discord user");
 });
 
-test("a run started from Discord is the requester's in the Started by filter", () => {
+test("a run started from Discord names the requester as its source", () => {
   const run = { rootId: "r", partOf: null, starter: { kind: "unknown", label: "Unknown" }, requestedBy: { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" } };
-  assert.equal(personOf(run, new Map()), "Avery Lane");
+  assert.equal(runSource(run), "Discord · Avery Lane");
   assert.equal(starterName({ ...run, requestedBy: null, starter: { kind: "you", label: "You" } }), "you");
 });
 

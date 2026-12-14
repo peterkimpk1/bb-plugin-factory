@@ -199,15 +199,17 @@ const textOf = (html) => html.replace(/<[^>]+>/g, " ").replace(/&[#a-z0-9]+;/gi,
 
 function renderRuns(subPath = "") {
   forgetReads();
+  // The page reads the real clock.
+  const now = Date.now();
   const runsView = {
     runs: [
-      run("thr_running", { title: "Fix the ingest", status: "running", lastEventAt: NOW - 5 * MIN }),
-      run("thr_retired", { title: "Old merge queue", workItems: 40, live: false, lastEventAt: NOW - 3 * DAY }),
+      run("thr_running", { title: "Fix the ingest", status: "running", startedAt: now - HOUR, lastEventAt: now - 5 * MIN }),
+      run("thr_retired", { title: "Old merge queue", workItems: 40, live: false, startedAt: now - 9 * DAY, lastEventAt: now - 3 * DAY }),
     ],
     checkIns: NO_CHECK_INS,
     sources: { indexedAt: NOW, threads: 2, pendingThreads: 0, unavailable: [] },
   };
-  for (const [key, value] of Object.entries({ runs_list: runsView, contributors_list: contributors([pr(10)]) })) keepRead(key, { value, text: readText(value) });
+  for (const [key, value] of Object.entries({ runs_list: runsView, contributors_list: contributors([pr(10, { createdAt: now - DAY, updatedAt: now - 2 * HOUR })]) })) keepRead(key, { value, text: readText(value) });
   const host = { useChanged() {}, go: () => {}, runsList: () => new Promise(() => {}), contributorsList: () => new Promise(() => {}) };
   const html = renderToStaticMarkup(createElement(HostProvider, { value: host }, createElement(FactoryPage, { subPath })));
   return { html, text: textOf(html) };

@@ -51,21 +51,6 @@ export function seatLine(run: Pick<RunSummary, "threadCount" | "seats">): string
   return `${agents} · ${shown.join(", ")}${known.length > 2 ? ", …" : ""}`;
 }
 
-/** Narrow the list to runs from one person, on one machine, or both; null is anyone, anywhere. */
-export type RunScope = { person: string | null; machine: string | null };
-export const ANY_SCOPE: RunScope = { person: null, machine: null };
-
-/**
- * Who a run is from: whoever started it, and for a work item whoever started
- * its coordinator, since the coordinator thread started the item. A run
- * started from Discord is the person whose message started it.
- */
-export function personOf(run: Pick<RunSummary, "partOf" | "starter" | "requestedBy">, coordinators: ReadonlyMap<string, Pick<RunSummary, "starter" | "requestedBy">>): string {
-  const from = coordinators.get(run.partOf?.rootId ?? "") ?? run;
-  if (from.requestedBy) return from.requestedBy.name ?? "A Discord user";
-  return from.starter.label;
-}
-
 /** Who started a run, as a run's line names them: "you", "Avery Lane from Discord", "Docs desk". */
 export function starterName(run: Pick<RunSummary, "starter" | "requestedBy">): string {
   if (run.requestedBy) return run.requestedBy.name === null ? "a Discord user" : `${run.requestedBy.name} from Discord`;
@@ -95,40 +80,4 @@ export function slimLine(
     state = run.endedAt != null ? `${word} ${ago(run.endedAt, now)}` : updated !== null ? `${word} · PR updated ${ago(updated, now)}` : word;
   } else state = `${OUTCOME_WORD[run.outcome ?? ""] ?? "Complete"} ${ago(run.endedAt ?? run.since ?? run.lastEventAt ?? run.startedAt, now)}`;
   return `${state} · by ${starterName(run)}`;
-}
-
-export function machineOf(run: Pick<RunSummary, "hostLabel">): string {
-  return run.hostLabel ?? "Unknown machine";
-}
-
-export function coordinatorsIn(runs: readonly RunSummary[]): Map<string, RunSummary> {
-  return new Map(runs.filter((run) => run.workItems !== null).map((run) => [run.rootId, run]));
-}
-
-/** The runs the Runs list counts and filters: never a coordinator, and only those in scope. */
-export function scopeRuns(runs: readonly RunSummary[], scope: RunScope): RunSummary[] {
-  const coordinators = coordinatorsIn(runs);
-  return runs.filter(
-    (run) => run.workItems === null && (scope.person === null || personOf(run, coordinators) === scope.person) && (scope.machine === null || machineOf(run) === scope.machine),
-  );
-}
-
-/** Each person or machine the runs name, with how many runs, the most first; the chosen one stays listed at 0. */
-export function scopeOptions(runs: readonly RunSummary[], key: (run: RunSummary) => string, chosen: string | null = null): { value: string; count: number }[] {
-  const counts = new Map<string, number>(chosen === null ? [] : [[chosen, 0]]);
-  for (const run of runs) counts.set(key(run), (counts.get(key(run)) ?? 0) + 1);
-  return [...counts].map(([value, count]) => ({ value, count })).sort((left, right) => right.count - left.count || left.value.localeCompare(right.value));
-}
-
-/** How many runs stand in each status. */
-export function statusCounts(runs: readonly Pick<RunSummary, "status">[]): Map<RunStatus, number> {
-  const counts = new Map<RunStatus, number>();
-  for (const run of runs) counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
-  return counts;
-}
-
-/** Failed and Blocked read oldest first, so the pile shows what has sat longest; everything else newest first. */
-export function listOrder(status: RunStatus | null): (left: RunSummary, right: RunSummary) => number {
-  if (status === "failed" || status === "blocked") return (left, right) => (left.since ?? left.startedAt) - (right.since ?? right.startedAt);
-  return (left, right) => right.startedAt - left.startedAt;
 }

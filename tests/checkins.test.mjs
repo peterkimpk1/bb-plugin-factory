@@ -5,8 +5,6 @@
 import "./resolve.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { MIN, T0, raw, resetSeq, thread } from "./fixtures.mjs";
 
 const { DAY_MS, dueLabel, isStalledRun, isStalledTask, lastDay, needsYou, runMoves, selectCheckIns, stalled } = await import("../src/checkins.ts");
@@ -14,7 +12,6 @@ const { askerIn, buildCheckIns, gateFor, statusChangeIn } = await import("../src
 const { NO_CHECK_INS } = await import("../src/contract.ts");
 const { deriveActivity, slimEvent } = await import("../src/events.ts");
 const { buildIndex, listRuns } = await import("../src/view.ts");
-const { CheckInBar } = await import("../src/ui/checkin-bar.ts");
 const { parseRoute, routePath } = await import("../src/ui/routes.ts");
 
 const HOUR = 60 * MIN;
@@ -363,30 +360,6 @@ test("a decision names its asker's run, else its parent's run, else its own key'
       ["NM-32", null],
     ],
   );
-});
-
-// ---------- the control ----------
-
-test("the check-in bar shows each filter with its count, marks the one on, and tints Needs you while it holds something", () => {
-  const counts = { all: 12, "needs-you": 3, stalled: 0, "last-24-hours": 5 };
-  const html = renderToStaticMarkup(createElement(CheckInBar, { value: "stalled", counts, onChange: () => {} }));
-  assert.match(html, /role="group" aria-label="Check-ins"/);
-  for (const [label, count] of [["All", 12], ["Needs you", 3], ["Stalled", 0], ["Last 24 hours", 5]]) assert.match(html, new RegExp(`>${label}<span[^>]*>${count}</span></button>`));
-  assert.match(html, /aria-pressed="true"[^>]*data-check-in="stalled"/);
-  assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 1);
-  assert.match(html, /data-check-in="needs-you" class="[^"]*border-amber-500/);
-  const calm = renderToStaticMarkup(createElement(CheckInBar, { value: "all", counts: { ...counts, "needs-you": 0 }, onChange: () => {} }));
-  assert.doesNotMatch(calm, /border-amber-500/);
-});
-
-test("clicking a filter switches to it; clicking the one already on does nothing", () => {
-  const picked = [];
-  const bar = CheckInBar({ value: "all", counts: { all: 1, "needs-you": 0, stalled: 0, "last-24-hours": 0 }, onChange: (next) => picked.push(next) });
-  const buttons = new Map(bar.props.children.map((button) => [button.props["data-check-in"], button]));
-  buttons.get("needs-you").props.onClick();
-  buttons.get("last-24-hours").props.onClick();
-  buttons.get("all").props.onClick();
-  assert.deepEqual(picked, ["needs-you", "last-24-hours"]);
 });
 
 test("each filter has its own path, so Needs you can be bookmarked; All stays the plain Runs path", () => {

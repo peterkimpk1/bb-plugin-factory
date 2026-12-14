@@ -6,22 +6,23 @@ A BB plugin that answers three questions about agent work:
 - who started each one,
 - where each one stands.
 
-It adds a **Factory** panel with five pages:
+It adds a **Factory** panel with four pages:
 
-- **Runs**: one row per run, where a run is a root thread plus its
-  descendants. Each row is its status, its title and one line: its state,
-  how long, and who started it (you, a bot desk, an automation, a parent
-  thread, or a person through Discord). Why it stands there is the row's
-  tooltip; the project, machine, models, branch, task and pull request are
-  on the run page. A standing coordinator, such as the merge queue thread,
-  heads the list as a row of its own. Three check-in filters sit over the
-  list, each in place of one of Chief's daily check-ins (see below).
-- **Contributors**: each collaborator's Discord requests, issues and pull
-  requests over the last 30 days, what waits on your review first. GitHub is
-  read in the background with `gh`; Discord comes from the Discord plugin.
-  A pull request no run on this BB made opens its own page: head SHA, hosted
-  checks with links, the contributor's published receipt kept apart from
-  your qualification, and attached screenshots.
+- **Runs**: every run on this BB and every collaborator's work, in one list,
+  newest activity first. A run is a root thread plus its descendants. Each
+  row is its status, its title, its source (BB, Discord and who asked,
+  GitHub and who opened it, a coordinator, a desk) and when it last moved.
+  How it stands and who started it are the row's tooltip; the project,
+  machine, models, branch, task and pull request are on the run page. A
+  standing coordinator, such as the merge queue thread, is a row only while
+  it is live; a retired or idle one is left out. A collaborator's pull
+  request, issue or Discord request that no run here made is a row of its
+  own, read in the background with `gh` and from the Discord plugin; a pull
+  request opens its own page (head SHA, hosted checks with links, the
+  contributor's published receipt kept apart from your qualification, and
+  attached screenshots). One row of filters sits over the list: Mine or
+  All, Needs you, Running, Complete, Failed, Blocked, Stalled while
+  something has, a date range and the search (see below).
 - **Run page**: the run's facts (why, started by, pull request and checks,
   branch, task, machine, agents, part of), then a timeline beside the selected agent's conversation: each
   message sent to it and each turn's closing reply, as plain text from the
@@ -120,17 +121,26 @@ the command formats.
 
 ## Check-ins
 
-The Runs page has four filters: **All** (the default), **Needs you**,
-**Stalled** and **Last 24 hours**. Each of the last three replaces one of
-Chief's daily check-in automations, so Peter opens it when he wants it
-instead of reading a post at a fixed time. Each has its own path, so a filter
-can be bookmarked: `runs/needs-you`, `runs/stalled`, `runs/last-24-hours`.
-Each chip shows how many rows it holds. Started by, Machine and the search
-narrow every filter and its count.
+The Runs page's filters are one row. **Mine** or **All** picks whose work
+(Mine is what you started, a work item included when you started its
+coordinator). **Running**, **Complete**, **Failed** and **Blocked** narrow
+the list to a status. The **date range** (the last 24 hours, 7, 14 or 30
+days, or between two dates, shared with the Dashboard) keeps what was active
+in it. The search matches a title, task key, coordinator, person or
+`repo#number`. Each chip counts what the others leave.
+
+**Needs you** and **Stalled** are check-ins: each replaces one of Chief's
+daily check-in automations, so Peter opens it when he wants it instead of
+reading a post at a fixed time. Each has its own path, so it can be
+bookmarked: `runs/needs-you`, `runs/stalled`. Stalled shows only while
+something has stalled. The morning brief, `runs/last-24-hours`, opens from
+the list's footer while the range is the last 24 hours. Mine or All and the
+search narrow every check-in; the range does not, since a check-in is about
+now.
 
 | Filter | Replaces | What it lists |
 | --- | --- | --- |
-| Needs you | 21:30 decision sweep | Open BB Tasks tasks labelled `decision` or `approval`, by due date, with a link to the task and to the run that asked; then runs waiting on you |
+| Needs you | 21:30 decision sweep | Open BB Tasks tasks labelled `decision` or `approval`, by due date, with a link to the task and to the run that asked; then runs waiting on you; then collaborators' pull requests ready for your review |
 | Stalled | 12:30 midday sweep | In-progress tasks with no live thread and no wake gate, where neither the task nor its threads moved for 24 hours or more; then runs working or blocked with no new event for 24 hours or more |
 | Last 24 hours | 07:00 morning brief | Runs that started, failed, ended, merged or closed in the last 24 hours; then task status changes in that time, for the tasks Factory reads |
 

@@ -315,6 +315,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     stage,
     pr,
     workItems: index.standing.get(rootId)?.length ?? null,
+    live: index.standing.has(rootId) ? coordinatorLive(index, root) : null,
     partOf: coordinator === undefined ? null : { rootId: coordinator.id, title: coordinator.title },
     outcome,
     reviewRounds,
@@ -322,6 +323,15 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     branch: root.branch,
     requestedBy: requesterOf(index, rootId),
   };
+}
+
+/** A standing coordinator idle longer than this is not listed: retired, or waiting on a long gate. */
+export const COORDINATOR_LIVE_MS = 60 * 60_000;
+
+function coordinatorLive(index: Index, root: ThreadFacts): boolean {
+  if (root.archivedAt !== null) return false;
+  if (isWorking(root) || root.hasPendingInteraction) return true;
+  return index.snapshot.now - threadMovedAt(index, root) < COORDINATOR_LIVE_MS;
 }
 
 function requesterOf(index: Index, rootId: string): RunSummary["requestedBy"] {

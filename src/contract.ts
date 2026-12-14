@@ -101,6 +101,12 @@ export const runSummarySchema = z.object({
    * but could not say who asked: unknown, never the ordinary starter.
    */
   requestedBy: z.object({ name: z.string().nullable(), githubLogin: z.string().nullable(), via: z.literal("discord") }).nullable(),
+  /**
+   * For a standing coordinator: its own thread is not archived and is working,
+   * waiting on a question, or moved in the last hour. Runs lists only a live
+   * one. Null for any other run.
+   */
+  live: z.boolean().nullable().optional(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 

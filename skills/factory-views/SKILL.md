@@ -1,34 +1,40 @@
 ---
 name: factory-views
-description: Read the Factory panel (Runs, its Needs you, Stalled and Last 24 hours check-ins, run page, Contributors, Dashboard, Engineering) and configure its per-project commands and GitHub repositories. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what needs Peter, what has stalled, what moved in the last day, what a collaborator has open on GitHub or asked in Discord, what the Factory dashboard shows, which factory rules fired or which proposals moved their score, or how to set the Factory plugin's metrics, verification or engineering command or Contributors repositories.
+description: Read the Factory panel (Runs with contributors' work, its Needs you, Stalled and Last 24 hours check-ins, run page, a contributor's page, Dashboard, Engineering) and configure its per-project commands and GitHub repositories. Use when someone asks what runs are in flight, who started a run, why a run is waiting, what needs Peter, what has stalled, what moved in the last day, what a collaborator has open on GitHub or asked in Discord, what the Factory dashboard shows, which factory rules fired or which proposals moved their score, or how to set the Factory plugin's metrics, verification or engineering command or Contributors repositories.
 ---
 
 # Factory views
 
 Factory is a BB plugin that reads, except for one message box. It adds a
-**Factory** panel with five pages:
+**Factory** panel with four pages:
 
-- **Runs**: one row per run. A run is a root thread plus all its
-  descendants. Each row is its status, its title and one line: its state,
-  how long, and who started it ("Waiting on you for 12m · by you",
-  "Running, started 40 min ago · by Avery Lane from Discord"). Why the run
-  stands where it does is the row's tooltip and the run page's **Why**: a
-  waiting run names the question; a blocked run says "Blocked for 3d" and
-  the first line of the task's latest `Blocked:` comment (or that there is
-  none); a failed run gives the first line of its last error; a run that
-  ended says how (below). Its machine, agents and models, branch, task key,
-  pull request with checks, and coordinator are on the run page. Filters:
-  **Started by** (a work item counts as whoever started its coordinator; a
-  run Claudia started from a Discord message counts as that person),
-  **Machine**, then Waiting on you, Running, Blocked, Failed, Complete. This
-  BB sees only its own runs: a collaborator's work reaches you through
-  GitHub and Discord, on Contributors, so an empty filter never means they
-  have none. Failed and Blocked list oldest first, so what has sat longest
-  leads; the rest newest first. Each standing coordinator (below) heads the
-  full list as a row of its own: how many of its work items need you, then
-  what is working, failed and blocked, then how many items it has started.
-  Over the list sit the check-in filters (below): All, Needs you, Stalled
-  and Last 24 hours.
+- **Runs**: every run on this BB and every collaborator's work in one list
+  (NM-3873), newest activity first, whatever the status. A run is a root
+  thread plus all its descendants. Each row is its status icon, its title,
+  its source and when it last moved ("5 min ago"). The source is BB,
+  "Discord · <who asked>", "GitHub · <who opened it>", Coordinator for a
+  work item, or a desk's name. How the run stands and who started it
+  ("Waiting on you for 12m · by you", "Running, started 40 min ago · by
+  Avery Lane from Discord"), then why, is the row's tooltip and the run
+  page's **Why**: a waiting run names the question; a blocked run says
+  "Blocked for 3d" and the first line of the task's latest `Blocked:`
+  comment (or that there is none); a failed run gives the first line of its
+  last error; a run that ended says how (below). Its machine, agents and
+  models, branch, task key, pull request with checks, and coordinator are on
+  the run page. A standing coordinator (below) is a row only while it is
+  live, with how many of its work items need you, then what is working,
+  failed and blocked, then how many items it has started; a retired or idle
+  one is left out. A collaborator's pull request, issue or Discord request
+  that no run here made is a row of its own (see Contributors' work, below);
+  one a run here made shows once, as its run. A pull request's status is
+  Waiting on you when it is ready for your review, Failed with failing
+  checks, Blocked when changes were requested, Running while open or draft
+  otherwise, and Complete once merged or closed. An issue has no status.
+  The filters are one row (see Check-ins): **Mine** or **All**, **Needs
+  you**, **Running**, **Complete**, **Failed**, **Blocked**, **Stalled**
+  while something has, a **date range** and the search. This BB sees only
+  its own runs: a collaborator's work reaches you through GitHub and
+  Discord, so an empty filter never means they have none.
 - **Run page**: under the title, the run's facts: Why, Started by (with
   Discord when it began there), Pull request with its checks, Branch, Task,
   Machine, Agents and models, and Part of (its coordinator). Then the
@@ -70,23 +76,25 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   way). A right, middle or modified click is the browser's. In BB's desktop
   app, which has no link menu, a right click offers **Open in browser** and
   **Copy link**. Only an https URL on github.com becomes a link.
-- **Contributors**: one row per person other than you, keyed by GitHub
-  login, with their Discord requests, issues and pull requests over the last
-  30 days. People who need you lead: an open pull request that is not sent
-  back with checks passing or none waits on your review, since only you
-  merge. Discord requests are Claudia's reply threads, from the Discord
-  plugin (`contributors.threads` and `starts.authors`). They join a person
-  only through the GitHub login entered on the Discord plugin's People page,
-  never by name. A Discord author without one has a row of their own, badged
-  "Not linked to GitHub" (named, or "Discord user" and the last four digits
-  of their ID). Open counts are state, so an open pull request or issue
-  counts whatever its age; the window bounds activity, and the person page
-  lists older open ones in their own group. A person with more open pull
-  requests than the limit carries an "N open PRs" badge; nothing is blocked.
-  A person's page leads with what needs you, then Discord requests, pull
-  requests (open, merged, closed) and issues. A pull request any thread of a
-  run on this BB made links to that run; an open one with none says "Summary
-  missing". A pull request no run here made opens its own page in Factory
+- **Contributors' work** (on Runs; NM-3477, merged into Runs by NM-3873):
+  each person other than you, keyed by GitHub login, with their Discord
+  requests, issues and pull requests over the last 30 days. An open pull
+  request that is not sent back with checks passing or none waits on your
+  review, since only you merge, and is listed under Needs you. Discord
+  requests are Claudia's reply threads, from the Discord plugin
+  (`contributors.threads` and `starts.authors`). They join a person only
+  through the GitHub login entered on the Discord plugin's People page,
+  never by name. A Discord author without one is a person of their own,
+  badged "Not linked to GitHub" (named, or "Discord user" and the last four
+  digits of their ID). A person's page (`contributors/<person>`, from a pull
+  request page's breadcrumb) leads with what needs you, then Discord
+  requests, pull requests (open, merged, closed) and issues; open counts are
+  state, so an open pull request or issue counts whatever its age, and the
+  page lists older open ones in their own group. A person with more open
+  pull requests than the limit carries an "N open PRs" badge; nothing is
+  blocked. A pull request any thread of a run on this BB made links to that
+  run; an open one with none says "Summary missing". A pull request no run
+  here made opens its own page in Factory
   (`contributors/<person>/pr/<owner>/<name>/<number>`), with GitHub one click
   away: its head SHA, the head commit's hosted checks with their links, the
   verification receipts published on it, and screenshots from its
@@ -94,17 +102,19 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   they produced on their own machine; your qualification is a receipt
   posted by one of your GitHub logins at the exact head. The page says which
   is which, and whether each is for the current head, an older one, or
-  missing. Your own work is left out: the logins in **Your GitHub logins**,
-  else the account `gh` is signed in as (the footer says which). Contributors
-  is read on its own loop after each index pass, so a slow GitHub or Discord
-  never holds up Runs: GitHub with `gh` on the first connected machine,
-  never from a page. A source that did not answer says so, and its counts
-  read "Unavailable", never 0. A GitHub failure is one of four fixed
-  reasons (not signed in, rate limited, timed out, failed); what `gh` printed
-  is in the plugin log only. When Discord's requests read but who asked for
-  its runs does not, Discord reads as partly unavailable and a run it started
-  says "a Discord user" until the Discord plugin can say who. Merge
-  coordinator threads are runs, never contributors.
+  missing. An issue row opens on GitHub. Your own work is left out: the
+  logins in **Your GitHub logins**, else the account `gh` is signed in as.
+  The old `contributors` path opens Runs. Contributors is read on its own
+  loop after each index pass, so a slow GitHub or Discord never holds up
+  Runs: GitHub with `gh` on the first connected machine, never from a page.
+  A source that did not answer is named in the Runs footer ("Not answering:
+  GitHub"), and on a person's page its counts read "Unavailable", never 0.
+  A GitHub failure is one of four fixed reasons (not signed in, rate
+  limited, timed out, failed); what `gh` printed is in the plugin log only.
+  When Discord's requests read but who asked for its runs does not, Discord
+  reads as partly unavailable and a run it started says "a Discord user"
+  until the Discord plugin can say who. Merge coordinator threads are runs,
+  never contributors.
 - **Dashboard**: renders the JSON printed by the project's metrics command,
   on two tabs: Productivity, and Spending (cost per merged PR, spend by day,
   seat, stage, model and epic, and the three scorers). A date range picker
@@ -135,18 +145,29 @@ Factory is a BB plugin that reads, except for one message box. It adds a
 
 ## Check-ins
 
-The Runs tab's four filters are **All** (the default), **Needs you**,
-**Stalled** and **Last 24 hours**. Each of the last three replaces one of
-Chief's daily check-in automations. Each has its own path in the panel
-(`runs/needs-you`, `runs/stalled`, `runs/last-24-hours`), so it can be
-bookmarked, and the run page's breadcrumb returns to the filter you came
-from. Each chip shows its count; Needs you is tinted amber while it holds
-something. Started by, Machine and the search apply to every filter, and
-each chip counts what they leave; the status chips belong to All. A run
-matches the search on its title, task key or coordinator; a task row on its
-key or title. While Started by or Machine is set, a task row shows only when
-the run it names is in scope, so a task that names no run shows only with
-both on All. A task row opens the task in BB Tasks; **Open run** opens the
+The Runs tab's filters are one row. **Mine** or **All** (All by default)
+picks whose work: Mine is what you started, a work item included when you
+started its coordinator, and never a collaborator's. **Running**,
+**Complete**, **Failed** and **Blocked** narrow the list to one status;
+pressing the one on clears it. The **date range** (Last 24 hours, 7, 14 or
+30 days, or whole UTC days between two dates; shared with the Dashboard,
+7 days by default) keeps a row that was active in it: started before its
+end and last moved after its start. The search matches a title, task key,
+coordinator, source, person or `repo#number`. The status chips count what
+Mine or All, the range and the search leave.
+
+**Needs you**, **Stalled** and **Last 24 hours** are the check-ins, each in
+place of one of Chief's daily check-in automations. Each has its own path in
+the panel (`runs/needs-you`, `runs/stalled`, `runs/last-24-hours`), so it can
+be bookmarked, and the run page's breadcrumb returns to the filter you came
+from. Needs you is always on the row and tinted amber while it holds
+something; Stalled shows while something has stalled; Last 24 hours opens
+from the list's footer while the range is the last 24 hours. Each shows its
+count. Mine or All and the search apply to every check-in; the range does
+not, since a check-in is about now. A run matches the search on its title,
+task key or coordinator; a task row on its key or title. On Mine, a task row
+shows only when the run it names is yours, so a task that names no run shows
+only on All. A task row opens the task in BB Tasks; **Open run** opens the
 run it names. They only read.
 
 **Needs you** replaces the 21:30 decision sweep. It lists:
@@ -161,6 +182,9 @@ run it names. They only read.
 - Runs waiting on you: runs whose status is Waiting on you (an open
   question, a Trail gate, or an open `decision` task under the run's task),
   waiting longest first.
+- Pull requests waiting on your review: a collaborator's open pull request
+  no run here made, not sent back, with checks passing or none, newest
+  activity first.
 
 Empty, it says "Nothing needs you".
 
@@ -301,9 +325,11 @@ over at least 2 days, such as the merge queue thread. Its children are its
 work items. Each one is a run in the list, with its own status and pull
 request, and opens as its own run page: the child and its descendants, with
 the coordinator under **Part of**. The status
-filters and counts see the work items, never the coordinator, which is
-always running. The coordinator's own run page covers
-all its threads, one span at a time.
+filters and counts see the work items, never the coordinator. Runs lists the
+coordinator itself only while it is live: its own thread is not archived and
+is working, waiting on a question, or moved in the last hour. A retired
+coordinator, or one idle on a long gate, is left out; its work items stay.
+The coordinator's own run page covers all its threads, one span at a time.
 
 On the timeline, idle gaps over 15 minutes collapse into one band, the
 quiet stretch between two loaded spans included. The band names the reason when one signal covers at least half the gap: a question, a
