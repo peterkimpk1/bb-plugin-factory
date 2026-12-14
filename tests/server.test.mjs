@@ -442,13 +442,20 @@ const TWO_HOSTS = {
     { id: "host_mbp", name: "MacBook Pro" },
   ],
 };
+/** The bare document for the range a filled command names, as metrics:factory prints it. */
+const windowed = (command) => {
+  const match = /--since (\S+) --until (\S+) --json/.exec(command ?? "");
+  if (match === null) return BARE;
+  const doc = JSON.parse(BARE);
+  return JSON.stringify({ ...doc, window: { ...doc.window, since: match[1], until: match[2] } });
+};
 /** BB's server runs on the mini: only its worker finds the plugin's store. */
 const storeOnMini = (overrides = {}) => (call) => {
   if (call.method === "spending") {
     if (call.hostId !== "host_mini") return { local: false, spending: null, error: null, durationMs: 3 };
     return { local: true, spending: JSON.stringify(SPEND), error: null, durationMs: 9000, ...overrides };
   }
-  return ran(BARE);
+  return ran(windowed(call.input.command));
 };
 const isoNear = (iso, ms, what) => assert.ok(Math.abs(Date.parse(iso) - ms) < 60_000, `${what}: ${iso} is not near ${new Date(ms).toISOString()}`);
 const filled = (command) => {
@@ -537,7 +544,7 @@ test("Spending comes from the plugin's own store on the BB server host, for the 
   // Spending covers the report's own window, which is the range the command was given.
   const spendCalls = runsOf(hostCalls, "spending");
   const mini = spendCalls.find((call) => call.hostId === "host_mini");
-  const printed = JSON.parse(BARE).window;
+  const printed = filled(runsOf(hostCalls).find((call) => call.hostId === "host_mini").input.command);
   assert.equal(mini.input.since, new Date(printed.since).toISOString());
   assert.equal(mini.input.until, new Date(printed.until).toISOString());
   assert.equal(mini.input.mergedPrs, 53, "cost per merged PR divides by the same report's merged PRs");
@@ -556,11 +563,13 @@ test("a spending read that fails says why, and a report that prints its own spen
     {},
     { ...TWO_HOSTS, hostResult: storeOnMini({ spending: null, error: "No Factory store at /x/data.db." }) },
   );
+  await indexOnce(failing.harness);
   await failing.harness.callRpc("dashboard_refresh", { projectId: "proj_npi" });
   const view = await settled(failing.harness, "dashboard_get");
   const mini = parseMetrics(view.hosts.find((entry) => entry.hostId === "host_mini").output).metrics;
   assert.equal(mini.coverage.spending, "unavailable");
-  assert.ok(mini.coverageNotes.some((note) => /^spending: No Factory store/.test(note)), mini.coverageNotes.join(" | "));
+  assert.ok(mini.coverageNotes.includes("spending: the plugin's store could not be read on Mac mini; the plugin log has the error."), mini.coverageNotes.join(" | "));
+  assert.ok(!mini.coverageNotes.some((note) => note.includes("/x/data.db")), "a path on the machine never reaches the page");
   await failing.harness.dispose();
 
   const printed = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...TWO_HOSTS, hostResult: (call) => (call.method === "spending" ? assert.fail("spending was read again") : ran(METRICS)) });
@@ -569,6 +578,24 @@ test("a spending read that fails says why, and a report that prints its own spen
   assert.deepEqual(parseMetrics(kept.hosts[0].output).metrics.spending, parseMetrics(METRICS).metrics.spending);
   assert.deepEqual(parseMetrics(kept.hosts[0].output).metrics.scorers, parseMetrics(METRICS).metrics.scorers);
   await printed.harness.dispose();
+});
+
+test("a range that starts before the index window reads spending and scorers as unavailable, never complete", async () => {
+  const { harness, hostCalls } = await start({ projectCommands: JSON.stringify([{ project: "proj_npi", metrics: RANGED }]) }, {}, { ...TWO_HOSTS, hostResult: storeOnMini() });
+  await indexOnce(harness);
+  await harness.callRpc("dashboard_refresh", { projectId: "proj_npi", range: "30d" });
+  const view = await settled(harness, "dashboard_get", "proj_npi", "30d");
+  const mini = parseMetrics(view.hosts.find((entry) => entry.hostId === "host_mini").output).metrics;
+  assert.equal(mini.coverage.spending, "unavailable");
+  assert.equal(mini.coverage.scorers, "unavailable");
+  for (const section of ["spending", "scorers"]) {
+    assert.ok(
+      mini.coverageNotes.some((note) => note.startsWith(`${section}: Factory keeps 14 days of runs`)),
+      `${section} says why: ${mini.coverageNotes.join(" | ")}`,
+    );
+  }
+  assert.equal(runsOf(hostCalls, "spending").length, 0, "the store is not read for a range it cannot cover");
+  await harness.dispose();
 });
 
 test("project commands must name BB projects", async () => {

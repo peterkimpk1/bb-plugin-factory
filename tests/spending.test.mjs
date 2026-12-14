@@ -434,7 +434,7 @@ test("a transcript keeps a message once, at its first time with its last usage, 
 // ---------- the ledger route: the plugin's own SQLite store ----------
 
 import Database from "better-sqlite3";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -770,18 +770,46 @@ test("only the machine whose BB daemon talks to a server on loopback holds the s
   assert.equal(isServerHost({}), false);
 });
 
-test("the store's spending for one project prices only that project's threads, with the transcripts found", () => {
+test("the store's spending for one project prices only that project's threads, with the transcripts found", async () => {
   const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
   try {
     const db = new Database(ledgerDatabase(dir), { readonly: true });
     const ledger = readLedger(db);
     db.close();
     const window = { since: "2026-12-01T00:00:00.000Z", until: "2026-12-04T00:00:00.000Z" };
-    const all = fromInput(storeSpendingInput(ledger, { ...window, projectId: "proj_npi", mergedPrs: 3, claudeProjects: claudeProjects(dir) }));
+    const all = fromInput(await storeSpendingInput(ledger, { ...window, projectId: "proj_npi", mergedPrs: 3, claudeProjects: claudeProjects(dir) }));
     nearMoney(all.totals.costUsd, GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0), "the project's threads, per call");
     assert.equal(all.mergedPrs, 3);
-    const other = fromInput(storeSpendingInput(ledger, { ...window, projectId: "proj_other", mergedPrs: 3, claudeProjects: null }));
+    const other = fromInput(await storeSpendingInput(ledger, { ...window, projectId: "proj_other", mergedPrs: 3, claudeProjects: null }));
     assert.equal(other.totals.tokens.processed, 0, "another project's threads are not this project's spend");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a thread with no activity in the range is never read: its transcript is not opened", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const db = new Database(ledgerDatabase(dir), { readonly: true });
+    const ledger = readLedger(db);
+    db.close();
+    const projects = claudeProjects(dir);
+    // thr_burncccc03 ran 12:00 to 12:30 on Dec 2; its transcript can no longer be opened.
+    const quiet = SESSIONS.threads.find((entry) => entry.threadId === "thr_burncccc03");
+    const locked = join(projects, "-fixture", `${quiet.sessionId}.jsonl`);
+    chmodSync(locked, 0o000);
+    try {
+      const after = { since: "2026-12-02T13:00:00.000Z", until: "2026-12-02T13:30:00.000Z" };
+      const input = await storeSpendingInput(ledger, { ...after, projectId: "proj_npi", mergedPrs: null, claudeProjects: projects });
+      assert.ok(!("thr_burncccc03" in input.transcripts), "a thread that ended before the range is not priced from its transcript");
+      assert.ok(!input.threads.some((entry) => entry.id === "thr_burncccc03"), "nor carried into the input");
+      assert.ok("thr_burnaaaa01" in input.transcripts, "a thread active across the range is read");
+      assert.ok(!input.threads.some((entry) => entry.id === "thr_burnfrk05"), "a thread created after the range is not read either");
+      const during = { since: "2026-12-02T12:00:00.000Z", until: "2026-12-02T13:00:00.000Z" };
+      await assert.rejects(storeSpendingInput(ledger, { ...during, projectId: "proj_npi", mergedPrs: null, claudeProjects: projects }), /EACCES/, "inside its range the same transcript is read");
+    } finally {
+      chmodSync(locked, 0o644);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

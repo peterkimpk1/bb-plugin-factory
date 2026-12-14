@@ -132,7 +132,7 @@ export default experimental_defineHostEntry({
         } finally {
           db.close();
         }
-        const input = storeSpendingInput(ledger, { projectId, since, until, mergedPrs, claudeProjects: defaultClaudeProjects() });
+        const input = await storeSpendingInput(ledger, { projectId, since, until, mergedPrs, claudeProjects: defaultClaudeProjects() });
         return { local: true, spending: JSON.stringify(spendingFromInput(input)), error: null, durationMs: Date.now() - started };
       } catch (error) {
         return { local: true, spending: null, error: (error instanceof Error ? error.message : String(error)).slice(0, 300), durationMs: Date.now() - started };

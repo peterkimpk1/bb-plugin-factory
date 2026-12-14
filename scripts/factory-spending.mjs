@@ -50,7 +50,8 @@ async function storeInput() {
   const merged = values["merged-prs"] === undefined ? null : Number(values["merged-prs"]);
   if (merged !== null && !(Number.isInteger(merged) && merged >= 0)) throw new Error("--merged-prs must be a whole number.");
   return storeSpendingInput(ledger, {
-    since: windowBound(values.since ?? "7d", now),
+    // --by-thread prices every record, as Burn does, so without --since it reads every thread in the store.
+    since: values.since === undefined && values["by-thread"] ? new Date(0).toISOString() : windowBound(values.since ?? "7d", now),
     until: values.until === undefined ? new Date(now).toISOString() : windowBound(values.until, now),
     mergedPrs: merged,
     projectId: values.project ?? null,

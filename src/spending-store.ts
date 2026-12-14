@@ -2,8 +2,10 @@
 // token totals, priced per call from Claude Code's transcripts where they are
 // found, the way Burn prices them. The host worker runs this on the BB server
 // host for the Dashboard; scripts/factory-spending.mjs --db runs it by hand.
-// Everything here only reads.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+// Everything here only reads. A thread with no activity in the range is left
+// out before any transcript is opened, and the reads are async, so the host
+// worker stays free for the other commands it runs.
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Ledger, LedgerThreadFacts } from "./ledger";
@@ -36,56 +38,68 @@ export function defaultClaudeProjects(env: NodeJS.ProcessEnv = process.env): str
   return join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
 }
 
-function subagentFiles(dir: string): string[] {
+async function subagentFiles(dir: string): Promise<string[]> {
   let names;
   try {
-    names = readdirSync(dir, { withFileTypes: true });
+    names = await readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
-  return names.flatMap((entry) => {
+  const paths: string[] = [];
+  for (const entry of names) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return subagentFiles(path);
-    return entry.isFile() && entry.name.startsWith("agent-") && entry.name.endsWith(".jsonl") ? [path] : [];
-  });
+    if (entry.isDirectory()) paths.push(...(await subagentFiles(path)));
+    else if (entry.isFile() && entry.name.startsWith("agent-") && entry.name.endsWith(".jsonl")) paths.push(path);
+  }
+  return paths;
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** A session's transcript files (<projects>/<project>/<session>.jsonl and its subagents), or null when none holds it. */
-export function sessionFiles(projectsDir: string, sessionId: string): TranscriptFile[] | null {
+export async function sessionFiles(projectsDir: string, sessionId: string): Promise<TranscriptFile[] | null> {
   if (!SAFE_ID.test(sessionId)) return null;
   let projects;
   try {
-    projects = readdirSync(projectsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    projects = (await readdir(projectsDir, { withFileTypes: true })).filter((entry) => entry.isDirectory());
   } catch {
     return null;
   }
   const files: TranscriptFile[] = [];
   for (const project of projects) {
     const main = join(projectsDir, project.name, `${sessionId}.jsonl`);
-    if (!existsSync(main) || !statSync(main).isFile()) continue;
-    files.push({ content: readFileSync(main, "utf8"), subagent: false });
-    for (const path of subagentFiles(join(projectsDir, project.name, sessionId, "subagents"))) files.push({ content: readFileSync(path, "utf8"), subagent: true });
+    if (!(await isFile(main))) continue;
+    files.push({ content: await readFile(main, "utf8"), subagent: false });
+    for (const path of await subagentFiles(join(projectsDir, project.name, sessionId, "subagents"))) files.push({ content: await readFile(path, "utf8"), subagent: true });
   }
   return files.length === 0 ? null : files;
 }
 
-function found(projects: string, ids: readonly string[]): TranscriptSession[] {
-  return ids.flatMap((sessionId) => {
-    const files = sessionFiles(projects, sessionId);
-    return files === null ? [] : [{ sessionId, files }];
-  });
+async function found(projects: string, ids: readonly string[]): Promise<TranscriptSession[]> {
+  const sessions: TranscriptSession[] = [];
+  for (const sessionId of ids) {
+    const files = await sessionFiles(projects, sessionId);
+    if (files !== null) sessions.push({ sessionId, files });
+  }
+  return sessions;
 }
 
 /** A Claude Code thread's records from its transcripts, as Burn reads them, or null when none is found. */
-function threadTranscripts(thread: LedgerThreadFacts, ledger: Ledger, projects: string) {
+async function threadTranscripts(thread: LedgerThreadFacts, ledger: Ledger, projects: string) {
   const own = [...new Set([...thread.sessionIds, thread.id])].slice(-SESSIONS_MAX).filter((id) => !id.startsWith("thr_"));
-  const sessions = found(projects, own);
+  const sessions = await found(projects, own);
   if (sessions.length === 0) return null;
   // A fork's source: BB's sourceThreadId, and the sessions its copied lines name.
   const source = ledger.threads.find((entry) => entry.id === thread.sourceThreadId);
   const named = forkedFromSessions(sessions);
   const isFork = thread.sourceThreadId !== null || named.length > 0;
-  const parents = found(projects, [...new Set([...(source?.sessionIds ?? []).slice(-SESSIONS_MAX), ...named])]);
+  const parents = await found(projects, [...new Set([...(source?.sessionIds ?? []).slice(-SESSIONS_MAX), ...named])]);
   const fork = isFork ? { parents, since: thread.createdAt ?? Number.NEGATIVE_INFINITY } : null;
   return { records: threadTranscriptRecords(thread.id, sessions, fork), partial: sessions.length < own.length };
 }
@@ -102,9 +116,23 @@ export type StoreSpendingOptions = {
   epics?: Record<string, string>;
 };
 
-/** The spending input for the store's ledger: its threads, their token events and the transcripts found. */
-export function storeSpendingInput(ledger: Ledger, options: StoreSpendingOptions): SpendingCommandInput {
-  const threads = options.projectId === null ? ledger.threads : ledger.threads.filter((thread) => thread.projectId === options.projectId);
+/**
+ * Whether a thread was active in [since, until): created before the range ends
+ * and its last recorded event (a request, its identity or a token total) at or
+ * after the range starts. Anything else has nothing in the range to price.
+ */
+function activeIn(thread: LedgerThreadFacts, events: Ledger["events"], since: number, until: number): boolean {
+  const own = events[thread.id] ?? [];
+  const first = thread.createdAt ?? own[0]?.at ?? Number.NEGATIVE_INFINITY;
+  const last = own.reduce((latest, event) => Math.max(latest, event.at), thread.createdAt ?? Number.NEGATIVE_INFINITY);
+  return first < until && last >= since;
+}
+
+/** The spending input for the store's ledger: its threads active in the range, their token events and the transcripts found. */
+export async function storeSpendingInput(ledger: Ledger, options: StoreSpendingOptions): Promise<SpendingCommandInput> {
+  const since = Date.parse(options.since);
+  const until = Date.parse(options.until);
+  const threads = ledger.threads.filter((thread) => (options.projectId === null || thread.projectId === options.projectId) && activeIn(thread, ledger.events, since, until));
   const kept = new Set(threads.map((thread) => thread.id));
   const transcripts: NonNullable<SpendingCommandInput["transcripts"]> = {};
   const notes: string[] = [];
@@ -113,7 +141,7 @@ export function storeSpendingInput(ledger: Ledger, options: StoreSpendingOptions
     let partial = 0;
     for (const thread of threads) {
       if (thread.providerId !== "claude-code" || thread.sessionIds.length === 0) continue;
-      const read = threadTranscripts(thread, ledger, options.claudeProjects);
+      const read = await threadTranscripts(thread, ledger, options.claudeProjects);
       if (read === null) {
         missing += 1;
         continue;

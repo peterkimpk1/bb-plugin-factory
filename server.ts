@@ -84,6 +84,7 @@ const COMMAND_TIMEOUT_MS = 5 * 60_000;
 /** factory:score runs metrics:factory and verify:failures before it scores, so it gets the longest run the host allows. */
 const COMMAND_TIMEOUTS: Record<CommandKind, number> = { metrics: COMMAND_TIMEOUT_MS, verification: COMMAND_TIMEOUT_MS, engineering: COMMAND_TIMEOUT_MAX_MS };
 const DAY_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
 const RASTER = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Pages refetch on the change signal at most this often. */
 const PUBLISH_GAP_MS = 2_000;
@@ -1806,34 +1807,50 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     const coverage = { ...(typeof doc.coverage === "object" && doc.coverage !== null ? (doc.coverage as Record<string, unknown>) : {}) };
     const notes = Array.isArray(doc.coverageNotes) ? [...(doc.coverageNotes as unknown[])] : [];
     let changed = false;
+    // Spending and the scorers both read the run index, which keeps the last `windowDays` days (an hour's slack
+    // covers the command's own run time). A range that starts before that would read as complete on part of
+    // its days, so both say unavailable, and why, instead.
+    const kept = (await settings.get()).windowDays;
+    const beyondIndex = since < Date.now() - kept * DAY_MS - HOUR_MS;
+    const beyondNote = `Factory keeps ${kept} days of runs (Days of runs to index), so it cannot cover a range that starts earlier. Pick a range inside the last ${kept} days.`;
     if (!("spending" in doc)) {
-      const mergedPrs = parsed.metrics.coverage.pullRequests === "complete" ? parsed.metrics.totals.prsMerged : null;
-      try {
-        const answer = await host.call(
-          "spending",
-          { projectId, since: new Date(since).toISOString(), until: new Date(until).toISOString(), mergedPrs },
-          { hostId, timeoutMs: COMMAND_TIMEOUT_MS + 15_000 },
-        );
-        if (answer.local) {
-          changed = true;
-          if (answer.spending !== null) {
-            const section = JSON.parse(answer.spending) as { notes?: unknown };
-            const kept = (await settings.get()).windowDays;
-            const older = since < Date.now() - kept * DAY_MS ? [`The store keeps threads active in the last ${kept} days (Days of runs to index), so older spend is not counted.`] : [];
-            doc.spending = { ...section, notes: [...(Array.isArray(section.notes) ? section.notes : []), ...older] };
-            coverage.spending = "complete";
-          } else {
-            coverage.spending = "unavailable";
-            notes.push(`spending: ${answer.error ?? "the plugin's store could not be read."}`);
+      if (beyondIndex) {
+        coverage.spending = "unavailable";
+        notes.push(`spending: ${beyondNote}`);
+        changed = true;
+      } else {
+        const mergedPrs = parsed.metrics.coverage.pullRequests === "complete" ? parsed.metrics.totals.prsMerged : null;
+        try {
+          const answer = await host.call(
+            "spending",
+            { projectId, since: new Date(since).toISOString(), until: new Date(until).toISOString(), mergedPrs },
+            { hostId, timeoutMs: COMMAND_TIMEOUT_MS + 15_000 },
+          );
+          if (answer.local) {
+            changed = true;
+            if (answer.spending !== null) {
+              doc.spending = JSON.parse(answer.spending);
+              coverage.spending = "complete";
+            } else {
+              // What the read printed can name paths on that machine: the log keeps it, the page says where to look.
+              bb.log.warn(`spending read on ${hostId} failed: ${answer.error ?? "no error given"}`);
+              coverage.spending = "unavailable";
+              notes.push(`spending: the plugin's store could not be read on ${facts.hostNames.get(hostId) ?? hostId}; the plugin log has the error.`);
+            }
           }
+        } catch (error) {
+          if (!disposed) bb.log.warn(`spending read on ${hostId} failed: ${String(error)}`);
         }
-      } catch (error) {
-        if (!disposed) bb.log.warn(`spending read on ${hostId} failed: ${String(error)}`);
       }
     }
     if (!("scorers" in doc) && built !== null) {
-      doc.scorers = scorersFromRuns(scoredRuns(projectId), { projectId, since, until });
-      coverage.scorers = "complete";
+      if (beyondIndex) {
+        coverage.scorers = "unavailable";
+        notes.push(`scorers: ${beyondNote}`);
+      } else {
+        doc.scorers = scorersFromRuns(scoredRuns(projectId), { projectId, since, until });
+        coverage.scorers = "complete";
+      }
       changed = true;
     }
     return changed ? JSON.stringify({ ...doc, coverage, coverageNotes: notes }) : stdout;
