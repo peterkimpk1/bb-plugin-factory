@@ -174,3 +174,49 @@ export function scorersReport(input: ScorersInput): Scorers {
     revertedPullRequests: revertedPullRequests({ pullRequests: input.pullRequests ?? [], commits: input.commits ?? [], since: input.window.since, until: input.window.until }),
   };
 }
+
+// ---------- from the run index (NM-3873) ----------
+
+/** What the Dashboard knows of one run for the scorers: the run index's summary and its receipts. */
+export type ScoredRun = {
+  rootId: string;
+  projectId: string;
+  title: string;
+  outcome: string | null;
+  /** When the run ended; for a merge, when GitHub says it merged. */
+  endedAt: number | null;
+  /** Agents that worked in the Review column, one per round. */
+  reviewRounds: number;
+  pr: { number: number; title: string } | null;
+  /** Set on a standing coordinator, whose work items are runs of their own. */
+  workItems: number | null;
+  verification: readonly { requirement: string; status: string; startedAt: number; superseded: boolean }[];
+};
+
+/**
+ * The scorers over one project's runs in a window, from what the run index
+ * holds. A unit is a run. First-pass verification reads each run's receipts
+ * started in the window. Review rounds are the Review agents of each run that
+ * merged in the window, counting only reviewed runs. Reverts are among the
+ * pull requests runs merged, by number or title as GitHub writes a revert.
+ * A standing coordinator is left out: its work items are runs of their own.
+ */
+export function scorersFromRuns(runs: readonly ScoredRun[], window: { projectId: string; since: number; until: number }): Scorers {
+  const inside = (at: number | null): at is number => at !== null && at >= window.since && at < window.until;
+  const own = runs.filter((run) => run.projectId === window.projectId && run.workItems === null);
+  const attempts = own.flatMap((run) =>
+    run.verification.filter((row) => inside(row.startedAt)).map((row) => ({ unit: run.rootId, requirement: row.requirement, status: row.status, startedAt: row.startedAt, superseded: row.superseded })),
+  );
+  const merged = own.filter((run) => run.outcome === "merged" && run.pr !== null && run.endedAt !== null);
+  const rounds = merged.filter((run) => inside(run.endedAt) && run.reviewRounds > 0).map((run) => run.reviewRounds);
+  const { median, p75, n } = distribution(rounds);
+  return {
+    firstPassVerification: firstPassVerification(attempts),
+    reviewRounds: { median, p75, n },
+    revertedPullRequests: revertedPullRequests({
+      pullRequests: merged.map((run) => ({ number: run.pr!.number, title: run.pr!.title, mergedAt: new Date(run.endedAt!).toISOString(), body: null })),
+      since: window.since,
+      until: window.until,
+    }),
+  };
+}

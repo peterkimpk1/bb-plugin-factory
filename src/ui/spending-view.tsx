@@ -1,6 +1,7 @@
-// The Spending tab: renders the metrics document's spending and scorers
-// sections, as scripts/factory-spending.mjs and scripts/scorers.mjs print
-// them. It computes no metric of its own.
+// The Spending tab: renders the metrics report's spending and scorers
+// sections. The server adds them when the metrics command prints neither:
+// spending from the plugin's store on the BB server host, the scorers from
+// the run index. This page computes no metric of its own.
 import type { ReactNode } from "react";
 import { sectionReported, type DashboardSources, type HostReport, type Metrics, type Scorers, type Spending, type SpendingRow } from "../metrics";
 import { BarList, type Format } from "./charts";
@@ -21,8 +22,8 @@ export function SpendingView({ metrics, sources, reports, view, error, command }
   if (!sectionReported("spending", reports) && !sectionReported("scorers", reports)) {
     return (
       <EmptyState icon="Wallet" title="No spending yet">
-        The metrics command does not report spending yet. This tab fills in when its output has a spending section, such as the one{" "}
-        <code className="font-mono text-xs">scripts/factory-spending.mjs</code> prints.
+        Factory prices spending from its own store on the machine that runs the BB server, each time the metrics command runs there. No report has it yet; press
+        Refresh to run the command now.
       </EmptyState>
     );
   }

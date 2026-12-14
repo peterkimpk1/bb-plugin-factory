@@ -107,8 +107,12 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   coordinator threads are runs, never contributors.
 - **Dashboard**: renders the JSON printed by the project's metrics command,
   on two tabs: Productivity, and Spending (cost per merged PR, spend by day,
-  seat, stage, model and epic, and the three scorers).
-  It computes no metric itself.
+  seat, stage, model and epic, and the three scorers). A date range picker
+  in the bar (Last 24 hours, 7, 14 or 30 days, or whole UTC days between two
+  dates, at most 92) changes every figure: the command runs for that range
+  (see `{since}` and `{until}` below) and each range keeps its own result.
+  The last 7 days run hourly; another range runs when it is picked and on
+  Refresh. The page computes no metric itself.
 - **Engineering** (`engineering`, `engineering/<project>`): renders the
   factory score report the project's engineering command prints
   (`factory:score -- --json`, FV-9). It computes nothing itself.
@@ -316,13 +320,18 @@ function reads the thread's title words, task labels, Trail step and depth.
   BB project.
 
   ```json
-  [{"project": "proj_abc", "metrics": "npm run --silent metrics:factory -- --since 7d --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d", "engineering": "npm run --silent factory:score -- --json"}]
+  [{"project": "proj_abc", "metrics": "npm run --silent metrics:factory -- --since {since} --until {until} --json", "verification": "node scripts/dev/verification-metrics.mjs --since 14d", "engineering": "npm run --silent factory:score -- --json"}]
   ```
 
   Each command runs with `/bin/sh -c` in the project checkout, on every
-  machine that holds one. It runs outside any sandbox with your permissions,
-  so set only commands that read.
-  - `metrics` runs hourly and when someone presses Refresh. It must print
+  machine that holds one, with the BB project id it runs for in
+  `BB_PROJECT_ID`, so a command need not work out its project from the
+  checkout's git remote (which breaks when a repository moves). It runs
+  outside any sandbox with your permissions, so set only commands that read.
+  - `metrics` runs hourly and when someone presses Refresh. Its `{since}`
+    and `{until}` are replaced with the picked range's bounds as ISO times
+    (`until` is exclusive). A command without both runs only its own window,
+    and the Dashboard says a picked range cannot apply. It must print
     one JSON document, version 1 of the metrics contract (see
     `src/metrics.ts`), and nothing else. Run an npm script with
     `npm run --silent`: without it npm prints its banner first, and the
@@ -348,12 +357,18 @@ function reads the thread's title words, task labels, Trail step and depth.
       reports' notes.
     - `spending` and `scorers` are optional sections, shown on the Spending
       tab. Each comes whole from one report that has it, like BB activity. A
-      report without them reads them unavailable, never as zero spend; when
-      no report has either, the tab says the command reports no spending
-      yet. `node scripts/scorers.mjs` and `node scripts/factory-spending.mjs`
-      in this plugin print them; on the BB server host,
-      `node scripts/factory-spending.mjs --db ~/.bb/plugins/factory-views/data.db --claude-projects ~/.claude/projects --since 7d --merged-prs <n>`
-      reads the plugin's own store read only. Spending is list-price spend at
+      report the command printed without them gets them from Factory itself,
+      over the report's own window: spending from the plugin's store, read
+      only by the host worker on the BB server host (the machine whose BB
+      daemon reaches its server on loopback), for this project's threads and
+      the report's merged PRs; the scorers from the run index (receipts per
+      run, Review agents per merged run, reverts among merged runs' pull
+      requests). The store keeps threads active within Days of runs to
+      index, so a longer range says older spend is not counted. A failed
+      store read names its reason in the report's notes. A report that
+      prints either section keeps it as printed. When no report has either,
+      the tab says so. `node scripts/factory-spending.mjs --db <BB data dir>/plugins/factory-views/data.db --claude-projects ~/.claude/projects --project <id> --since 7d --merged-prs <n>`
+      prints the same spending by hand. Spending is list-price spend at
       Burn's prices. Claude Code threads with a transcript are priced per
       call and reconcile with Burn for the same days; a fork leaves out the
       calls it copied from its source, as Burn does. Other threads use BB's

@@ -58,16 +58,16 @@ function Demo() {
       runDetail: (rootId, view) => wait(demoRunDetail(rootId, view)),
       contributorsList: () => wait(demoContributors(contributorsState())),
       contributorPr: (input) => wait(demoContributorPr(input, contributorsState())),
-      dashboardGet: (projectId) => wait(demoDashboard(projectId, refreshing.current)),
+      dashboardGet: (projectId, range) => wait(demoDashboard(projectId, refreshing.current, range)),
       // Like the plugin: Refresh returns at once and the page refetches when the command lands.
-      dashboardRefresh: (projectId) => {
+      dashboardRefresh: (projectId, range) => {
         refreshing.current = true;
         setTimeout(() => {
           markRefreshed();
           refreshing.current = false;
           emitChanged();
         }, 1400);
-        return wait(demoDashboard(projectId, true));
+        return wait(demoDashboard(projectId, true, range));
       },
       engineeringGet: (projectId) => wait(demoEngineering(projectId, scoring.current)),
       engineeringRefresh: (projectId) => {

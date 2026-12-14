@@ -11,16 +11,26 @@ import { Card, ChartCard, CommandBar, listOf, PALETTE, reportedBy, SampleBanner,
 import { compactDuration, dateTime, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { EmptyState, Spinner, Tabs } from "./parts";
+import { RangePicker } from "./range-picker";
 import { SpendingView } from "./spending-view";
+import { DEFAULT_RANGE_KEY, parseRangeKey, rangeLabel } from "../range";
+
+/** The range last picked, so leaving the Dashboard and coming back keeps it. Memory only; a reload starts at the last 7 days. */
+let lastRange = DEFAULT_RANGE_KEY;
 
 export function DashboardPage({ projectId }: { projectId: string | null }) {
   const host = useHost();
   const now = useNow();
-  const { data, error, loading, reload } = useLoad(`dashboard_get:${projectId}`, () => host.dashboardGet(projectId));
+  const [range, setRange] = useState(lastRange);
+  const { data, error, loading, reload } = useLoad(`dashboard_get:${projectId}:${range}`, () => host.dashboardGet(projectId, range));
   const [tab, setTab] = useState<"productivity" | "spending">("productivity");
   const [view, setView] = useState<View>("charts");
   const [hostId, setHostId] = useState<string | null>(null);
-  const refresh = useRefresh(host.dashboardRefresh, reload);
+  const refresh = useRefresh((id) => host.dashboardRefresh(id, range), reload);
+  const pickRange = (key: string) => {
+    lastRange = key;
+    setRange(key);
+  };
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading the dashboard" /> : <EmptyState icon="CloudOff" title="The dashboard could not be read">{error}</EmptyState>;
@@ -39,7 +49,19 @@ export function DashboardPage({ projectId }: { projectId: string | null }) {
         onProject={(next) => host.go({ page: "dashboard", projectId: next })}
         onHost={setHostId}
         onRefresh={() => void refresh.run(data.projectId)}
-      />
+        schedule={range === DEFAULT_RANGE_KEY || !data.rangeApplies ? " · runs hourly" : ""}
+      >
+        {data.command === null ? null : <RangePicker value={range} onChange={pickRange} />}
+      </CommandBar>
+      {data.command === null || data.rangeApplies || range === DEFAULT_RANGE_KEY ? null : (
+        <p className="flex items-start gap-2 text-xs text-muted-foreground">
+          <Icon name="TriangleAlert" className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span>
+            The metrics command sets its own window, so these are its numbers, not {rangeLabel(parseRangeKey(range) ?? parseRangeKey(DEFAULT_RANGE_KEY)!).toLowerCase()}. Put{" "}
+            <code className="font-mono">{"{since}"}</code> and <code className="font-mono">{"{until}"}</code> in it to pick a range.
+          </span>
+        </p>
+      )}
 
       <div className="flex items-end justify-between gap-3">
         <Tabs

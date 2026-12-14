@@ -21,8 +21,9 @@ export type FactoryHost = {
   contributorsList(): Promise<ContributorsView>;
   /** One contributor's pull request with its head checks, receipts and screenshots, as the background reads left them. */
   contributorPr(input: { personId: string; repo: string; number: number }): Promise<ContributorPrView>;
-  dashboardGet(projectId: string | null): Promise<DashboardView>;
-  dashboardRefresh(projectId: string): Promise<DashboardView>;
+  /** The metrics result for a date range key (src/range.ts); a range with no result yet starts its run. */
+  dashboardGet(projectId: string | null, range: string): Promise<DashboardView>;
+  dashboardRefresh(projectId: string, range: string): Promise<DashboardView>;
   /** Engineering: the project's factory score report on each machine, as the last engineering command left it. */
   engineeringGet(projectId: string | null): Promise<EngineeringView>;
   /** Starts the engineering command and returns at once. */

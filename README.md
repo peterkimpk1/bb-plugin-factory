@@ -38,10 +38,15 @@ It adds a **Factory** panel with five pages:
   does what the browser does with a link, and in BB's desktop app a right
   click offers Open in browser and Copy link.
 - **Dashboard**: the JSON document a per-project metrics command prints, as
-  charts and tables. The plugin computes no metric. Productivity shows pull
-  requests, your turns, cycle times and verification. Spending shows cost per
-  merged pull request, spend by day, seat, stage, model and epic, and three
-  scorers, from the optional `spending` and `scorers` sections.
+  charts and tables, for a date range picked in the bar (the last 24 hours,
+  7, 14 or 30 days, or whole days between two dates). The command gets the
+  range through `{since}` and `{until}` and the BB project id as
+  `BB_PROJECT_ID`. Productivity shows pull requests, your turns, cycle times
+  and verification. Spending shows cost per merged pull request, spend by
+  day, seat, stage, model and epic, and three scorers. When the command
+  prints no `spending` or `scorers` section, Factory adds them for the same
+  window: spending from its own store on the BB server host, read only by
+  the host worker, and the scorers from the run index.
 - **Engineering**: the factory score report a per-project engineering
   command prints (`npm run --silent factory:score -- --json`, FV-9), as
   charts and tables. Each rule shows its state (Fired, Quiet or
@@ -103,6 +108,10 @@ is Burn's own output for the test's transcript lines; refresh it with
 `node scripts/burn-golden.mjs --burn <Burn's host.mjs>`. The input formats are
 `SpendingCommandInput` in `src/spending.ts` and `ScorersInput` in
 `src/scorers.ts`.
+
+The Dashboard reads the same spending itself (`src/spending-store.ts`)
+through the host worker on the BB server host, for one project and the
+metrics report's window, so the command does not have to run this script.
 
 The plugin is read-only except for the run page's message box: it sends what
 a person types there, as their message, to the thread on screen. It sends
@@ -166,7 +175,8 @@ only does what is not done yet.
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
 | `src/engineering.ts` | Factory score contract version 1 (FV-9's `factory:score -- --json`): strict on rule and proposal identity and state, lenient on display fields, with every string redacted and bounded |
-| `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts` | Burn's price table, BB token usage read into counts, and the spending section |
+| `src/pricing.ts`, `src/tokens.ts`, `src/spending.ts`, `src/spending-store.ts` | Burn's price table, BB token usage read into counts, the spending section, and its read of the plugin's store and Claude Code transcripts |
+| `src/range.ts` | The Dashboard's date range: presets and day ranges, their bounds, and the `{since}`/`{until}` placeholders |
 | `src/scorers.ts` | First-pass verification rate, review rounds to acceptance, reverted pull requests |
 | `scripts/` | The spending and scorer scripts, and the Burn golden-file writer |
 | `src/ui/` | The pages, written against a small `FactoryHost` interface |

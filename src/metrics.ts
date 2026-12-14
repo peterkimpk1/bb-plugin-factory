@@ -9,7 +9,7 @@ import { z } from "zod";
  * The example metrics command. `--silent` keeps npm's banner out of stdout,
  * which must hold only the JSON document.
  */
-export const METRICS_COMMAND_EXAMPLE = "npm run --silent metrics:factory -- --since 7d --json";
+export const METRICS_COMMAND_EXAMPLE = "npm run --silent metrics:factory -- --since {since} --until {until} --json";
 
 /**
  * Whether each section of a report covers what it names. Only the BB server
