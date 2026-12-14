@@ -13,7 +13,7 @@ import { isOpenPr, readyForReview } from "../contributors";
 import { checkSummary, contributorReceipt, ownerQualification, shortSha, DETAIL_COMMENTS } from "../pr-detail";
 import { CHECKS, GithubLink, List, PR_GLYPH, REVIEW, Section, SectionEmpty, repoName } from "./contributors-page";
 import { ago, dateTime, plural } from "./format";
-import { useHost, useLoad, useNow } from "./host";
+import { useHost, useLoad, useNow, runsRoute } from "./host";
 import { Icon, type IconName } from "./icon";
 import { isPlainClick, pullRequestHref } from "./links";
 import { EmptyState, SourceBanner, Spinner } from "./parts";
@@ -24,8 +24,8 @@ export function ContributorPrPage({ personId, repo, number }: { personId: string
   const { data, error, loading } = useLoad(`contributor_pr:${personId}:${repo}:${number}`, () => host.contributorPr({ personId, repo, number }));
   const back = (
     <nav className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
-      <button type="button" className="shrink-0 cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go({ page: "contributors", personId: null })}>
-        Contributors
+      <button type="button" className="shrink-0 cursor-pointer hover:text-foreground hover:underline" onClick={() => host.go(runsRoute())}>
+        Runs
       </button>
       <Icon name="ChevronRight" className="size-3 shrink-0" aria-hidden />
       <button type="button" className="min-w-0 cursor-pointer truncate hover:text-foreground hover:underline" onClick={() => host.go({ page: "contributors", personId })}>

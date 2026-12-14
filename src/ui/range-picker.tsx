@@ -1,11 +1,25 @@
 // The date range picker on the Dashboard and the Runs list: four presets, or
 // whole days between two dates. It hands back a range key (src/range.ts).
+// Both pages share the range picked, while the panel stays open.
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { LAST_DAYS, RANGE_MAX_DAYS, parseRangeKey, rangeKey, rangeLabel } from "../range";
+import { DEFAULT_RANGE_KEY, LAST_DAYS, RANGE_MAX_DAYS, parseRangeKey, rangeKey, rangeLabel } from "../range";
 import { Icon } from "./icon";
+
+/** The range last picked on either page. Memory only; a reload starts at the default. */
+let lastRange = DEFAULT_RANGE_KEY;
+export function useSharedRange(): [string, (key: string) => void] {
+  const [range, setRange] = useState(lastRange);
+  return [
+    range,
+    (key) => {
+      lastRange = key;
+      setRange(key);
+    },
+  ];
+}
 
 const today = () => new Date().toISOString().slice(0, 10);
 

@@ -13,26 +13,19 @@ import { reportNotes } from "./dashboard-notes";
 import { compactDuration, plural } from "./format";
 import { useHost, useLoad, useNow } from "./host";
 import { EmptyState, Spinner } from "./parts";
-import { RangePicker } from "./range-picker";
+import { RangePicker, useSharedRange } from "./range-picker";
 import { ScorersView, SpendingView } from "./spending-view";
 import { DEFAULT_RANGE_KEY, parseRangeKey, rangeLabel } from "../range";
-
-/** The range last picked, so leaving the Dashboard and coming back keeps it. Memory only; a reload starts at the last 7 days. */
-let lastRange = DEFAULT_RANGE_KEY;
 
 export function DashboardPage({ projectId }: { projectId: string | null }) {
   const host = useHost();
   const now = useNow();
-  const [range, setRange] = useState(lastRange);
+  const [range, pickRange] = useSharedRange();
   const { data, error, loading, reload } = useLoad(`dashboard_get:${projectId}:${range}`, () => host.dashboardGet(projectId, range));
   const [tab, setTab] = useState<DashboardTab>("productivity");
   const [view, setView] = useState<View>("charts");
   const [hostId, setHostId] = useState<string | null>(null);
   const refresh = useRefresh((id) => host.dashboardRefresh(id, range), reload);
-  const pickRange = (key: string) => {
-    lastRange = key;
-    setRange(key);
-  };
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading the dashboard" /> : <EmptyState icon="CloudOff" title="The dashboard could not be read">{error}</EmptyState>;

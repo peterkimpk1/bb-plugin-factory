@@ -20,20 +20,6 @@ export const DAY_MS = 24 * 60 * 60_000;
 
 export const CHECK_INS = ["all", "needs-you", "stalled", "last-24-hours"] as const;
 export type CheckIn = (typeof CHECK_INS)[number];
-export const CHECK_IN_LABELS: Record<CheckIn, string> = {
-  all: "All",
-  "needs-you": "Needs you",
-  stalled: "Stalled",
-  "last-24-hours": "Last 24 hours",
-};
-/** What each filter shows, for its tooltip. */
-export const CHECK_IN_HINTS: Record<CheckIn, string> = {
-  all: "Every run",
-  "needs-you": "Runs waiting on you and open decisions",
-  stalled: "Work with no live thread or wake gate for 24 hours",
-  "last-24-hours": "Runs that started, failed or ended, and task status changes",
-};
-
 export function isCheckIn(value: string): value is CheckIn {
   return (CHECK_INS as readonly string[]).includes(value);
 }

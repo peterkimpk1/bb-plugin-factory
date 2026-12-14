@@ -1,43 +1,43 @@
-// Runs: one row per run, newest first, each its status, its title and one
-// line with its state, how long and who started it (NM-3477); the run page
-// holds the rest. A standing coordinator, such as the merge queue thread, is
-// not a run: it heads the list as a row of its own with what its work items
-// need, while its work items stay in the list, each with its own status. The
-// counts and filters see the work items, never the coordinator. Failed and
-// Blocked read oldest first. The list filters by who started the work and the
-// machine it runs on; this BB sees only its own runs.
+// Runs: every run on this BB and every contributor's work, as one list
+// (NM-3873). Each row is its status, its title, where it came from and when it
+// last moved, newest activity first. A standing coordinator, such as the merge
+// queue thread, is listed only while it is live; its work items are rows of
+// their own. A contributor's pull request, issue or Discord request that no run
+// here made is a row with its GitHub or Discord source.
 //
-// Over the list, the check-ins (src/checkins.ts) filter the page to what
-// Chief's three daily check-ins used to report: Needs you, Stalled and Last 24
-// hours. The filter lives in the path, so `runs/needs-you` can be bookmarked.
+// One row of filters: Mine or All, Needs you, the four statuses, Stalled when
+// something has, a date range and the search. Needs you and Stalled are the
+// check-ins (src/checkins.ts) that replaced Chief's daily sweeps; each lives in
+// the path, so `runs/needs-you` can be bookmarked. The range filters the list
+// by activity; the check-ins are about now.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "./icon";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { runMatches, selectCheckIns, type CheckIn } from "../checkins";
+import { selectCheckIns, type CheckIn } from "../checkins";
+import { discordReadable } from "../contributors";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import { NO_CHECK_INS, type RunSummary } from "../contract";
-import { CheckInBar, chipClass } from "./checkin-bar";
+import { chipClass } from "./checkin-bar";
 import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
+import { buildFeed, feedCounts, filterFeed, listBounds, type FeedRow } from "./feed";
 import { ago, plural } from "./format";
-import { ANY_SCOPE, coordinatorsIn, listOrder, machineOf, personOf, scopeOptions, scopeRuns, statusCounts } from "./glance";
 import { rememberRunsView, useHost, useLoad, useNow } from "./host";
 import { EmptyState, Spinner, StatusGlyph, UnavailableNote } from "./parts";
-import { CoordinatorRow, RunRow } from "./run-row";
+import { RangePicker, useSharedRange } from "./range-picker";
+import { FeedRowView } from "./run-row";
 
-/** Your attention first, then the rest in the order a run moves through them. */
-const STATUS_ORDER: RunStatus[] = ["waiting", "running", "blocked", "failed", "complete"];
+const STATUS_CHIPS: RunStatus[] = ["running", "complete", "failed", "blocked"];
 
-/** Each BB is its own server, so a filter never claims a collaborator has no runs. */
-const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's work reaches you through GitHub and Discord, on Contributors.";
+/** Each BB is its own server; a collaborator's work reaches you through GitHub and Discord. */
+const ONLY_THIS_BB = "This BB sees only its own runs. A collaborator's work shows here from GitHub and Discord.";
 
 /**
- * The list's view, kept while the panel stays open: back from a run lands on
+ * The list's filters, kept while the panel stays open: back from a run lands on
  * the filters and search you left. Memory only; a reload starts fresh.
  */
 const kept = {
-  scope: ANY_SCOPE,
+  who: "all" as "mine" | "all",
   status: null as RunStatus | null,
   query: "",
 };
@@ -53,126 +53,149 @@ export function RunsPage({ view }: { view: CheckIn }) {
   const host = useHost();
   const now = useNow();
   const { data, error, loading } = useLoad("runs_list", () => host.runsList());
+  const people = useLoad("contributors_list", () => host.contributorsList()).data ?? null;
   useEffect(() => rememberRunsView(view), [view]);
-  const [scope, setScope] = useKept("scope");
+  const [who, setWho] = useKept("who");
   const [status, setStatus] = useKept("status");
   const [query, setQuery] = useKept("query");
+  const [range, pickRange] = useSharedRange();
+  const bounds = useMemo(() => listBounds(range, now), [range, now]);
 
-  const coordinators = useMemo(() => coordinatorsIn(data?.runs ?? []), [data]);
-  const everyRun = useMemo(() => scopeRuns(data?.runs ?? [], ANY_SCOPE), [data]);
-  const scoped = useMemo(() => scopeRuns(data?.runs ?? [], scope), [data, scope]);
-  // Each menu counts the runs the other filter leaves.
-  const people = useMemo(
-    () => scopeOptions(scopeRuns(data?.runs ?? [], { ...scope, person: null }), (run) => personOf(run, coordinators), scope.person),
-    [data, scope, coordinators],
-  );
-  const machines = useMemo(() => scopeOptions(scopeRuns(data?.runs ?? [], { ...scope, machine: null }), machineOf, scope.machine), [data, scope]);
-  /** Each standing coordinator the filters and search leave, newest first, with its work items' statuses. */
-  const heads = useMemo(() => {
-    const items = new Map<string, RunSummary[]>();
-    for (const run of data?.runs ?? []) {
-      if (run.partOf === null) continue;
-      const list = items.get(run.partOf.rootId) ?? [];
-      list.push(run);
-      items.set(run.partOf.rootId, list);
-    }
-    const needle = query.trim().toLowerCase();
-    return [...coordinators.values()]
-      .filter((coordinator) => (scope.person === null || personOf(coordinator, new Map()) === scope.person) && (scope.machine === null || machineOf(coordinator) === scope.machine))
-      .filter((coordinator) => needle === "" || coordinator.title.toLowerCase().includes(needle))
-      .sort((left, right) => right.startedAt - left.startedAt)
-      .map((coordinator) => ({ coordinator, items: items.get(coordinator.rootId) ?? [] }));
-  }, [data, coordinators, scope, query]);
-  const counts = useMemo(() => statusCounts(scoped), [scoped]);
+  const feed = useMemo(() => buildFeed(data?.runs ?? [], people), [data, people]);
+  // The chips count what Mine or All, the search and the range leave.
+  const inRange = useMemo(() => filterFeed(feed, { who, status: null, query, range: bounds }), [feed, who, query, bounds]);
+  const counts = useMemo(() => feedCounts(inRange), [inRange]);
+  const shown = useMemo(() => (status === null ? inRange : inRange.filter((row) => row.status === status)), [inRange, status]);
+  const everyRun = useMemo(() => (data?.runs ?? []).filter((run) => run.workItems === null), [data]);
   const checkIns = data?.checkIns ?? NO_CHECK_INS;
-  // The check-ins and their chip counts go through the same search, Started by and Machine as the list.
+  // The check-ins go through the same Mine or All and search as the list; they are about now, so not the range.
   const picks = useMemo(() => {
-    const inScope = new Set(scoped.map((run) => run.rootId));
-    const filter = { query, inScope: (run: RunSummary) => inScope.has(run.rootId), scoped: scope.person !== null || scope.machine !== null };
+    const mine = new Set(feed.filter((row) => row.kind === "run" && row.mine).map((row) => (row.kind === "run" ? row.run.rootId : "")));
+    const filter = { query, inScope: (run: RunSummary) => who === "all" || mine.has(run.rootId), scoped: who === "mine" };
     return selectCheckIns(everyRun, checkIns, now, filter);
-  }, [everyRun, scoped, scope, query, checkIns, now]);
+  }, [feed, everyRun, who, query, checkIns, now]);
+  const reviews = useMemo(() => filterFeed(feed, { who, status: "waiting", query, range: null }).filter((row) => row.kind === "pr"), [feed, who, query]);
   const titles = useMemo(() => new Map((data?.runs ?? []).map((run) => [run.rootId, run.title])), [data]);
   const titleOf = useCallback((rootId: string) => titles.get(rootId) ?? null, [titles]);
-  const shown = useMemo(
-    () => scoped.filter((run) => (status === null || run.status === status) && runMatches(run, query)).sort(listOrder(status)),
-    [scoped, status, query],
+  // Stable, so each memoized row renders again only when its row changes.
+  const openRun = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
+  const openRow = useCallback(
+    (row: FeedRow) => {
+      if (row.kind === "run") host.go({ page: "run", rootId: row.run.rootId, threadId: null });
+      else if (row.kind === "coordinator") host.go({ page: "run", rootId: row.coordinator.rootId, threadId: null });
+      else if (row.kind === "pr") host.go({ page: "contributor-pr", personId: row.person.id, repo: row.pr.repo, number: row.pr.number });
+      else if (row.kind === "issue") host.openUrl(row.issue.url);
+      else if (row.request.url !== null) host.openUrl(row.request.url);
+      else host.go({ page: "contributors", personId: row.person.id });
+    },
+    [host],
   );
-  // Stable, so each memoized row renders again only when its run changes.
-  const open = useCallback((rootId: string) => host.go({ page: "run", rootId, threadId: null }), [host]);
 
   if (data === undefined) {
     return loading ? <Spinner label="Reading runs" /> : <EmptyState icon="CloudOff" title="Runs could not be read">{error}</EmptyState>;
   }
   // Right after a reload the service is still loading the index from the store.
   if (data.runs.length === 0 && data.sources.threads === 0 && data.sources.indexedAt === null) return <Spinner label="Reading runs" />;
-  // Coordinators head the full list only: a status filter or a check-in is about runs.
-  const shownHeads = view === "all" && status === null ? heads : [];
+  const needsYou = picks.counts["needs-you"] + reviews.length;
+  const goAll = (next: RunStatus | null) => {
+    setStatus(next);
+    if (view !== "all") host.go({ page: "runs", view: "all" });
+  };
+  const goView = (next: CheckIn) => {
+    setStatus(null);
+    host.go({ page: "runs", view: view === next ? "all" : next });
+  };
+  const unavailable = [
+    ...data.sources.unavailable,
+    ...(people === null || people.github.state === "ok" || people.github.state === "off" ? [] : ["GitHub"]),
+    ...(people === null || discordReadable(people.discord) || people.discord.state === "off" ? [] : ["Discord"]),
+  ];
   return (
     <div className="space-y-3">
-      <CheckInBar value={view} counts={picks.counts} onChange={(next) => host.go({ page: "runs", view: next })} />
       <div className="flex flex-wrap items-center gap-2">
-        <ScopeMenu label="Started by" anyLabel="Anyone" value={scope.person} options={people} note={ONLY_THIS_BB} onChange={(person) => setScope((current) => ({ ...current, person }))} />
-        <ScopeMenu label="Machine" anyLabel="Any machine" value={scope.machine} options={machines} onChange={(machine) => setScope((current) => ({ ...current, machine }))} />
-        {view === "all" ? (
-          <>
-            <span className="mx-1 h-5 w-px bg-border" aria-hidden />
-            {STATUS_ORDER.filter((entry) => (counts.get(entry) ?? 0) > 0 || entry === status).map((entry) => (
-              <FilterChip key={entry} active={status === entry} attention={entry === "waiting"} onClick={() => setStatus((current) => (current === entry ? null : entry))}>
-                {entry === "waiting" ? <StatusGlyph status="waiting" className="size-3.5" /> : null}
-                {RUN_STATUS_LABELS[entry]}
-                <span className="font-mono text-xs opacity-70">{counts.get(entry) ?? 0}</span>
-              </FilterChip>
-            ))}
-          </>
+        <div role="group" aria-label="Whose work" className="inline-flex h-8 items-center rounded-full border border-border p-0.5">
+          {(["mine", "all"] as const).map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              aria-pressed={who === entry}
+              onClick={() => setWho(entry)}
+              className={cn(
+                "h-full cursor-pointer rounded-full px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                who === entry ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {entry === "mine" ? "Mine" : "All"}
+            </button>
+          ))}
+        </div>
+        <FilterChip active={view === "needs-you"} attention={needsYou > 0} onClick={() => goView("needs-you")} title="Runs waiting on you, open decisions and pull requests ready for your review">
+          <StatusGlyph status="waiting" className="size-3.5" />
+          Needs you
+          <span className="font-mono text-xs tabular-nums opacity-70">{needsYou}</span>
+        </FilterChip>
+        {STATUS_CHIPS.map((entry) => (
+          <FilterChip key={entry} active={view === "all" && status === entry} onClick={() => goAll(view === "all" && status === entry ? null : entry)}>
+            {RUN_STATUS_LABELS[entry]}
+            <span className="font-mono text-xs tabular-nums opacity-70">{counts.get(entry) ?? 0}</span>
+          </FilterChip>
+        ))}
+        {picks.counts.stalled > 0 || view === "stalled" ? (
+          <FilterChip active={view === "stalled"} onClick={() => goView("stalled")} title="Work with no live thread or wake gate for 24 hours">
+            Stalled
+            <span className="font-mono text-xs tabular-nums opacity-70">{picks.counts.stalled}</span>
+          </FilterChip>
         ) : null}
-        {(view === "all" && status !== null) || scope.person !== null || scope.machine !== null ? (
-          <button
-            type="button"
-            className="cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-            onClick={() => {
-              setStatus(null);
-              setScope(ANY_SCOPE);
-            }}
-          >
-            Clear
-          </button>
+        {view === "last-24-hours" ? (
+          <FilterChip active onClick={() => goView("last-24-hours")} title="Runs that started, failed or ended, and task status changes">
+            Last 24 hours
+            <span className="font-mono text-xs tabular-nums opacity-70">{picks.counts["last-24-hours"]}</span>
+          </FilterChip>
         ) : null}
-        <div className="relative ml-auto w-full sm:w-60">
-          <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={view === "all" ? "Search runs or task keys" : "Search runs, tasks or keys"}
-            aria-label="Search runs"
-            className="h-8 pl-8 text-base sm:text-sm"
-          />
+        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+          {view === "all" ? <RangePicker value={range} onChange={pickRange} /> : null}
+          <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+            <Icon name="Search" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" aria-label="Search runs" className="h-8 pl-8 text-base sm:text-sm" />
+          </div>
         </div>
       </div>
 
       {view !== "all" ? (
-        <CheckInList view={view} picks={picks} checkIns={checkIns} now={now} searching={query.trim() !== ""} titleOf={titleOf} onOpen={open} />
-      ) : shown.length === 0 && shownHeads.length === 0 ? (
-        <EmptyState icon="ListFilter" title={everyRun.length === 0 ? "No runs yet" : "No runs match"}>
-          {everyRun.length === 0 ? "Runs appear here as BB threads start." : `Change the filters or the search. ${ONLY_THIS_BB}`}
+        <CheckInList
+          view={view}
+          picks={picks}
+          checkIns={checkIns}
+          now={now}
+          searching={query.trim() !== ""}
+          titleOf={titleOf}
+          onOpen={openRun}
+          reviews={{ count: reviews.length, rows: reviews.map((row) => <FeedRowView key={row.key} row={row} now={now} onOpen={openRow} />) }}
+        />
+      ) : shown.length === 0 ? (
+        <EmptyState icon="ListFilter" title={feed.length === 0 ? "No runs yet" : "Nothing matches"}>
+          {feed.length === 0 ? "Runs appear here as BB threads start." : `Change the filters, the date range or the search. ${ONLY_THIS_BB}`}
         </EmptyState>
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-          {shownHeads.map((head) => (
-            <CoordinatorRow key={head.coordinator.rootId} coordinator={head.coordinator} items={head.items} onOpen={open} />
-          ))}
-          {shown.map((run) => (
-            <RunRow key={run.rootId} run={run} now={now} onOpen={open} />
+          {shown.map((row) => (
+            <FeedRowView key={row.key} row={row} now={now} onOpen={openRow} />
           ))}
         </ul>
       )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
-          {view === "all" ? plural(shown.length, "run") : plural(picks.counts[view], "item")} · {plural(data.sources.threads, "thread")} indexed
+          {view === "all" ? plural(shown.length, "row") : plural(view === "needs-you" ? needsYou : picks.counts[view], "item")} · {plural(data.sources.threads, "thread")} indexed
           {data.sources.indexedAt === null ? "" : `, updated ${ago(data.sources.indexedAt, now)}`}
         </span>
         {data.sources.pendingThreads > 0 ? <span>Reading {plural(data.sources.pendingThreads, "thread")}…</span> : null}
-        <UnavailableNote names={data.sources.unavailable} />
+        {view === "all" && range === "1d" ? (
+          <button type="button" className="cursor-pointer underline-offset-4 hover:text-foreground hover:underline" onClick={() => goView("last-24-hours")}>
+            What moved in the last 24 hours, with task changes
+          </button>
+        ) : null}
+        <UnavailableNote names={unavailable} />
       </div>
     </div>
   );
@@ -188,11 +211,10 @@ function FilterChip({ active, attention = false, onClick, children, title }: { a
 }
 
 /** The list a check-in filter shows. */
-function CheckInList({ view, ...props }: { view: Exclude<CheckIn, "all"> } & Parameters<typeof NeedsYouView>[0]) {
-  const View = { "needs-you": NeedsYouView, stalled: StalledView, "last-24-hours": LastDayView }[view];
+function CheckInList({ view, reviews, ...props }: { view: Exclude<CheckIn, "all"> } & Parameters<typeof NeedsYouView>[0]) {
   return (
     <div className="space-y-3">
-      <View {...props} />
+      {view === "needs-you" ? <NeedsYouView {...props} reviews={reviews} /> : view === "stalled" ? <StalledView {...props} /> : <LastDayView {...props} />}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">What this filter covers</summary>
         <p className="mt-1">Factory reads up to 5,000 tasks per project for each list. Archived runs use the configured index window (14 days by default), up to 1,000 archived threads per pass.</p>
@@ -209,61 +231,5 @@ function CheckInList({ view, ...props }: { view: Exclude<CheckIn, "all"> } & Par
         </>}
       </details>
     </div>
-  );
-}
-
-/** A filter with a list of values: who started the work, or the machine it runs on. Shows its value while one is chosen. */
-function ScopeMenu({
-  label,
-  anyLabel,
-  value,
-  options,
-  note,
-  onChange,
-}: {
-  label: string;
-  anyLabel: string;
-  value: string | null;
-  options: { value: string; count: number }[];
-  note?: string;
-  onChange: (value: string | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const choose = (next: string | null) => {
-    onChange(next);
-    setOpen(false);
-  };
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        className={cn(
-          "inline-flex h-8 max-w-56 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          value === null ? "border-border text-muted-foreground hover:bg-state-hover hover:text-foreground" : "border-foreground bg-foreground text-background",
-        )}
-        aria-label={value === null ? `${label}: ${anyLabel}` : `${label}: ${value}`}
-      >
-        <span className="truncate">{value ?? label}</span>
-        <Icon name="ChevronDown" className="size-3.5 shrink-0 opacity-70" aria-hidden />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-1" aria-label={label}>
-        <div role="listbox" aria-label={label} className="max-h-80 overflow-y-auto">
-          {[{ value: null, count: null }, ...options].map((option) => (
-            <button
-              key={option.value ?? ""}
-              type="button"
-              role="option"
-              aria-selected={option.value === value}
-              onClick={() => choose(option.value)}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none"
-            >
-              <Icon name="Check" className={cn("size-4 shrink-0", option.value === value ? "opacity-100" : "opacity-0")} aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{option.value ?? anyLabel}</span>
-              {option.count === null ? null : <span className="font-mono text-xs text-muted-foreground">{option.count}</span>}
-            </button>
-          ))}
-        </div>
-        {note === undefined ? null : <p className="border-t border-border px-2 pb-1 pt-2 text-xs text-muted-foreground">{note}</p>}
-      </PopoverContent>
-    </Popover>
   );
 }

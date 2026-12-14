@@ -1,5 +1,5 @@
 // What each check-in filter lists on the Runs page. Needs you: open decisions,
-// then runs waiting on you. Stalled: in-progress tasks with no live thread or
+// then runs waiting on you, then contributors' pull requests ready for review. Stalled: in-progress tasks with no live thread or
 // wake gate for 24 hours, then runs with no new event for 24 hours. Last 24
 // hours: runs that started, failed or ended, then task status changes. A task
 // row opens the task in BB Tasks; "Open run" opens the run it names.
@@ -25,9 +25,12 @@ type ViewProps = {
   onOpen: (rootId: string) => void;
 };
 
-export function NeedsYouView({ picks, now, searching, titleOf, onOpen }: ViewProps) {
+/** Contributors' pull requests ready for your review, which Needs you lists after the runs. */
+export type Reviews = { count: number; rows: ReactNode };
+
+export function NeedsYouView({ picks, now, searching, titleOf, onOpen, reviews = { count: 0, rows: null } }: ViewProps & { reviews?: Reviews }) {
   const { decisions, runs } = picks["needs-you"];
-  if (decisions.length + runs.length === 0) {
+  if (decisions.length + runs.length + reviews.count === 0) {
     return searching ? <NoMatch /> : <EmptyState icon="CircleCheck" title="Nothing needs you" />;
   }
   return (
@@ -44,6 +47,11 @@ export function NeedsYouView({ picks, now, searching, titleOf, onOpen }: ViewPro
           {runs.map((run) => (
             <RunRow key={run.rootId} run={run} now={now} onOpen={onOpen} />
           ))}
+        </Section>
+      )}
+      {reviews.count === 0 ? null : (
+        <Section title="Pull requests waiting on your review" count={reviews.count}>
+          {reviews.rows}
         </Section>
       )}
     </div>
