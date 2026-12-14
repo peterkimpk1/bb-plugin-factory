@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { T0, MIN, resetSeq, thread } from "./fixtures.mjs";
 
 const { buildIndex, listRuns } = await import("../src/view.ts");
-const { buildFeed, feedCounts, filterFeed, prStatus } = await import("../src/ui/feed.ts");
+const { buildFeed, feedCounts, filterFeed, listBounds, prStatus } = await import("../src/ui/feed.ts");
 const { NO_CHECK_INS } = await import("../src/contract.ts");
 const { forgetReads, keepRead, readText } = await import("../src/ui/reads.ts");
 const { HostProvider } = await import("../src/ui/host.tsx");
@@ -193,6 +193,14 @@ test("the date range keeps what was active in it", () => {
   assert.deepEqual(filterFeed(rows, { who: "all", status: null, query: "", range: day }).map((row) => row.key), ["run:thr_today", "run:thr_spans"]);
   const before = { since: NOW - 7 * DAY, until: NOW - 4 * DAY };
   assert.deepEqual(filterFeed(rows, { who: "all", status: null, query: "", range: before }).map((row) => row.key), ["run:thr_spans", "run:thr_week"], "a run counts when its span overlaps the range");
+});
+
+test("a last-N-days range has no end, so a run that starts after the page's clock still shows", () => {
+  const clock = NOW - 30_000;
+  const fresh = buildFeed([run("thr_fresh", { startedAt: NOW, lastEventAt: NOW })], null);
+  assert.deepEqual(filterFeed(fresh, { who: "all", status: null, query: "", range: listBounds("7d", clock) }).map((row) => row.key), ["run:thr_fresh"]);
+  const between = listBounds("2026-12-01..2026-12-03", clock);
+  assert.equal(between.until, Date.parse("2026-12-04T00:00:00.000Z"), "a range between dates still ends");
 });
 
 const textOf = (html) => html.replace(/<[^>]+>/g, " ").replace(/&[#a-z0-9]+;/gi, " ").replace(/\s+/g, " ").trim();

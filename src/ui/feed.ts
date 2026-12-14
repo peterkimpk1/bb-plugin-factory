@@ -7,6 +7,7 @@
 import type { Contributor, ContributorThread, ContributorsView, GithubIssue, GithubPr, RunSummary } from "../contract";
 import { readyForReview } from "../contributors";
 import type { RunStatus } from "../model";
+import { DEFAULT_RANGE_KEY, parseRangeKey, rangeBounds } from "../range";
 
 type Base = { key: string; title: string; status: RunStatus | null; source: string; mine: boolean; startedAt: number; at: number; search: string };
 export type FeedRow =
@@ -145,6 +146,17 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
     }
   }
   return rows.sort((left, right) => right.at - left.at || left.key.localeCompare(right.key));
+}
+
+/**
+ * The list's bounds for a range key. "Last N days" runs up to now with no end,
+ * so a run that starts after the page last read the clock still shows; a range
+ * between two dates ends where it says.
+ */
+export function listBounds(key: string, now: number): { since: number; until: number } {
+  const range = parseRangeKey(key) ?? parseRangeKey(DEFAULT_RANGE_KEY)!;
+  const bounds = rangeBounds(range, now);
+  return range.kind === "last" ? { since: bounds.since, until: Number.POSITIVE_INFINITY } : bounds;
 }
 
 /**

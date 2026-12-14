@@ -18,10 +18,9 @@ import { selectCheckIns, type CheckIn } from "../checkins";
 import { discordReadable } from "../contributors";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import { NO_CHECK_INS, type RunSummary } from "../contract";
-import { DEFAULT_RANGE_KEY, parseRangeKey, rangeBounds } from "../range";
 import { chipClass } from "./checkin-bar";
 import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
-import { buildFeed, feedCounts, filterFeed, type FeedRow } from "./feed";
+import { buildFeed, feedCounts, filterFeed, listBounds, type FeedRow } from "./feed";
 import { ago, plural } from "./format";
 import { rememberRunsView, useHost, useLoad, useNow } from "./host";
 import { EmptyState, Spinner, StatusGlyph, UnavailableNote } from "./parts";
@@ -60,7 +59,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
   const [status, setStatus] = useKept("status");
   const [query, setQuery] = useKept("query");
   const [range, pickRange] = useSharedRange();
-  const bounds = useMemo(() => rangeBounds(parseRangeKey(range) ?? parseRangeKey(DEFAULT_RANGE_KEY)!, now), [range, now]);
+  const bounds = useMemo(() => listBounds(range, now), [range, now]);
 
   const feed = useMemo(() => buildFeed(data?.runs ?? [], people), [data, people]);
   // The chips count what Mine or All, the search and the range leave.
