@@ -755,3 +755,34 @@ test("on BB's totals, a Codex fork starts from its source's total, so only what 
   assert.equal(alone.totals.tokens.processed, forkTotal.totalTokens);
   assert.ok(alone.notes.some((note) => /fork/.test(note) && /source/.test(note)), alone.notes.join(" | "));
 });
+
+// ---------- NM-3873: the Spending tab reads the store itself, on the BB server host ----------
+
+const { isServerHost, storeSpendingInput } = await import("../src/spending-store.ts");
+
+test("only the machine whose BB daemon talks to a server on loopback holds the store", () => {
+  assert.equal(isServerHost({ hostId: "host_mini", serverUrl: "http://127.0.0.1:38886" }), true);
+  assert.equal(isServerHost({ serverUrl: "http://localhost:38886" }), true);
+  assert.equal(isServerHost({ serverUrl: "http://[::1]:38886" }), true);
+  assert.equal(isServerHost({ serverUrl: "https://peter.getbb.app" }), false);
+  assert.equal(isServerHost({ serverUrl: "not a url" }), false);
+  assert.equal(isServerHost(null), false);
+  assert.equal(isServerHost({}), false);
+});
+
+test("the store's spending for one project prices only that project's threads, with the transcripts found", () => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-ledger-"));
+  try {
+    const db = new Database(ledgerDatabase(dir), { readonly: true });
+    const ledger = readLedger(db);
+    db.close();
+    const window = { since: "2026-12-01T00:00:00.000Z", until: "2026-12-04T00:00:00.000Z" };
+    const all = fromInput(storeSpendingInput(ledger, { ...window, projectId: "proj_npi", mergedPrs: 3, claudeProjects: claudeProjects(dir) }));
+    nearMoney(all.totals.costUsd, GOLDEN.threads.reduce((sum, entry) => sum + entry.costUsd, 0), "the project's threads, per call");
+    assert.equal(all.mergedPrs, 3);
+    const other = fromInput(storeSpendingInput(ledger, { ...window, projectId: "proj_other", mergedPrs: 3, claudeProjects: null }));
+    assert.equal(other.totals.tokens.processed, 0, "another project's threads are not this project's spend");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
