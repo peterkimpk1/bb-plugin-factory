@@ -152,7 +152,7 @@ test("a run names its seats, its outcome and its review rounds", () => {
 });
 
 test("Mine is the work you started: a work item is yours when you started its coordinator", () => {
-  const run = (rootId, starter, partOf = null) => ({ rootId, title: rootId, taskKey: null, starter: { kind: starter === "You" ? "you" : "automation", label: starter }, partOf, workItems: null, requestedBy: null, startedAt: 0, lastEventAt: 0 });
+  const run = (rootId, starter, partOf = null) => ({ rootId, title: rootId, taskKey: null, starter: { kind: starter === "You" ? "outside" : "automation", label: starter }, partOf, workItems: null, requestedBy: null, startedAt: 0, lastEventAt: 0 });
   const runs = [
     { ...run("thr_queue", "You"), workItems: 2, live: true },
     run("thr_item", "Merge queue", { rootId: "thr_queue", title: "Merge queue" }),
@@ -165,26 +165,26 @@ test("Mine is the work you started: a work item is yours when you started its co
 
 // NM-3477: a run row is its status, its title and one line: state, time and who started it.
 test("the slim row's line says the state, how long and who started it, and nothing else", () => {
-  const base = { status: "running", statusReason: "Now in Build", since: null, startedAt: T0, starter: { kind: "you", label: "You" }, requestedBy: null, outcome: null, pr: null };
+  const base = { status: "running", statusReason: "Now in Build", since: null, startedAt: T0, starter: { kind: "outside", label: "Outside intake" }, requestedBy: null, outcome: null, pr: null };
   const now = T0 + 40 * MIN;
-  assert.equal(slimLine(base, now), "Running, started 40 min ago · by you");
-  assert.equal(slimLine({ ...base, status: "waiting", statusReason: "A question in Build", since: T0 + 28 * MIN }, now), "Waiting on you for 12m · by you");
+  assert.equal(slimLine(base, now), "Running, started 40 min ago · by outside intake");
+  assert.equal(slimLine({ ...base, status: "waiting", statusReason: "A question in Build", since: T0 + 28 * MIN }, now), "Waiting on you for 12m · by outside intake");
   assert.equal(slimLine({ ...base, status: "blocked", since: now - 2 * DAY - 4 * HOUR, starter: { kind: "desk", label: "Docs desk" } }, now), "Blocked for 2d 4h · by Docs desk");
   assert.equal(slimLine({ ...base, status: "failed", since: now - 2 * HOUR, starter: { kind: "automation", label: "Automation" } }, now), "Failed 2 h ago · by Automation");
-  assert.equal(slimLine({ ...base, status: "complete", outcome: "merged", since: null, endedAt: now - HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Merged 1 h ago · by you");
-  assert.equal(slimLine({ ...base, status: "complete", outcome: "ended", since: null, endedAt: T0 }, now), "Complete 40 min ago · by you");
+  assert.equal(slimLine({ ...base, status: "complete", outcome: "merged", since: null, endedAt: now - HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Merged 1 h ago · by outside intake");
+  assert.equal(slimLine({ ...base, status: "complete", outcome: "ended", since: null, endedAt: T0 }, now), "Complete 40 min ago · by outside intake");
   assert.equal(slimLine({ ...base, starter: { kind: "unknown", label: "Unknown" }, requestedBy: { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" } }, now), "Running, started 40 min ago · by Avery Lane from Discord");
   assert.ok(!slimLine({ ...base, status: "failed", since: now - HOUR, statusReason: "Typecheck failed" }, now).includes("Typecheck"), "the reason is in the tooltip and the detail, not the line");
 });
 
 test("a merge or close goes by GitHub's merge time, never the run's last BB event", () => {
   const now = T0 + 3 * DAY;
-  const base = { status: "complete", statusReason: null, since: null, startedAt: T0, starter: { kind: "you", label: "You" }, requestedBy: null, lastEventAt: now - 2 * DAY };
-  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: now - HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Merged 1 h ago · by you");
-  assert.equal(slimLine({ ...base, outcome: "closed", endedAt: now - 2 * HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Closed 2 h ago · by you");
+  const base = { status: "complete", statusReason: null, since: null, startedAt: T0, starter: { kind: "outside", label: "Outside intake" }, requestedBy: null, lastEventAt: now - 2 * DAY };
+  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: now - HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Merged 1 h ago · by outside intake");
+  assert.equal(slimLine({ ...base, outcome: "closed", endedAt: now - 2 * HOUR, pr: { number: 9, updatedAt: now - HOUR } }, now), "Closed 2 h ago · by outside intake");
   // GitHub not read yet: the pull request's update time, said as that; never the last BB event.
-  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: null, pr: { number: 9, updatedAt: now - 3 * HOUR } }, now), "Merged · PR updated 3 h ago · by you");
-  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: null, pr: { number: 9, updatedAt: null } }, now), "Merged · by you");
+  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: null, pr: { number: 9, updatedAt: now - 3 * HOUR } }, now), "Merged · PR updated 3 h ago · by outside intake");
+  assert.equal(slimLine({ ...base, outcome: "merged", endedAt: null, pr: { number: 9, updatedAt: null } }, now), "Merged · by outside intake");
 });
 
 test("the summary's end of a merged run is the merge time Factory's GitHub read gives", () => {
@@ -221,7 +221,28 @@ test("while the Discord plugin cannot say who asked, a run it started has an unk
 test("a run started from Discord names the requester as its source", () => {
   const run = { rootId: "r", partOf: null, starter: { kind: "unknown", label: "Unknown" }, requestedBy: { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" } };
   assert.equal(runSource(run), "Discord · Avery Lane");
-  assert.equal(starterName({ ...run, requestedBy: null, starter: { kind: "you", label: "You" } }), "you");
+  assert.equal(starterName({ ...run, requestedBy: null, starter: { kind: "outside", label: "Outside intake" } }), "outside intake");
+});
+
+test("Factory names the person for a start through the Discord plugin's command, and Outside intake for one with no gate record (NM-3933)", () => {
+  const typedInBb = (id) => deriveActivity(id, [raw.request(T0, { initiator: "user", source: "spawn" })].map((event) => slimEvent(event, { hasParent: false })).filter(Boolean), true);
+  const command = thread("thr_cmd", { title: "Tidy the fixtures", originPluginId: "discord-notifications" });
+  const outside = thread("thr_mcp", { title: "Started over MCP" });
+  const index = buildIndex(snapshot({
+    threads: [command, outside],
+    activities: new Map([["thr_cmd", typedInBb("thr_cmd")], ["thr_mcp", typedInBb("thr_mcp")]]),
+    requesters: new Map([["thr_cmd", { name: "Avery Lane", githubLogin: null }]]),
+    requestersKnown: true,
+  }));
+  const cmd = summarize(index, "thr_cmd");
+  assert.deepEqual(cmd.starter, { kind: "person", label: "Avery Lane" });
+  assert.equal(starterName(cmd), "Avery Lane from Discord");
+  const mcp = summarize(index, "thr_mcp");
+  assert.deepEqual(mcp.starter, { kind: "outside", label: "Outside intake" });
+  assert.equal(mcp.requestedBy, null);
+  assert.equal(starterName(mcp), "outside intake");
+  // Still the owner's own BB: the Mine filter keeps it.
+  assert.deepEqual(buildFeed([cmd, mcp], null).filter((row) => row.mine).map((row) => row.title), ["Started over MCP"]);
 });
 
 test("the run summary carries the root thread's branch and its Discord requester", () => {

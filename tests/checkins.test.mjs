@@ -28,7 +28,7 @@ function run(rootId, overrides = {}) {
     startedAt: NOW - 3 * DAY_MS,
     lastActiveAt: NOW - 2 * DAY_MS,
     lastEventAt: NOW - 2 * DAY_MS,
-    starter: { kind: "you" },
+    starter: { kind: "outside" },
     status: "complete",
     statusReason: null,
     since: null,

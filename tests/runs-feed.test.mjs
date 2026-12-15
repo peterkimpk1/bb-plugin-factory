@@ -57,7 +57,7 @@ function run(rootId, overrides = {}) {
     startedAt: NOW - DAY,
     lastActiveAt: NOW - HOUR,
     lastEventAt: NOW - HOUR,
-    starter: { kind: "you", label: "You" },
+    starter: { kind: "outside", label: "Outside intake" },
     status: "complete",
     statusReason: null,
     since: null,

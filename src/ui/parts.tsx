@@ -39,20 +39,17 @@ export function ColumnChip({ column }: { column: Column }) {
   );
 }
 
-const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { you: "User", automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
+const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { outside: "Unlink", person: "User", automation: "Clock", thread: "GitBranch", unknown: "CircleHelp" };
 
-/** A 24px tile: a desk's initials, or a glyph for you, an automation or a parent thread. */
+/** A 24px tile: a desk's initials, or a glyph for a start outside intake, a person, an automation or a parent thread. */
 export function StarterTile({ starter }: { starter: Starter }) {
   const icon = STARTER_ICON[starter.kind];
-  const label = starter.kind === "you" ? "you" : starter.label;
+  const label = starter.kind === "outside" ? "outside intake" : starter.label;
   return (
     <span
       title={`Started by ${label}`}
       aria-label={`Started by ${label}`}
-      className={cn(
-        "inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium",
-        starter.kind === "you" ? "border-transparent bg-foreground text-background" : "border-border bg-muted text-muted-foreground",
-      )}
+      className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground"
     >
       {icon === undefined ? initials(starter.kind === "desk" ? starter.label.replace(/ desk$/, "") : label) : <Icon name={icon} className="size-3.5" aria-hidden />}
     </span>

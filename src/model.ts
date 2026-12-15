@@ -145,5 +145,6 @@ export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
 export const RUN_OUTCOMES = ["merged", "closed", "failed", "abandoned", "ended"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-export type StarterKind = "you" | "automation" | "desk" | "thread" | "unknown";
+/** `outside`: a person started it outside intake (NM-3933); `person`: intake names who asked. */
+export type StarterKind = "outside" | "person" | "automation" | "desk" | "thread" | "unknown";
 export type Starter = { kind: StarterKind; label: string };

@@ -70,14 +70,22 @@ export function groupRuns(threads: readonly ThreadFacts[], desks: ReadonlyMap<st
   return { roots, rootOf, depthOf, members };
 }
 
+/** The Discord plugin: its start gate is intake, whether the request was typed in Discord or sent with its `start` command. */
+export const DISCORD_PLUGIN_ID = "discord-notifications";
+
 /**
  * Who started a run: the desk that is its parent, a parent thread the index
- * does not hold, an automation, or you when you sent the first message.
+ * does not hold, an automation, the person the Discord plugin's start record
+ * names (a request typed in Discord or sent with its `start` command), or
+ * "Outside intake" when a person's first message started it some other way:
+ * in BB, or over BB's MCP endpoint (NM-3933). Such a start passed no start
+ * gate and has no ledger row; the Discord plugin counts them.
  */
 export function starterOf(
   root: Pick<ThreadFacts, "parentId" | "originPluginId">,
   firstRequest: ThreadActivity["firstRequest"],
   desks: ReadonlyMap<string, Desk>,
+  requester: { name: string | null } | undefined = undefined,
 ): Starter {
   if (root.parentId !== null) {
     const desk = desks.get(root.parentId);
@@ -85,7 +93,8 @@ export function starterOf(
     return { kind: "thread", label: "A parent thread" };
   }
   if (root.originPluginId === "automations" || firstRequest?.requester === "automation") return { kind: "automation", label: "Automation" };
-  if (firstRequest?.requester === "you") return { kind: "you", label: "You" };
+  if (root.originPluginId === DISCORD_PLUGIN_ID && requester?.name) return { kind: "person", label: requester.name };
+  if (root.originPluginId !== DISCORD_PLUGIN_ID && firstRequest?.requester === "you") return { kind: "outside", label: "Outside intake" };
   return { kind: "unknown", label: "Unknown" };
 }
 
