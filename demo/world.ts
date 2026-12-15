@@ -11,8 +11,9 @@ import engineeringFixture from "../src/fixtures/engineering-v1.json";
 import { METRICS_COMMAND_EXAMPLE } from "../src/metrics";
 import { ENGINEERING_COMMAND_EXAMPLE } from "../src/engineering";
 import { buildCheckIns, type TaskFacts } from "../src/checkin-facts";
-import type { CheckIns, ContributorPrView, ContributorsView, DashboardView, EngineeringView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
+import type { CheckIns, WorkloadPersonIn, WorkloadView, ContributorPrView, ContributorsView, DashboardView, EngineeringView, PrRef, RunDetail, RunSummary, SourceHealth } from "../src/contract";
 import { buildContributors, type DiscordThreadIn, type GithubFacts } from "../src/contributors";
+import { buildWorkload } from "../src/workload";
 import { GITHUB_FAILURES, parseGithubDetail } from "../src/github";
 import { RECEIPT_MARKER, buildContributorPr, type PrDetailEntry } from "../src/pr-detail";
 import { deriveActivity, slimEvent, type RawEvent } from "../src/events";
@@ -351,7 +352,7 @@ const index = buildIndex({
   // O's newest event, read because its turn has run more than a day with nothing indexed since.
   latestEvents: new Map([[O, ago(60 * 27)]]),
   // P began as Avery's Discord message: the Discord plugin's starts.authors names them.
-  requesters: new Map([[P, { name: "Avery Lane", githubLogin: "avery-lane" }]]),
+  requesters: new Map([[P, { name: "Avery Lane", githubLogin: "avery-lane", discordId: "100000000000001111" }]]),
   requestersKnown: true,
   // H's PR merged at 6 h ago by GitHub's clock, from Factory's GitHub read.
   prEndings: new Map([["https://github.com/example/npi-manager/pull/2859", ago(60 * 6)]]),
@@ -602,6 +603,29 @@ export function demoContributors(state: "ok" | "github-down" | "discord-down" = 
     openPrLimit: 5,
     owner: { logins: ["peter-demo"], from: "setting" },
     readAt: ago(2),
+  });
+}
+
+// ---------- per-person workload (FV-67) ----------
+
+/** The people the Discord plugin's People records name in the demo, and its owner. */
+export const DEMO_PEOPLE: WorkloadPersonIn[] = [
+  { id: "100000000000000001", name: "Peter", githubLogin: "peter-demo", owner: true },
+  { id: "100000000000001111", name: "Avery Lane", githubLogin: "avery-lane", owner: false },
+  { id: "100000000000002222", name: "Jordan Reyes", githubLogin: "jordan-reyes", owner: false },
+  { id: "100000000000005555", name: "Riley Chen", githubLogin: null, owner: false },
+];
+
+/** The workload read for the demo's people, from the same runs and GitHub read as Runs and Contributors. */
+export function demoWorkload(people: readonly WorkloadPersonIn[] = DEMO_PEOPLE, state: "ok" | "github-down" | "discord-down" = "ok"): WorkloadView {
+  return buildWorkload({
+    now: NOW,
+    people,
+    runs,
+    requestersKnown: state !== "discord-down",
+    github: state === "github-down" ? { ...github, state: "unavailable", reason: GITHUB_FAILURES.not_signed_in, prs: [] } : github,
+    ownerLogins: ["peter-demo"],
+    unavailable: [],
   });
 }
 

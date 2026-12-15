@@ -35,6 +35,7 @@ import { scorersFromRuns, type ScoredRun } from "./src/scorers";
 import { STORE_MIGRATIONS, createStore, type CommandKind } from "./src/store";
 import { parseVerificationRows } from "./src/verification";
 import { DISCORD_PLUGIN_ID, buildIndex, lastIndexedAt, listRuns, pageScope, prRuns, runDetail, type Index, type OpenDecision, type TrailFacts } from "./src/view";
+import { buildWorkload } from "./src/workload";
 import { buildContributors, discordFallbackName, type DiscordFacts, type DiscordThreadIn, type GithubFacts } from "./src/contributors";
 import { GITHUB_FAILURES, classifyGhFailure, parseGithubDetail, parseGithubLogins, parseGithubRepos, parseGithubSearch, reposFromUrls, windowStart, type GithubFailure } from "./src/github";
 import { DETAIL_PRS_MAX, buildContributorPr, detailCandidates, type PrDetailEntry } from "./src/pr-detail";
@@ -419,7 +420,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     github: { state: "unavailable", readAt: null, reason: NOT_READ_YET, repos: [], windowDays: 30, truncated: [], viewer: null, prs: [], issues: [] } as GithubFacts,
     discord: { state: "unavailable", readAt: null, reason: NOT_READ_YET } as DiscordFacts,
     /** Run root → whose Discord message started it. A run's requester never changes, so a failed read keeps these. */
-    requesters: new Map<string, { name: string; githubLogin: string | null }>(),
+    requesters: new Map<string, { name: string; githubLogin: string | null; discordId: string | null }>(),
     /** False while the Discord plugin cannot say who asked for its runs. */
     requestersKnown: false,
     /** When the contributors loop last finished a round; null before the first. */
@@ -1256,7 +1257,7 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
       const record = authors as Record<string, { authorId: string; authorName: string | null; githubLogin: string | null }>;
       const requesters = new Map(facts.requesters);
       for (const [rootId, author] of Object.entries(record)) {
-        requesters.set(rootId, { name: author.authorName?.trim() || discordFallbackName(author.authorId), githubLogin: author.githubLogin?.toLowerCase() ?? null });
+        requesters.set(rootId, { name: author.authorName?.trim() || discordFallbackName(author.authorId), githubLogin: author.githubLogin?.toLowerCase() ?? null, discordId: author.authorId });
       }
       // Runs that left the index drop out; the rest keep what is known.
       const live = new Set(built?.runs.map((run) => run.rootId) ?? []);
@@ -2051,6 +2052,19 @@ async function plugin(bb: BbPluginApi, tuning: Tuning) {
     // One pull request from the same join and the stored detail; no GitHub call.
     contributor_pr: ({ personId, repo, number }) =>
       timed("contributor_pr", "", async () => buildContributorPr({ now: Date.now(), contributors: await contributorsNow(), details: facts.prDetails, personId, repo, number })),
+    // Per-person counts from the same run list and GitHub read; no call out.
+    workload_get: ({ people }) =>
+      timed("workload_get", "", async () =>
+        buildWorkload({
+          now: Date.now(),
+          people,
+          runs: built?.runs ?? null,
+          requestersKnown: facts.requestersKnown,
+          github: facts.github,
+          ownerLogins: (await ownerNow()).logins,
+          unavailable: [...facts.unavailable.keys()],
+        }),
+      ),
     dashboard_get: ({ projectId, range }) => timed("dashboard_get", "", () => commandView("metrics", projectId, range)),
     dashboard_refresh: ({ projectId, range }) => timed("dashboard_refresh", "", () => refreshCommand("metrics", projectId, range)),
     // The factory score report as factory:score scored it; nothing here computes a score.
