@@ -45,10 +45,11 @@ const STARTER_ICON: Partial<Record<Starter["kind"], IconName>> = { outside: "Unl
 export function StarterTile({ starter }: { starter: Starter }) {
   const icon = STARTER_ICON[starter.kind];
   const label = starter.kind === "outside" ? "outside intake" : starter.label;
+  const said = starter.kind === "outside" ? "Started outside intake" : `Started by ${label}`;
   return (
     <span
-      title={`Started by ${label}`}
-      aria-label={`Started by ${label}`}
+      title={said}
+      aria-label={said}
       className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-muted-foreground"
     >
       {icon === undefined ? initials(starter.kind === "desk" ? starter.label.replace(/ desk$/, "") : label) : <Icon name={icon} className="size-3.5" aria-hidden />}
