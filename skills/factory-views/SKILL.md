@@ -36,7 +36,10 @@ Factory is a BB plugin that reads, except for one message box. It adds a
   its own runs: a collaborator's work reaches you through GitHub and
   Discord, so an empty filter never means they have none.
 - **Run page**: under the title, the run's facts: Why, Started by (with
-  Discord when it began there), Pull request with its checks, Branch, Task,
+  Discord when it began there; the person the Discord plugin's start record
+  names, for a request typed in Discord or sent with its `start` command; or
+  "Outside intake" for a root a person started some other way, in BB or over
+  BB's MCP endpoint, which passed no start gate), Pull request with its checks, Branch, Task,
   Machine, Agents and models, and Part of (its coordinator). Then the
   selected agent's conversation on the left (on a narrow
   panel, the Conversation tab). It lists each message sent to the agent

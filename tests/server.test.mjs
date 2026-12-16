@@ -270,7 +270,7 @@ test("an index pass groups threads into runs and explains where each stands", as
 
   const root = runs.find((run) => run.rootId === "thr_root000001");
   assert.equal(root.threadCount, 3);
-  assert.equal(root.starter.kind, "you");
+  assert.equal(root.starter.kind, "outside");
   assert.equal(root.status, "waiting");
   assert.equal(root.taskKey, "NM-3430");
   assert.equal(root.pr?.number, 41);
@@ -311,7 +311,7 @@ test("a BB without the Bots, Trail or Tasks plugin indexes its runs and lists no
   // With no Bots plugin the Chief thread is not a desk, so its child is part of its run.
   assert.deepEqual(runs.map((run) => run.rootId).sort(), ["thr_desk000001", "thr_failed0001", "thr_root000001"]);
   const root = runs.find((run) => run.rootId === "thr_root000001");
-  assert.equal(root.starter.kind, "you");
+  assert.equal(root.starter.kind, "outside");
   assert.equal(root.pr?.number, 41);
   assertReadOnly(harness, hostCalls);
   await harness.dispose();

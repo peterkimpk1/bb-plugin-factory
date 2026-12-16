@@ -3,7 +3,7 @@
 // passes everything in, so tests can build any run from fixtures.
 import { columnFor } from "./columns";
 import { COLUMN_LABELS, type Column, type RunOutcome, type RunStatus, type ThreadActivity, type ThreadFacts, type Turn, type VerificationRow } from "./model";
-import { groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
+import { DISCORD_PLUGIN_ID, groupRuns, isWorking, runStatus, starterOf, taskKeyIn, type Desk, type RunMembership } from "./runs";
 import { idleGaps, stepAt, turnBlock, verificationBlock, type Block } from "./timeline";
 import { receiptSessions } from "./verification";
 import type { BlockedNote } from "./blocked";
@@ -50,7 +50,7 @@ export type Snapshot = {
 };
 
 /** The plugin whose threads are runs started from a Discord message. */
-export const DISCORD_PLUGIN_ID = "discord-notifications";
+export { DISCORD_PLUGIN_ID } from "./runs";
 
 export type Index = {
   snapshot: Snapshot;
@@ -303,7 +303,7 @@ export function summarize(index: Index, rootId: string): RunSummary | null {
     startedAt: rootActivity.firstRequest?.at ?? root.createdAt,
     lastActiveAt: lastActive,
     lastEventAt,
-    starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks) : { kind: "thread", label: coordinator.title },
+    starter: coordinator === undefined ? starterOf(root, rootActivity.firstRequest, index.snapshot.desks, index.snapshot.requesters?.get(rootId)) : { kind: "thread", label: coordinator.title },
     status,
     statusReason: reason[status],
     since: since[status],

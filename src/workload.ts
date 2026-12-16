@@ -18,12 +18,13 @@ export const OPEN_RUN_STATUSES: readonly RunStatus[] = ["running", "waiting", "b
 
 /**
  * A run row the Runs page shows (a standing coordinator is not one) that you
- * started: by its own starter, or a work item by its coordinator's, and not
- * asked for from Discord. The Runs page's Mine filter reads this.
+ * started outside intake (NM-3933): by its own starter, or a work item by its
+ * coordinator's, and not asked for through the Discord plugin. The Runs
+ * page's Mine filter reads this.
  */
 export function startedByYou(run: RunSummary, coordinators: ReadonlyMap<string, RunSummary>): boolean {
   const starter = (run.partOf === null ? undefined : coordinators.get(run.partOf.rootId)) ?? run;
-  return !run.requestedBy && starter.starter.kind === "you";
+  return !run.requestedBy && starter.starter.kind === "outside";
 }
 
 /** Who asked for a run from Discord is this person: by Discord id, or by GitHub login when the id was not recorded. */

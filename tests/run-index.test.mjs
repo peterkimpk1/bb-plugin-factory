@@ -161,7 +161,13 @@ test("the starter is the desk, a missing parent, an automation, or you", () => {
   assert.deepEqual(starterOf({ parentId: "thr_chief", originPluginId: "bots-sidebar" }, null, desks), { kind: "desk", label: "Chief desk" });
   assert.deepEqual(starterOf({ parentId: "thr_gone", originPluginId: null }, null, desks), { kind: "thread", label: "A parent thread" });
   assert.equal(starterOf({ parentId: null, originPluginId: "automations" }, null, desks).kind, "automation");
-  assert.equal(starterOf({ parentId: null, originPluginId: null }, { at: T0, requester: "you", text: "" }, desks).kind, "you");
+  assert.deepEqual(starterOf({ parentId: null, originPluginId: null }, { at: T0, requester: "you", text: "" }, desks), { kind: "outside", label: "Outside intake" });
+  // The Discord plugin's start record names who asked: a request typed in Discord, or sent with its `start` command (NM-3933).
+  assert.deepEqual(starterOf({ parentId: null, originPluginId: "discord-notifications" }, { at: T0, requester: "you", text: "" }, desks, { name: "Avery Lane" }), { kind: "person", label: "Avery Lane" });
+  // A Discord start whose record cannot say who asked is unknown, never outside intake.
+  assert.equal(starterOf({ parentId: null, originPluginId: "discord-notifications" }, { at: T0, requester: "you", text: "" }, desks, { name: null }).kind, "unknown");
+  // A name is read only from the Discord plugin's own starts.
+  assert.equal(starterOf({ parentId: null, originPluginId: null }, { at: T0, requester: "you", text: "" }, desks, { name: "Avery Lane" }).kind, "outside");
   assert.equal(starterOf({ parentId: null, originPluginId: null }, null, desks).kind, "unknown");
 });
 

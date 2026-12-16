@@ -51,10 +51,10 @@ export function seatLine(run: Pick<RunSummary, "threadCount" | "seats">): string
   return `${agents} · ${shown.join(", ")}${known.length > 2 ? ", …" : ""}`;
 }
 
-/** Who started a run, as a run's line names them: "you", "Avery Lane from Discord", "Docs desk". */
+/** Who started a run, as a run's line names them: "outside intake", "Avery Lane from Discord", "Docs desk". */
 export function starterName(run: Pick<RunSummary, "starter" | "requestedBy">): string {
   if (run.requestedBy) return run.requestedBy.name === null ? "a Discord user" : `${run.requestedBy.name} from Discord`;
-  return run.starter.kind === "you" ? "you" : run.starter.label;
+  return run.starter.kind === "outside" ? "outside intake" : run.starter.label;
 }
 
 const OUTCOME_WORD: Record<string, string> = { merged: "Merged", closed: "Closed", abandoned: "Abandoned" };

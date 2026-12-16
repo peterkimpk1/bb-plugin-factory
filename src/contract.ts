@@ -14,7 +14,7 @@ const defineRpcContract = ((contract: unknown) => contract) as typeof DefineRpcC
 
 const columnSchema = z.enum(COLUMNS);
 const starterSchema = z.object({
-  kind: z.enum(["you", "automation", "desk", "thread", "unknown"]),
+  kind: z.enum(["outside", "person", "automation", "desk", "thread", "unknown"]),
   label: z.string(),
 });
 export const prRefSchema = z.object({

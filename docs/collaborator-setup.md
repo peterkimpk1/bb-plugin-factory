@@ -658,7 +658,7 @@ and deploys), saying so in the pull request.
 **You should see:** a draft pull request among
 [npi-manager's pull requests](https://github.com/peterkimpk1/NPI-manager/pulls),
 with the checks it ran on your Mac and its Codex review. In BB, the
-**Factory** page lists your run, started by "you". Peter takes it from
+**Factory** page lists your run, started outside intake. Peter takes it from
 there; GitHub does not let anyone but him merge.
 
 ---

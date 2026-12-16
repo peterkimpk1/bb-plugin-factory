@@ -78,7 +78,7 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
         title: run.title,
         status: null,
         source: "Coordinator",
-        mine: run.starter.kind === "you",
+        mine: run.starter.kind === "outside",
         startedAt: run.startedAt,
         at: run.lastEventAt,
         search: text(run.title, run.taskKey),
