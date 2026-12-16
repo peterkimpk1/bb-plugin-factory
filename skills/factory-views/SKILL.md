@@ -176,9 +176,9 @@ holds something and another option is picked, the menu carries an amber dot.
 Last 24 hours also opens from the list's footer while the range is the last
 24 hours. Mine, Others or All and the search apply to every check-in; the range does
 not, since a check-in is about now. A run matches the search on its title,
-task key or coordinator; a task row on its key or title. On Mine, a task row
-shows only when the run it names is yours, so a task that names no run shows
-only on All. A task row opens the task in BB Tasks; **Open run** opens the
+task key or coordinator; a task row on its key or title. A task row is on
+Mine when the run it names is yours and on Others otherwise, a task that
+names no run included, so Mine and Others add up to All. A task row opens the task in BB Tasks; **Open run** opens the
 run it names. They only read.
 
 **Needs you** replaces the 21:30 decision sweep. It lists:
