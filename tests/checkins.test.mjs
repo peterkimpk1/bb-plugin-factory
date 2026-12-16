@@ -222,9 +222,10 @@ test("each filter's count is the rows it shows", () => {
   assert.deepEqual(counts, { all: 2, "needs-you": 2, stalled: 1, "last-24-hours": 1 });
 });
 
-// ---------- search, Started by and Machine ----------
+// ---------- search, and Mine, Others or All ----------
 
-const filter = (query, inScopeIds = null) => ({ query, inScope: (entry) => inScopeIds === null || inScopeIds.includes(entry.rootId), scoped: inScopeIds !== null });
+const filter = (query, inScopeIds = null) => ({ query, inScope: (rootId) => inScopeIds === null || (rootId !== null && inScopeIds.includes(rootId)) });
+const others = (query, mineIds) => ({ query, inScope: (rootId) => rootId === null || !mineIds.includes(rootId) });
 
 test("a search narrows every check-in to the runs and tasks it matches, and the counts with them", () => {
   const runs = [run("thr_w", { title: "Supplier import", status: "waiting", since: NOW - HOUR }), run("thr_x", { title: "Login copy", taskKey: "NM-77", status: "waiting", since: NOW - HOUR })];
@@ -235,7 +236,7 @@ test("a search narrows every check-in to the runs and tasks it matches, and the 
   assert.deepEqual(selectCheckIns(runs, facts, NOW, filter("nm-77"))["needs-you"].runs.map((entry) => entry.rootId), ["thr_x"]);
 });
 
-test("Started by and Machine reach a task row through its linked run; a task with no run shows only with both on All", () => {
+test("Mine reaches a task row through the run it names; Others takes the rest, a task naming no run included, and the two add up to All", () => {
   const runs = [run("thr_mine", { status: "waiting", since: NOW - HOUR }), run("thr_theirs", { status: "waiting", since: NOW - HOUR })];
   const decision = (key, runRootId) => ({ key, title: key, labels: ["decision"], dueDate: null, createdAt: 0, runRootId });
   const facts = checkIns({
@@ -251,6 +252,13 @@ test("Started by and Machine reach a task row through its linked run; a task wit
   const all = selectCheckIns(runs, facts, NOW, filter(""));
   assert.deepEqual(all["needs-you"].decisions.map((entry) => entry.key).sort(), ["NM-1", "NM-2", "NM-3"]);
   assert.deepEqual(all.stalled.tasks.map((entry) => entry.key).sort(), ["NM-4", "NM-5"]);
+  const rest = selectCheckIns(runs, facts, NOW, others("", ["thr_mine"]));
+  assert.deepEqual(rest["needs-you"].decisions.map((entry) => entry.key).sort(), ["NM-2", "NM-3"]);
+  assert.deepEqual(rest.stalled.tasks.map((entry) => entry.key).sort(), ["NM-4", "NM-5"]);
+  assert.deepEqual(rest["last-24-hours"].tasks.map((entry) => entry.key), ["NM-7"]);
+  for (const check of ["all", "needs-you", "stalled", "last-24-hours"]) {
+    assert.equal(scoped.counts[check] + rest.counts[check], all.counts[check], `${check}: Mine and Others add up to All`);
+  }
 });
 
 test("Stalled searches before it drops a run a stalled task links to, so a matching run stays when its task does not match", () => {
