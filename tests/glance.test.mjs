@@ -229,7 +229,7 @@ test("the run summary carries the root thread's branch and its Discord requester
   const index = buildIndex(snapshot({ threads: [root], requesters: new Map([["thr_root", { name: "Avery Lane", githubLogin: "avery-lane" }]]) }));
   const run = summarize(index, "thr_root");
   assert.equal(run.branch, "feat/NM-3477-csv");
-  assert.deepEqual(run.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" });
+  assert.deepEqual(run.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", discordId: null, via: "discord" });
   const plain = summarize(buildIndex(snapshot({ threads: [thread("thr_b")] })), "thr_b");
   assert.equal(plain.branch, null);
   assert.equal(plain.requestedBy, null);

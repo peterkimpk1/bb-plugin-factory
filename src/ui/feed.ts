@@ -6,6 +6,7 @@
 // node:test runs it directly.
 import type { Contributor, ContributorThread, ContributorsView, GithubIssue, GithubPr, RunSummary } from "../contract";
 import { readyForReview } from "../contributors";
+import { startedByYou } from "../workload";
 import type { RunStatus } from "../model";
 import { DEFAULT_RANGE_KEY, parseRangeKey, rangeBounds } from "../range";
 
@@ -84,7 +85,6 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
       });
       continue;
     }
-    const starter = (run.partOf === null ? undefined : coordinators.get(run.partOf.rootId)) ?? run;
     const source = runSource(run);
     rows.push({
       kind: "run",
@@ -93,7 +93,7 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
       title: run.title,
       status: run.status,
       source,
-      mine: !run.requestedBy && starter.starter.kind === "you",
+      mine: startedByYou(run, coordinators),
       startedAt: run.startedAt,
       at: run.lastEventAt,
       search: text(run.title, run.taskKey, run.partOf?.title, source, run.requestedBy?.githubLogin),

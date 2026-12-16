@@ -100,7 +100,15 @@ export const runSummarySchema = z.object({
    * `starts.authors`. `name` is null when the Discord plugin started the run
    * but could not say who asked: unknown, never the ordinary starter.
    */
-  requestedBy: z.object({ name: z.string().nullable(), githubLogin: z.string().nullable(), via: z.literal("discord") }).nullable(),
+  requestedBy: z
+    .object({
+      name: z.string().nullable(),
+      githubLogin: z.string().nullable(),
+      /** Their Discord user id, as `starts.authors` gave it; null or absent when not known. */
+      discordId: z.string().nullable().optional(),
+      via: z.literal("discord"),
+    })
+    .nullable(),
   /**
    * For a standing coordinator: its own thread is not archived and is working,
    * waiting on a question, or moved in the last hour. Runs lists only a live
@@ -550,6 +558,63 @@ export const contributorPrViewSchema = z.object({
 });
 export type ContributorPrView = z.infer<typeof contributorPrViewSchema>;
 
+// ---------- per-person workload (FV-67, NM-3935) ----------
+
+/** One person as the caller names them: the Discord plugin's People record, or its owner. Id is their Discord user id. */
+export const workloadPersonInSchema = z.object({
+  id: z.string().regex(/^\d{1,20}$/),
+  name: z.string().max(100),
+  githubLogin: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/).nullable(),
+  owner: z.boolean(),
+});
+export type WorkloadPersonIn = z.infer<typeof workloadPersonInSchema>;
+
+const workloadRunSchema = z.object({ rootId: z.string(), title: z.string(), status: z.enum(RUN_STATUSES), lastMovedAt: z.number() });
+const workloadPrSchema = z.object({ url: z.string(), repo: z.string(), number: z.number(), title: z.string(), state: z.enum(["draft", "open"]), lastMovedAt: z.number() });
+export type WorkloadPr = z.infer<typeof workloadPrSchema>;
+
+export const workloadPersonSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  githubLogin: z.string().nullable(),
+  owner: z.boolean(),
+  runs: z.object({
+    /**
+     * `all`: the owner, whose runs are all on this BB. `here`: a collaborator's
+     * runs Discord intake started here; their own BB's are not counted.
+     * `not-visible`: a collaborator with no run here, so their work is not
+     * visible on this BB, which is not the same as idle. `unknown`: the run
+     * list, or who asked for its runs, could not be read.
+     */
+    seen: z.enum(["all", "here", "not-visible", "unknown"]),
+    /** Running, waiting on you or blocked; null unless `seen` is `all` or `here`. */
+    open: z.number().nullable(),
+    /** Waiting on you: what the Runs page's Needs you filter shows. */
+    waiting: z.number().nullable(),
+    /** The open runs, latest move first. */
+    items: z.array(workloadRunSchema),
+  }),
+  prs: z.object({
+    /** Null when GitHub was not read or the person has no GitHub login; `why` says which. */
+    draft: z.number().nullable(),
+    ready: z.number().nullable(),
+    why: z.enum(["no-login", "unavailable"]).nullable(),
+    /** The open pull requests, drafts included, latest move first. */
+    items: z.array(workloadPrSchema),
+  }),
+  /** When the latest of their open runs and pull requests moved; null when none is open or known. */
+  lastMovedAt: z.number().nullable(),
+});
+export type WorkloadPerson = z.infer<typeof workloadPersonSchema>;
+
+export const workloadViewSchema = z.object({
+  now: z.number(),
+  people: z.array(workloadPersonSchema),
+  /** Sources not read, named as `runs_list` names them plus the run index, Discord's requesters and GitHub. A count they feed is null. */
+  unavailable: z.array(z.string()),
+});
+export type WorkloadView = z.infer<typeof workloadViewSchema>;
+
 export const rpcContract = defineRpcContract({
   runs_list: {
     input: z.null(),
@@ -579,6 +644,11 @@ export const rpcContract = defineRpcContract({
       number: z.number().int().positive().max(999_999_999),
     }),
     output: contributorPrViewSchema,
+  },
+  /** Per-person workload for the people named (the Discord plugin's People records); reads only what the service stored. */
+  workload_get: {
+    input: z.object({ people: z.array(workloadPersonInSchema).max(200) }),
+    output: workloadViewSchema,
   },
   /** The metrics result for a date range (default the last 7 days); a range with no result yet starts its run. */
   dashboard_get: {

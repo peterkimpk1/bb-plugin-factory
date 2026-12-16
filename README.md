@@ -126,6 +126,25 @@ a person types there, as their message, to the thread on screen. It sends
 nothing else, spawns no thread, posts no review and merges nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
 the command formats.
 
+## Workload for other plugins
+
+`workload_get` is an RPC for other plugins, with no page of its own. The
+Discord plugin calls it for `workload` typed at Claudia. It takes the people
+to count (their Discord id, name, GitHub login, and whether they are the
+owner) and returns, for each one:
+
+- open runs (running, waiting on you, blocked) and how many wait on you,
+  from the run list the Runs page shows;
+- open pull requests, drafts and ready apart, from the background GitHub read;
+- when each of these last moved.
+
+It reads nothing itself; it joins what the service stored. A source that did
+not answer is named in `unavailable` and its count is null, never zero. The
+owner's runs are every run here: Mine plus what they asked for from Discord.
+A collaborator's runs are only those Discord intake started here for them. A
+collaborator with none here works in their own BB, so their runs read as
+`not-visible`, not as idle.
+
 ## Check-ins
 
 The Runs page's filters are one row. **Mine**, **Others** or **All** picks whose work
@@ -189,6 +208,7 @@ only does what is not done yet.
 | `src/view.ts` | Builds run summaries, standing coordinators' work items and the bounded run page from a snapshot |
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
 | `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` queries and their parsing, and the join of GitHub with the Discord plugin's reply threads |
+| `src/workload.ts` | `workload_get`: per-person open runs, runs waiting on you and open pull requests, from the Runs page's run list and the GitHub read |
 | `src/pr-detail.ts` | A contributor's GitHub-only pull request: receipts, screenshots and checks from the detail read, and its page's view |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
