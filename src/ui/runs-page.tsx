@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { selectCheckIns, type CheckIn } from "../checkins";
 import { discordReadable } from "../contributors";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
-import { NO_CHECK_INS, type RunSummary } from "../contract";
+import { NO_CHECK_INS } from "../contract";
 import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
 import { buildFeed, feedCounts, filterFeed, inWho, listBounds, type FeedRow, type Who } from "./feed";
 import { ago, plural } from "./format";
@@ -71,8 +71,9 @@ export function RunsPage({ view }: { view: CheckIn }) {
   const checkIns = data?.checkIns ?? NO_CHECK_INS;
   // The check-ins go through the same Mine, Others or All and search as the list; they are about now, so not the range.
   const picks = useMemo(() => {
-    const mine = new Set(feed.filter((row) => row.kind === "run" && row.mine).map((row) => (row.kind === "run" ? row.run.rootId : "")));
-    const filter = { query, inScope: (run: RunSummary) => inWho(who, mine.has(run.rootId)), scoped: who !== "all" };
+    // A task row naming no run, or a run that is not yours, is Others', so Mine and Others add up to All.
+    const mine = new Set(feed.flatMap((row) => (!row.mine ? [] : row.kind === "run" ? [row.run.rootId] : row.kind === "coordinator" ? [row.coordinator.rootId] : [])));
+    const filter = { query, inScope: (rootId: string | null) => inWho(who, rootId !== null && mine.has(rootId)) };
     return selectCheckIns(everyRun, checkIns, now, filter);
   }, [feed, everyRun, who, query, checkIns, now]);
   const reviews = useMemo(() => filterFeed(feed, { who, status: "waiting", query, range: null }).filter((row) => row.kind === "pr"), [feed, who, query]);
