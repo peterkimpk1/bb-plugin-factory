@@ -20,8 +20,8 @@ It adds a **Factory** panel with four pages:
   own, read in the background with `gh` and from the Discord plugin; a pull
   request opens its own page (head SHA, hosted checks with links, the
   contributor's published receipt kept apart from your qualification, and
-  attached screenshots). One row of filters sits over the list: Mine or
-  All, Needs you, Running, Complete, Failed, Blocked, Stalled while
+  attached screenshots). One row of filters sits over the list: Mine,
+  Others or All, Needs you, Running, Complete, Failed, Blocked, Stalled while
   something has, a date range and the search (see below).
 - **Run page**: the run's facts (why, started by, pull request and checks,
   branch, task, machine, agents, part of), then a timeline beside the selected agent's conversation: each
@@ -128,9 +128,9 @@ the command formats.
 
 ## Check-ins
 
-The Runs page's filters are one row. **Mine** or **All** picks whose work
+The Runs page's filters are one row. **Mine**, **Others** or **All** picks whose work
 (Mine is what you started, a work item included when you started its
-coordinator). One **Show** menu picks all runs, one status (**Running**,
+coordinator; Others is everything else). One **Show** menu picks all runs, one status (**Running**,
 **Complete**, **Failed**, **Blocked**) or a check-in (**Needs you**,
 **Stalled**, **Last 24 hours**). The **date range** (the last 24 hours, 7, 14 or 30
 days, or between two dates, shared with the Dashboard) keeps what was active
@@ -142,7 +142,7 @@ daily check-in automations, so Peter opens it when he wants it instead of
 reading a post at a fixed time. Each has its own path, so it can be
 bookmarked: `runs/needs-you`, `runs/stalled`. Stalled shows only while
 something has stalled. The morning brief, `runs/last-24-hours`, opens from
-the list's footer while the range is the last 24 hours. Mine or All and the
+the list's footer while the range is the last 24 hours. Mine, Others or All and the
 search narrow every check-in; the range does not, since a check-in is about
 now.
 

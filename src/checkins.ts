@@ -25,19 +25,17 @@ export function isCheckIn(value: string): value is CheckIn {
 }
 
 /**
- * What narrows every check-in: the search, and Started by and Machine. A run
- * shows when it is in scope and matches the search (its title, task key or
- * coordinator). A task row shows when it matches the search (its key or
- * title) and, while Started by or Machine is set, when the run it links to is
- * in scope; a task linked to no run then shows only with both on "All".
+ * What narrows every check-in: the search, and whose work (Mine, Others or
+ * All). A run shows when its root is in scope and it matches the search (its
+ * title, task key or coordinator). A task row shows when it matches the search
+ * (its key or title) and the run it names is in scope; `inScope(null)` decides
+ * a task that names no run. Mine and Others split every row between them.
  */
 export type CheckInFilter = {
   query: string;
-  inScope: (run: RunSummary) => boolean;
-  /** Started by or Machine is set. */
-  scoped: boolean;
+  inScope: (rootId: string | null) => boolean;
 };
-export const ANY_FILTER: CheckInFilter = { query: "", inScope: () => true, scoped: false };
+export const ANY_FILTER: CheckInFilter = { query: "", inScope: () => true };
 
 const has = (needle: string, ...texts: (string | null)[]) => needle === "" || texts.some((text) => (text ?? "").toLowerCase().includes(needle));
 
@@ -46,25 +44,18 @@ export function runMatches(run: Pick<RunSummary, "title" | "taskKey" | "partOf">
   return has(query.trim().toLowerCase(), run.title, run.taskKey, run.partOf?.title ?? null);
 }
 
-/** The two tests every list runs: one for a run, one for a task row through the run it links to. */
-function shownBy(runs: readonly RunSummary[], filter: CheckInFilter) {
+/** The two tests every list runs: one for a run, one for a task row through the run it names. */
+function shownBy(filter: CheckInFilter) {
   const needle = filter.query.trim().toLowerCase();
-  const byId = new Map(runs.map((run) => [run.rootId, run]));
   return {
-    run: (run: RunSummary) => filter.inScope(run) && runMatches(run, needle),
-    task: (key: string, title: string, runRootId: string | null) => {
-      if (filter.scoped) {
-        const run = runRootId === null ? undefined : byId.get(runRootId);
-        if (run === undefined || !filter.inScope(run)) return false;
-      }
-      return has(needle, key, title);
-    },
+    run: (run: RunSummary) => filter.inScope(run.rootId) && runMatches(run, needle),
+    task: (key: string, title: string, runRootId: string | null) => filter.inScope(runRootId) && has(needle, key, title),
   };
 }
 
 /** Open decisions by due date (none last), then oldest first; runs waiting longest first. */
 export function needsYou(runs: readonly RunSummary[], checkIns: CheckIns, filter: CheckInFilter = ANY_FILTER): { decisions: Decision[]; runs: RunSummary[] } {
-  const shown = shownBy(runs, filter);
+  const shown = shownBy(filter);
   const due = (decision: Decision) => decision.dueDate ?? "9999-12-31";
   return {
     decisions: checkIns.decisions
@@ -97,7 +88,7 @@ export function isStalledRun(run: Pick<RunSummary, "status" | "lastEventAt">, no
  * twice.
  */
 export function stalled(runs: readonly RunSummary[], checkIns: CheckIns, now: number, filter: CheckInFilter = ANY_FILTER): { tasks: WatchedTask[]; runs: RunSummary[] } {
-  const shown = shownBy(runs, filter);
+  const shown = shownBy(filter);
   const tasks = checkIns.inProgress
     .filter((task) => isStalledTask(task, now) && shown.task(task.key, task.title, task.runRootId))
     .sort((left, right) => taskMovedAt(left) - taskMovedAt(right));
@@ -142,7 +133,7 @@ export function runMoves(run: RunSummary, now: number): RunMove[] {
 
 /** Runs that moved and task status changes in the last 24 hours, newest first. 24 hours ago exactly is out. */
 export function lastDay(runs: readonly RunSummary[], checkIns: CheckIns, now: number, filter: CheckInFilter = ANY_FILTER): { runs: MovedRun[]; tasks: StatusMove[] } {
-  const shown = shownBy(runs, filter);
+  const shown = shownBy(filter);
   const moved: MovedRun[] = [];
   for (const run of runs) {
     if (!shown.run(run)) continue;
@@ -171,7 +162,7 @@ export function selectCheckIns(runs: readonly RunSummary[], checkIns: CheckIns, 
   const asked = needsYou(runs, checkIns, filter);
   const quiet = stalled(runs, checkIns, now, filter);
   const day = lastDay(runs, checkIns, now, filter);
-  const shown = shownBy(runs, filter);
+  const shown = shownBy(filter);
   return {
     "needs-you": asked,
     stalled: quiet,
