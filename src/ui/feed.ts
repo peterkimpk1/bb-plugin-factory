@@ -6,6 +6,7 @@
 // node:test runs it directly.
 import type { Contributor, ContributorThread, ContributorsView, GithubIssue, GithubPr, RunSummary } from "../contract";
 import { readyForReview } from "../contributors";
+import { startedByYou } from "../workload";
 import type { RunStatus } from "../model";
 import { DEFAULT_RANGE_KEY, parseRangeKey, rangeBounds } from "../range";
 
@@ -17,8 +18,12 @@ export type FeedRow =
   | (Base & { kind: "issue"; person: Contributor; issue: GithubIssue })
   | (Base & { kind: "request"; person: Contributor; request: ContributorThread });
 
+/** Whose work the list shows. Others is everything Mine leaves out. */
+export type Who = "mine" | "others" | "all";
+export const inWho = (who: Who, mine: boolean) => who === "all" || (who === "mine") === mine;
+
 export type FeedFilter = {
-  who: "mine" | "all";
+  who: Who;
   status: RunStatus | null;
   query: string;
   range: { since: number; until: number } | null;
@@ -80,7 +85,6 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
       });
       continue;
     }
-    const starter = (run.partOf === null ? undefined : coordinators.get(run.partOf.rootId)) ?? run;
     const source = runSource(run);
     rows.push({
       kind: "run",
@@ -89,7 +93,7 @@ export function buildFeed(runs: readonly RunSummary[], contributors: Contributor
       title: run.title,
       status: run.status,
       source,
-      mine: !run.requestedBy && starter.starter.kind === "outside",
+      mine: startedByYou(run, coordinators),
       startedAt: run.startedAt,
       at: run.lastEventAt,
       search: text(run.title, run.taskKey, run.partOf?.title, source, run.requestedBy?.githubLogin),
@@ -160,7 +164,7 @@ export function listBounds(key: string, now: number): { since: number; until: nu
 }
 
 /**
- * The rows the filters leave. Mine is what you started; a status keeps only
+ * The rows the filters leave. Mine is what you started and Others the rest; a status keeps only
  * rows in it, so it leaves out the coordinator and issues; the range keeps
  * what was active in it (started before its end, moved after its start).
  */
@@ -168,7 +172,7 @@ export function filterFeed(rows: readonly FeedRow[], filter: FeedFilter): FeedRo
   const needle = filter.query.trim().toLowerCase();
   return rows.filter(
     (row) =>
-      (filter.who === "all" || row.mine) &&
+      inWho(filter.who, row.mine) &&
       (filter.status === null || row.status === filter.status) &&
       (needle === "" || row.search.includes(needle)) &&
       (filter.range === null || (row.at >= filter.range.since && row.startedAt < filter.range.until)),

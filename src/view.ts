@@ -39,7 +39,7 @@ export type Snapshot = {
    */
   latestEvents?: ReadonlyMap<string, number>;
   /** Run root → whose Discord message started it, from the Discord plugin's `starts.authors`. */
-  requesters?: ReadonlyMap<string, { name: string; githubLogin: string | null }>;
+  requesters?: ReadonlyMap<string, { name: string; githubLogin: string | null; discordId?: string | null }>;
   /**
    * False when the Discord plugin could not say who asked for its runs: a run
    * it started with no known requester then reads as unknown, not as nobody.
@@ -336,7 +336,7 @@ function coordinatorLive(index: Index, root: ThreadFacts): boolean {
 
 function requesterOf(index: Index, rootId: string): RunSummary["requestedBy"] {
   const requester = index.snapshot.requesters?.get(rootId);
-  if (requester !== undefined) return { name: requester.name, githubLogin: requester.githubLogin, via: "discord" };
+  if (requester !== undefined) return { name: requester.name, githubLogin: requester.githubLogin, discordId: requester.discordId ?? null, via: "discord" };
   const fromDiscord = index.byId.get(rootId)?.originPluginId === DISCORD_PLUGIN_ID;
   return fromDiscord && index.snapshot.requestersKnown === false ? { name: null, githubLogin: null, via: "discord" } : null;
 }

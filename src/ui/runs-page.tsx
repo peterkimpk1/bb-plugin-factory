@@ -5,7 +5,7 @@
 // their own. A contributor's pull request, issue or Discord request that no run
 // here made is a row with its GitHub or Discord source.
 //
-// One row of filters: Mine or All, one Show menu, a date range and the search.
+// One row of filters: Mine, Others or All, one Show menu, a date range and the search.
 // Show picks all runs, a status, or a check-in: Needs you, Stalled or Last 24
 // hours (src/checkins.ts), which replaced Chief's daily sweeps. A check-in lives
 // in the path, so `runs/needs-you` can be bookmarked. The range filters the list
@@ -19,7 +19,7 @@ import { discordReadable } from "../contributors";
 import { RUN_STATUS_LABELS, type RunStatus } from "../model";
 import { NO_CHECK_INS, type RunSummary } from "../contract";
 import { LastDayView, NeedsYouView, StalledView } from "./checkin-views";
-import { buildFeed, feedCounts, filterFeed, listBounds, type FeedRow } from "./feed";
+import { buildFeed, feedCounts, filterFeed, inWho, listBounds, type FeedRow, type Who } from "./feed";
 import { ago, plural } from "./format";
 import { rememberRunsView, useHost, useLoad, useNow } from "./host";
 import { EmptyState, Spinner, UnavailableNote } from "./parts";
@@ -27,6 +27,7 @@ import { RangePicker, useSharedRange } from "./range-picker";
 import { ShowPicker, type ShowOption } from "./show-picker";
 import { FeedRowView } from "./run-row";
 
+const WHO_LABEL: Record<Who, string> = { mine: "Mine", others: "Others", all: "All" };
 const STATUSES: RunStatus[] = ["running", "complete", "failed", "blocked"];
 
 /** Each BB is its own server; a collaborator's work reaches you through GitHub and Discord. */
@@ -37,7 +38,7 @@ const ONLY_THIS_BB = "Runs from this BB only. Collaborators' work comes from Git
  * the filters and search you left. Memory only; a reload starts fresh.
  */
 const kept = {
-  who: "all" as "mine" | "all",
+  who: "all" as Who,
   status: null as RunStatus | null,
   query: "",
 };
@@ -62,16 +63,16 @@ export function RunsPage({ view }: { view: CheckIn }) {
   const bounds = useMemo(() => listBounds(range, now), [range, now]);
 
   const feed = useMemo(() => buildFeed(data?.runs ?? [], people), [data, people]);
-  // The Show menu counts what Mine or All, the search and the range leave.
+  // The Show menu counts what Mine, Others or All, the search and the range leave.
   const inRange = useMemo(() => filterFeed(feed, { who, status: null, query, range: bounds }), [feed, who, query, bounds]);
   const counts = useMemo(() => feedCounts(inRange), [inRange]);
   const shown = useMemo(() => (status === null ? inRange : inRange.filter((row) => row.status === status)), [inRange, status]);
   const everyRun = useMemo(() => (data?.runs ?? []).filter((run) => run.workItems === null), [data]);
   const checkIns = data?.checkIns ?? NO_CHECK_INS;
-  // The check-ins go through the same Mine or All and search as the list; they are about now, so not the range.
+  // The check-ins go through the same Mine, Others or All and search as the list; they are about now, so not the range.
   const picks = useMemo(() => {
     const mine = new Set(feed.filter((row) => row.kind === "run" && row.mine).map((row) => (row.kind === "run" ? row.run.rootId : "")));
-    const filter = { query, inScope: (run: RunSummary) => who === "all" || mine.has(run.rootId), scoped: who === "mine" };
+    const filter = { query, inScope: (run: RunSummary) => inWho(who, mine.has(run.rootId)), scoped: who !== "all" };
     return selectCheckIns(everyRun, checkIns, now, filter);
   }, [feed, everyRun, who, query, checkIns, now]);
   const reviews = useMemo(() => filterFeed(feed, { who, status: "waiting", query, range: null }).filter((row) => row.kind === "pr"), [feed, who, query]);
@@ -126,7 +127,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="Whose work" className="inline-flex h-8 shrink-0 items-center rounded-md border border-input p-0.5">
-          {(["mine", "all"] as const).map((entry) => (
+          {(["mine", "others", "all"] as const).map((entry) => (
             <button
               key={entry}
               type="button"
@@ -137,7 +138,7 @@ export function RunsPage({ view }: { view: CheckIn }) {
                 who === entry ? "bg-state-active text-foreground" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {entry === "mine" ? "Mine" : "All"}
+              {WHO_LABEL[entry]}
             </button>
           ))}
         </div>

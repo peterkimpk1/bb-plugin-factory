@@ -172,6 +172,14 @@ test("contributors' pull requests, issues and Discord requests join the list; on
   assert.equal(prStatus(pr(1, { state: "merged" })), "complete");
 
   const mine = filterFeed(rows, { who: "mine", status: null, query: "", range: null });
+  const others = filterFeed(rows, { who: "others", status: null, query: "", range: null });
+  const everyone = filterFeed(rows, { who: "all", status: null, query: "", range: null });
+  assert.ok(others.length > 0 && others.every((row) => !row.mine), "Others is only what Mine leaves out");
+  assert.deepEqual(
+    [...mine, ...others].map((row) => row.key).sort(),
+    everyone.map((row) => row.key).sort(),
+    "Mine and Others together are All",
+  );
   assert.deepEqual(mine.map((row) => row.key), ["run:thr_mine"], "Mine is what you started");
   assert.deepEqual(
     filterFeed(rows, { who: "all", status: "complete", query: "", range: null }).map((row) => row.key),

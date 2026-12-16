@@ -1873,7 +1873,7 @@ test("the background pass reads GitHub through the host's gh, and the Contributo
 
   const { runs } = await harness.callRpc("runs_list", null);
   const root = runs.find((run) => run.rootId === "thr_root000001");
-  assert.deepEqual(root.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", via: "discord" });
+  assert.deepEqual(root.requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", discordId: "100000000000001001", via: "discord" });
   assertReadOnly(harness, hostCalls, githubCalls);
 });
 
@@ -2083,4 +2083,41 @@ test("a failed detail read leaves GitHub answering and says why with a fixed rea
   assert.equal(view.detailNote, "The GitHub read failed; the plugin log has the detail");
   assert.ok(!JSON.stringify(view).includes(marker));
   await harness.dispose();
+});
+
+test("workload_get counts each named person's open runs and pull requests from what the service stored, and names what it could not read", async () => {
+  const world = worldWith({
+    pluginRpc: discordRpc(),
+    github: (call) => ghOk(githubReply(call.input.repo, [ghPrNode(41, "avery-lane"), ghPrNode(44, "avery-lane", { isDraft: true }), ghPrNode(43, "Owner-Me")])),
+  });
+  const { harness, githubCalls } = await start({ githubRepos: "example/factory" }, {}, world);
+  await refreshOnce(harness);
+  const calls = githubCalls.length;
+  const people = [
+    { id: "100000000000000009", name: "Owner", githubLogin: null, owner: true },
+    { id: "100000000000001001", name: "Avery Lane", githubLogin: "avery-lane", owner: false },
+    { id: "100000000000002002", name: "Sam", githubLogin: "sam", owner: false },
+  ];
+  const view = await harness.callRpc("workload_get", { people });
+  assert.equal(githubCalls.length, calls, "the handler made no GitHub call");
+  const [owner, avery, sam] = view.people;
+  const { runs } = await harness.callRpc("runs_list", null);
+  assert.deepEqual(runs.find((run) => run.rootId === "thr_root000001").requestedBy, { name: "Avery Lane", githubLogin: "avery-lane", discordId: "100000000000001001", via: "discord" });
+  // thr_root000001 is Avery's from Discord; the owner keeps what they started in BB.
+  assert.equal(avery.runs.seen, "here");
+  assert.deepEqual(avery.runs.items.map((run) => run.rootId), ["thr_root000001"]);
+  assert.deepEqual([avery.prs.ready, avery.prs.draft], [1, 1]);
+  assert.equal(owner.runs.seen, "all");
+  assert.ok(!owner.runs.items.some((run) => run.rootId === "thr_root000001"));
+  assert.deepEqual(owner.prs.items.map((pr) => pr.number), [43], "the owner's pull requests by gh's login");
+  assert.equal(sam.runs.seen, "not-visible");
+  assert.deepEqual([sam.prs.ready, sam.prs.draft], [0, 0]);
+  await assert.rejects(harness.callRpc("workload_get", { people: [{ ...people[0], id: "x" }] }));
+
+  const down = await start({ githubRepos: "example/factory" }, {}, worldWith({ pluginRpc: discordRpc({ threads: { available: false, reason: "The bot is off" } }) }));
+  await refreshOnce(down.harness);
+  const unknown = await down.harness.callRpc("workload_get", { people });
+  assert.ok(unknown.unavailable.includes("Who asked for Discord's runs"));
+  assert.ok(unknown.unavailable.some((name) => name.startsWith("GitHub")));
+  assert.deepEqual(unknown.people.map((person) => [person.runs.open, person.prs.ready]), [[null, null], [null, null], [null, null]]);
 });

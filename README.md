@@ -20,8 +20,8 @@ It adds a **Factory** panel with four pages:
   own, read in the background with `gh` and from the Discord plugin; a pull
   request opens its own page (head SHA, hosted checks with links, the
   contributor's published receipt kept apart from your qualification, and
-  attached screenshots). One row of filters sits over the list: Mine or
-  All, Needs you, Running, Complete, Failed, Blocked, Stalled while
+  attached screenshots). One row of filters sits over the list: Mine,
+  Others or All, Needs you, Running, Complete, Failed, Blocked, Stalled while
   something has, a date range and the search (see below).
 - **Run page**: the run's facts (why, started by, pull request and checks,
   branch, task, machine, agents, part of), then a timeline beside the selected agent's conversation: each
@@ -126,11 +126,30 @@ a person types there, as their message, to the thread on screen. It sends
 nothing else, spawns no thread, posts no review and merges nothing. See `skills/factory-views/SKILL.md` for settings, status rules and
 the command formats.
 
+## Workload for other plugins
+
+`workload_get` is an RPC for other plugins, with no page of its own. The
+Discord plugin calls it for `workload` typed at Claudia. It takes the people
+to count (their Discord id, name, GitHub login, and whether they are the
+owner) and returns, for each one:
+
+- open runs (running, waiting on you, blocked) and how many wait on you,
+  from the run list the Runs page shows;
+- open pull requests, drafts and ready apart, from the background GitHub read;
+- when each of these last moved.
+
+It reads nothing itself; it joins what the service stored. A source that did
+not answer is named in `unavailable` and its count is null, never zero. The
+owner's runs are every run here: Mine plus what they asked for from Discord.
+A collaborator's runs are only those Discord intake started here for them. A
+collaborator with none here works in their own BB, so their runs read as
+`not-visible`, not as idle.
+
 ## Check-ins
 
-The Runs page's filters are one row. **Mine** or **All** picks whose work
+The Runs page's filters are one row. **Mine**, **Others** or **All** picks whose work
 (Mine is what you started, a work item included when you started its
-coordinator). One **Show** menu picks all runs, one status (**Running**,
+coordinator; Others is everything else). One **Show** menu picks all runs, one status (**Running**,
 **Complete**, **Failed**, **Blocked**) or a check-in (**Needs you**,
 **Stalled**, **Last 24 hours**). The **date range** (the last 24 hours, 7, 14 or 30
 days, or between two dates, shared with the Dashboard) keeps what was active
@@ -142,7 +161,7 @@ daily check-in automations, so Peter opens it when he wants it instead of
 reading a post at a fixed time. Each has its own path, so it can be
 bookmarked: `runs/needs-you`, `runs/stalled`. Stalled shows only while
 something has stalled. The morning brief, `runs/last-24-hours`, opens from
-the list's footer while the range is the last 24 hours. Mine or All and the
+the list's footer while the range is the last 24 hours. Mine, Others or All and the
 search narrow every check-in; the range does not, since a check-in is about
 now.
 
@@ -189,6 +208,7 @@ only does what is not done yet.
 | `src/view.ts` | Builds run summaries, standing coordinators' work items and the bounded run page from a snapshot |
 | `src/checkins.ts`, `src/checkin-facts.ts` | The check-in filters' rules, and the service's join of task facts to the index |
 | `src/github.ts`, `src/contributors.ts` | Contributors: the read-only `gh` queries and their parsing, and the join of GitHub with the Discord plugin's reply threads |
+| `src/workload.ts` | `workload_get`: per-person open runs, runs waiting on you and open pull requests, from the Runs page's run list and the GitHub read |
 | `src/pr-detail.ts` | A contributor's GitHub-only pull request: receipts, screenshots and checks from the detail read, and its page's view |
 | `src/store.ts` | SQLite tables: threads, events, per-thread cursors, command results |
 | `src/metrics.ts` | Metrics contract version 1 (lenient zod schema), with optional `spending` and `scorers` sections |
