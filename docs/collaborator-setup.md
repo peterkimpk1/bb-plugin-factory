@@ -769,9 +769,9 @@ A request is at most 1,800 characters. Put any tags, such as `#dry` or
 refused.
 
 **Why "send it once":** each call posts a new message, so a second call is a
-second request. BB stops a `run` call after 25 seconds, and `start` can wait
-up to two minutes for its request to settle, so a start that takes longer
-comes back with no answer even though it went through.
+second request. `start` waits up to 20 seconds for its request to settle,
+inside the 25 seconds BB allows a `run` call. A start that takes longer comes
+back as "Still being handled" with its request id: it went through.
 
 ### 29. Check a request end to end
 
