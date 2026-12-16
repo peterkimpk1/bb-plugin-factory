@@ -1,14 +1,17 @@
 # Factory setup guide
 
 This guide sets up your own BB on your own Mac, with the Factory and your own
-Discord bot, and then readies your Mac for runs on npi-manager. It has two
-halves:
+Discord bot, and then readies your Mac for runs on npi-manager. It has three
+parts:
 
 - **The setup, Parts 1 to 7.** At the end you send your bot a message in
   Discord and it answers you. It takes about an hour.
 - **Runs, [Part 8](#part-8-runs-on-npi-manager).** You ask BB for a change to
   npi-manager, and the run ends at a draft pull request for Peter. Start it
   when Peter tells you to.
+- **Hermes, [Part 9](#part-9-start-runs-from-hermes).** Hermes, or another
+  MCP app, starts runs through your bot, so each one is recorded like a
+  message you typed. After Part 8, when Peter tells you to.
 
 Everything here runs on your Mac and belongs to you: your BB, your Claude and
 Codex sign-ins, your Discord bot and its token. You share three things with
@@ -663,6 +666,148 @@ there; GitHub does not let anyone but him merge.
 
 ---
 
+## Part 9. Start runs from Hermes
+
+Start this part after Part 8, when Peter tells you to.
+
+Hermes, or another app on your Mac that speaks MCP, can start runs for you
+through BB. It must not call `bb thread spawn`. A thread started that way
+never passes through your bot: nothing records who asked for it, and the
+Factory page lists it as **Outside intake**. Hermes calls the Discord
+plugin's `start` command instead. Your bot posts the request in your channel
+as its own message, and from there it is your own Discord message: the same
+kind of work, seat, start gate, Discord thread and card as if you had typed
+it.
+
+The `start` command goes through your bot. So it needs your bot online
+(step 18), your People record with this Mac and npi-manager (step 19), and
+**Start runs from Discord** on in the Discord Notifications settings (it is on
+unless you turned it off).
+
+### 26. Turn on BB's MCP server
+
+1. In Terminal, run:
+
+   ```sh
+   bb plugin enable bb--mcp
+   ```
+
+2. Then run:
+
+   ```sh
+   bb mcp status
+   ```
+
+**You should see:** two addresses. Hermes uses the **Local** one, which
+starts `http://127.0.0.1:` and ends `/api/v1/plugins/bb--mcp/http/mcp`. Only
+apps on this Mac can reach it.
+
+An app with this address and its key can do anything the `bb` command can:
+read every thread, and start and message agents that change files on this
+Mac. Give it only to Hermes.
+
+### 27. Connect Hermes to BB
+
+1. Put BB's local key where Hermes reads its secrets. In Terminal, run these
+   two lines. They copy the key without showing it:
+
+   ```sh
+   DATA_DIR="$(bb status | sed -n 's/^Data dir: //p')"
+   printf 'BB_LOCAL_TOKEN=bbl_%s\n' "$(cat "$DATA_DIR/local-access-token")" >> ~/.hermes/.env
+   ```
+
+2. Open `~/.hermes/config.yaml` and add BB under `mcp_servers`, with the
+   Local address from step 26 as `url`. If the file already has an
+   `mcp_servers:` line, add only the `bb:` entry under it.
+
+   ```yaml
+   mcp_servers:
+     bb:
+       url: "<the Local address from step 26>"
+       headers:
+         Authorization: "Bearer ${BB_LOCAL_TOKEN}"
+   ```
+
+3. In Terminal, run:
+
+   ```sh
+   hermes mcp test bb
+   ```
+
+   Then, in a Hermes chat, send `/reload mcp`, or start a new chat.
+
+**You should see:** the test connects, and Hermes has BB's three tools:
+`search`, `read` and `run`.
+
+### 28. Tell Hermes how to start work
+
+Give Hermes these instructions in its standing instructions, so it follows
+them in every chat. Put your own Discord user ID (step 15) and your channel's
+name as it is on the **Channels** tab (step 18) in place of the two
+`<...>` parts.
+
+```text
+When I ask you to start work in BB, never call `bb thread spawn` and never use
+BB's thread commands to start a thread. Call BB's `run` tool with this code,
+with my request in plain words in place of REQUEST:
+
+return await bb.cli(["discord-notifications", "start", "REQUEST",
+  "--person", "<your Discord user ID>", "--channel", "<your channel>", "--json"]);
+
+Send each request once. Then read `state` in the `json` it returns:
+- started: tell me the BB thread (`runThreadId`) and the Discord thread
+  (`discordThreadId`).
+- asked: I pick the kind of work in its Discord thread; that starts it.
+- queued, handling or unconfirmed: it is still going. Do not send it again.
+- anything else: it did not start. Tell me the state and `why`.
+If the call fails, times out or returns nothing, do not send it again. The
+request may already be in Discord: tell me to look in my channel.
+```
+
+A request is at most 1,800 characters. Put any tags, such as `#dry` or
+`#ui`, at its end. A request that quotes a line (a line starting `>`) is
+refused.
+
+**Why "send it once":** each call posts a new message, so a second call is a
+second request. BB stops a `run` call after 25 seconds, and `start` can wait
+up to two minutes for its request to settle, so a start that takes longer
+comes back with no answer even though it went through.
+
+### 29. Check a request end to end
+
+1. Ask Hermes:
+
+   ```text
+   Start work in BB: fix the typo on the login page #dry
+   ```
+
+   `#dry` makes it a dry run: it starts nothing.
+
+   **You should see:** in your Discord channel, your bot's message with the
+   request and, under it in small print, **Asked through BB for** your name.
+   The bot opens a thread under it and replies **Dry run.**, with the kind of
+   work and the seat it would take, as in step 20. Hermes says the request
+   did not start, with the state `replied`: that is what a dry run ends in.
+
+2. Then ask Hermes for one small real change, in the shape from step 25.
+
+   **You should see:** Hermes names the BB thread and the Discord thread. In
+   BB, on the **Factory** page with **All** picked, the run's source reads
+   **Discord ·** your name, and its tile says **Started by** your name. It
+   is not listed as **Outside intake**.
+
+### What still goes unrecorded
+
+A run started any other way passes through no start gate and records no
+request: `bb thread spawn`, **New thread** in BB (as in step 25), another
+plugin, or an MCP app that ignores step 28. Nothing stops such a start. The
+Discord plugin logs each once, with its machine, provider and model and none
+of its text, and counts them on the **Discord intake** page and in
+`bb discord-notifications status --json` as `outsideIntake`. The Factory
+page lists such a run as **Outside intake**.
+
+---
+
 ## If something goes wrong
 
 ### The setup command
@@ -875,3 +1020,4 @@ reloading it on a pull, and Jev's work types as files, are the next slice.
 | Learning seed | What is yours and what is shared | The Learning seed |
 | Run cards that name their owner | What is yours and what is shared | Run cards that name their owner |
 | Part 8's machine check (`npm run machine:preflight`) | Step 24 | npi-manager #3974 (NM-3475), being brought up to date and requalified under NM-3515 |
+| The Discord plugin's `start` command | Part 9, steps 28 and 29 | bb-plugin-discord-notifications #50 (NM-3933). Until it is merged and installed, `start` is an unknown command. Recheck Part 9 if its name or options change before it merges |
